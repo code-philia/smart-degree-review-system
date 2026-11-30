@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import type { PaperLintFinding, PaperLintRule, PaperLintRuleRun } from '../../api/paperLint';
 import type { RepairSuggestion } from '../../api/repairSuggestions';
-import type { FindingFeedback, SuggestionFeedback } from '../../api/feedback';
+import type { FindingFeedback } from '../../api/feedback';
 import { FindingsPane } from './FindingsPane';
 import { genericExecutionWarnings, numericExecutionWarnings } from './model';
 import type { PaperLintFindingItem } from './model';
@@ -75,7 +75,7 @@ type Props = {
   supportsRepairSuggestion?: (finding: PaperLintFindingItem) => boolean;
   forceNewRepairSuggestion?: boolean;
   findingFeedbackByKey?: Record<string, FindingFeedback | null | undefined>;
-  suggestionFeedbackByFindingKey?: Record<string, SuggestionFeedback | null | undefined>;
+  suggestionFeedbackByFindingKey?: Record<string, FindingFeedback | null | undefined>;
   onFindingFeedback?: (finding: PaperLintFindingItem, value: 'positive' | 'negative') => void;
   onFindingFeedbackReason?: (finding: PaperLintFindingItem, reasonCode: string | null, reasonText: string | null) => void | Promise<void>;
   onFindingFeedbackCancel?: (finding: PaperLintFindingItem) => void;

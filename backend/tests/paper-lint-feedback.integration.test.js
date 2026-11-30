@@ -27,6 +27,43 @@ beforeEach(async () => {
 afterEach(() => harness.cleanup());
 
 describe('paper lint feedback', () => {
+  it('saves, reads, edits and cancels failed-generation thumbs separately from the finding', async () => {
+    const url='/api/normative/feedback/reports/report-1/repair-generation/sjtu_rule_15/finding-15-1/feedback';
+    await request(app).put(url).send({feedback_value:'negative'}).expect(401);
+    await request(app).put(url).set('Cookie','arc_session=other-session').send({feedback_value:'negative'}).expect(404);
+    const saved=await request(app).put(url).set('Cookie','arc_session=owner-session')
+      .send({feedback_value:'negative',reason_code:'not_directly_executable',reason_text:'没有给出可执行建议'}).expect(200);
+    await request(app).get(url).set('Cookie','arc_session=owner-session').expect(200)
+      .expect(({body})=>expect(body.feedback).toMatchObject({id:saved.body.feedback.id,feedback_value:'negative',reason_code:'not_directly_executable'}));
+    const visible=await require('../src/supervision/supervisionRepository').listFeedback({type:'suggestion'});
+    expect(visible.items).toEqual([expect.objectContaining({type:'suggestion',generation_failed:1,
+      report_id:'report-1',finding_id:'finding-15-1',finding_text:'问题',saved_suggestion:null})]);
+    await request(app).put(url).set('Cookie','arc_session=owner-session').send({feedback_value:'positive'}).expect(200);
+    const rows=await database.all('SELECT * FROM paper_lint_finding_feedback');
+    expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({rule_id:'repair-generation:sjtu_rule_15',finding_id:'finding-15-1',feedback_value:'positive',reason_code:null});
+    expect(await database.all('SELECT id FROM paper_lint_repair_suggestions')).toEqual([]);
+    await request(app).delete(url).set('Cookie','arc_session=owner-session').expect(204);
+    expect(await database.all('SELECT id FROM paper_lint_finding_feedback')).toEqual([]);
+  });
+  it('rejects a failed-generation target that does not belong to a real finding', async () => {
+    await request(app).put('/api/normative/feedback/reports/report-1/repair-generation/sjtu_rule_15/missing/feedback')
+      .set('Cookie','arc_session=owner-session').send({feedback_value:'negative'}).expect(404);
+  });
+  it('keeps a literal finding ID in the failure namespace as ordinary detection feedback', async () => {
+    const literal='repair-generation:finding-15-1';
+    await reportRepository.createPaperLintReport({userId:'owner',sourceFilename:'literal.pdf',pdfBuffer:Buffer.from('%PDF-1.7'),selectedRuleIds:['sjtu_rule_15'],reportId:'literal-report',
+      result:{rule_runs:[{rule_id:'sjtu_rule_15',findings:[{finding_id:'finding-15-1',message:'base'},{finding_id:literal,message:'literal finding'}]}]}});
+    await request(app).put('/api/normative/feedback/reports/literal-report/findings/sjtu_rule_15/'+encodeURIComponent(literal)+'/feedback')
+      .set('Cookie','arc_session=owner-session').send({feedback_value:'negative',reason_code:'false_positive'}).expect(200);
+    const visible=await require('../src/supervision/supervisionRepository').listFeedback({type:'finding'});
+    expect(visible.items).toEqual([expect.objectContaining({type:'finding',generation_failed:0,finding_id:literal,finding_text:'literal finding'})]);
+    await request(app).put('/api/normative/feedback/reports/literal-report/repair-generation/sjtu_rule_15/finding-15-1/feedback')
+      .set('Cookie','arc_session=owner-session').send({feedback_value:'negative',reason_code:'not_directly_executable'}).expect(200);
+    const rows=await database.all('SELECT rule_id,finding_id,reason_code FROM paper_lint_finding_feedback ORDER BY rule_id');
+    expect(rows).toHaveLength(2);
+    expect(rows).toContainEqual({rule_id:'sjtu_rule_15',finding_id:literal,reason_code:'false_positive'});
+    expect(rows).toContainEqual({rule_id:'repair-generation:sjtu_rule_15',finding_id:'finding-15-1',reason_code:'not_directly_executable'});
+  });
   it('reads saved-suggestion history only for the authenticated report owner', async () => {
     const url = '/api/normative/paper-lint/reports/report-1/repair-suggestions/history';
     await request(app).get(url).expect(401);

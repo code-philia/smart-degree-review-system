@@ -134,10 +134,16 @@ def main() -> None:
     parser.add_argument('--y1', type=float)
     parser.add_argument('--x2', type=float)
     parser.add_argument('--y2', type=float)
+    parser.add_argument('--reference-number', type=int)
     args = parser.parse_args()
     values = (args.x1, args.y1, args.x2, args.y2)
     target = values if all(value is not None for value in values) else None
-    print(json.dumps(extract(args.pdf, args.page, target), ensure_ascii=True))
+    result = extract(args.pdf, args.page, target)
+    if args.reference_number is not None:
+        from five_rule_detector import extract_lines, reference_usage_context
+        lines, pages = extract_lines(args.pdf)
+        result['reference_usage'] = reference_usage_context(lines, args.reference_number, pages)
+    print(json.dumps(result, ensure_ascii=True))
 
 
 if __name__ == '__main__':

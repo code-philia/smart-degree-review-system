@@ -19,13 +19,9 @@ import { isDocumentBlocked, compilerPublicationLabel, compilerPublicationSummary
 import { usePaperLintRepairSuggestions } from '../hooks/usePaperLintRepairSuggestions';
 import {
   deleteFindingFeedback,
-  deleteSuggestionFeedback,
   fetchFindingFeedback,
-  fetchSuggestionFeedback,
   saveFindingFeedback,
-  saveSuggestionFeedback,
   type FindingFeedback,
-  type SuggestionFeedback,
 } from '../api/feedback';
 import { Card, ErrorState, LoadingState, StatusBadge } from '../components/ui';
 import { formatChinaDateTime } from '../utils/dateTime';
@@ -33,6 +29,7 @@ import { ReportExportDialog } from '../components/paperLint/ReportExportDialog';
 import { IncrementalRerunDialog } from '../components/paperLint/IncrementalRerunDialog';
 import { DetectionScope } from '../components/paperLint/DetectionScope';
 import { REPORT_DOCUMENT_TEXT } from '../components/paperLint/documentTypography';
+import {useRepairFeedback} from '../hooks/useRepairFeedback';
 
 function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) {
   const isThirty = mode === 'thirty';
@@ -88,7 +85,10 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
   const translations = useReportTranslations({reportId: report?.id === reportId ? reportId : undefined}, [report?.result, repairSuggestions.repairSuggestionByFindingKey]);
   const [findingFeedbackByReportId, setFindingFeedbackByReportId] = useState<Record<string, Record<string, FindingFeedback | null>>>({});
   const findingFeedbackByKey = feedbackReportId ? findingFeedbackByReportId[feedbackReportId] || {} : {};
-  const [suggestionFeedbackByFindingKey, setSuggestionFeedbackByFindingKey] = useState<Record<string, SuggestionFeedback | null>>({});
+  const {suggestionFeedbackByFindingKey,onValue:updateSuggestionFeedback,onReason:updateSuggestionReason,onCancel:cancelSuggestionFeedback} = useRepairFeedback({
+    reportId:reportId,findings,suggestions:repairSuggestions.repairSuggestionByFindingKey,
+    errors:repairSuggestions.repairSuggestionErrorByFindingKey,
+  });
 
   useEffect(() => {
     if (!feedbackReportId || !feedbackItems.length) return;
@@ -101,18 +101,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
     return () => { active = false; };
   }, [feedbackReportId, feedbackItems]);
 
-  useEffect(() => {
-    if (!reportId) return;
-    let active = true;
-    const entries = findings
-      .map((item) => [item, repairSuggestions.repairSuggestionByFindingKey[item.key]] as const)
-      .filter((entry): entry is readonly [typeof entry[0], NonNullable<typeof entry[1]>] => Boolean(entry[1]?.suggestion_id));
-    if (!entries.length) return;
-    void Promise.all(entries.map(async ([item, suggestion]) => [item.key, await fetchSuggestionFeedback(reportId, suggestion.suggestion_id!)] as const))
-      .then((next) => active && setSuggestionFeedbackByFindingKey((current) => ({ ...current, ...Object.fromEntries(next) })))
-      .catch(() => {});
-    return () => { active = false; };
-  }, [reportId, findings, repairSuggestions.repairSuggestionByFindingKey]);
+
 
   const updateFindingFeedback = useCallback(async (item: (typeof findings)[number], value: 'positive' | 'negative') => {
     if (!feedbackReportId) return;
@@ -131,24 +120,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
     try { await deleteFindingFeedback(feedbackReportId, item.ruleRun.rule_id, item.finding.finding_id); setFindingFeedbackByReportId(current => ({ ...current, [feedbackReportId]: { ...current[feedbackReportId], [item.key]: null } })); }
     catch (cause) { window.alert(translate(cause instanceof Error ? cause.message : '反馈取消失败')); }
   }, [feedbackReportId]);
-  const updateSuggestionFeedback = useCallback(async (item: (typeof findings)[number], value: 'positive' | 'negative') => {
-    const suggestion = repairSuggestions.repairSuggestionByFindingKey[item.key];
-    if (!reportId || !suggestion?.suggestion_id) return;
-    try { const feedback = await saveSuggestionFeedback(reportId, suggestion.suggestion_id, { feedback_value: value }); setSuggestionFeedbackByFindingKey((current) => ({ ...current, [item.key]: feedback })); }
-    catch (cause) { window.alert(translate(cause instanceof Error ? cause.message : '反馈保存失败')); }
-  }, [reportId, repairSuggestions.repairSuggestionByFindingKey]);
-  const updateSuggestionReason = useCallback(async (item: (typeof findings)[number], reasonCode: string | null, reasonText: string | null) => {
-    const suggestion = repairSuggestions.repairSuggestionByFindingKey[item.key];
-    if (!reportId || !suggestion?.suggestion_id) throw new Error('请重新加载修复建议后提交反馈');
-    const feedback = await saveSuggestionFeedback(reportId, suggestion.suggestion_id, { feedback_value: 'negative', reason_code: reasonCode, reason_text: reasonText });
-    setSuggestionFeedbackByFindingKey((current) => ({ ...current, [item.key]: feedback }));
-  }, [reportId, repairSuggestions.repairSuggestionByFindingKey]);
-  const cancelSuggestionFeedback = useCallback(async (item: (typeof findings)[number]) => {
-    const suggestion = repairSuggestions.repairSuggestionByFindingKey[item.key];
-    if (!reportId || !suggestion?.suggestion_id) return;
-    try { await deleteSuggestionFeedback(reportId, suggestion.suggestion_id); setSuggestionFeedbackByFindingKey((current) => ({ ...current, [item.key]: null })); }
-    catch (cause) { window.alert(translate(cause instanceof Error ? cause.message : '反馈取消失败')); }
-  }, [reportId, repairSuggestions.repairSuggestionByFindingKey]);
+
   if (error) return <ErrorState title="报告暂不可用" message={error} />;
   if (!report) return <LoadingState label="正在加载检测报告和原文定位…" />;
   const { summary } = report.result;

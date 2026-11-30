@@ -18,6 +18,16 @@ function findingValues(req) {
 function feedbackRouter() {
   const router = express.Router();
   router.use(requireAuth());
+  const failedUrl = '/reports/:reportId/repair-generation/:ruleId/:findingId/feedback';
+  router.get(failedUrl, handler(async (req,res)=>{
+    res.json({feedback:await service.getFindingFeedback({...findingValues(req),generationFailed:true})});
+  }));
+  router.put(failedUrl, express.json({limit:'8kb'}), handler(async (req,res)=>{
+    res.json({feedback:await service.saveFindingFeedback({...findingValues(req),generationFailed:true,input:req.body||{}})});
+  }));
+  router.delete(failedUrl, handler(async (req,res)=>{
+    await service.deleteFindingFeedback({...findingValues(req),generationFailed:true});res.status(204).end();
+  }));
   router.get('/reports/:reportId/findings/:ruleId/:findingId/feedback', handler(async (req, res) => {
     res.json({ feedback: await service.getFindingFeedback(findingValues(req)) });
   }));

@@ -50,7 +50,7 @@ async function buildPaperLintReportRepairRequestWithPdfContext(values) {
   const reportId = values.reportId;
   const page = Number(finding.location?.page_number || finding.location?.bounding_rect?.page_number);
   if (BASIC_REPAIR_RULE_IDS.has(request.rule.rule_id) && (!Number.isSafeInteger(page) || page < 1)) return request;
-  const extracted = await extractPdfContext(pdf.path, finding.location);
+  const extracted = await extractPdfContext(pdf.path, finding.location, request);
   if (!extracted.text.trim()) throw problem(422, 'PDF 目标位置未提取到可用文本上下文');
   return appendExtractedContext(request, extracted, finding.location, `paper_lint_report:pdf_context:${reportId}`);
 }

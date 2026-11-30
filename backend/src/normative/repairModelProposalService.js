@@ -1,5 +1,5 @@
 const ALLOWED_STATUSES = new Set(['suggested', 'insufficient_context', 'evidence_conflict']);
-const PROMPT_VERSION = 'repair-model-actions-v6';
+const PROMPT_VERSION = 'repair-model-actions-v7';
 const MAX_EVIDENCE_ITEMS = 8;
 const MAX_EVIDENCE_CHARS = 12000;
 
@@ -36,14 +36,16 @@ function boundedCitationText(value, limit) {
 function boundedEvidence(evidence, ruleId) {
   let total = 0;
   const result = [];
-  const isContext = item => String(item.source_ref || '').includes('pdf_context');
+  const isContext = item => item.evidence_id !== 'reference-usage-audit'
+    && String(item.source_ref || '').includes('pdf_context');
   const contexts = evidence.filter(isContext);
   const primary = evidence.filter(item => !isContext(item));
-  const citation = ['sjtu_rule_31', 'sjtu_rule_32', 'sjtu_rule_33'].includes(ruleId);
+  const citation = ['sjtu_rule_24', 'sjtu_rule_31', 'sjtu_rule_32', 'sjtu_rule_33'].includes(ruleId);
   let ordered;
   let criticalCount = 0;
   if (citation) {
     const priority = item => {
+      if (item.evidence_id === 'reference-usage-audit') return -1;
       const ref = String(item.source_ref || '');
       if (ref.includes('finding_location')) return 0;
       if (ref.startsWith('paper_compiler:normative')) return 1;
@@ -63,7 +65,8 @@ function boundedEvidence(evidence, ruleId) {
     const remaining = MAX_EVIDENCE_CHARS - total;
     if (remaining <= 0) break;
     const criticalRemaining = citation ? Math.max(0, criticalCount - index) : 0;
-    const limit = criticalRemaining ? Math.floor(remaining / criticalRemaining) : remaining;
+    const limit = item.evidence_id === 'reference-usage-audit' ? remaining
+      : criticalRemaining ? Math.floor(remaining / criticalRemaining) : remaining;
     const text = citation ? boundedCitationText(item.text, limit) : String(item.text || '').slice(0, limit);
     total += text.length;
     result.push({ evidence_id: item.evidence_id, source_kind: item.source_kind, page_number: item.page_number, text });
@@ -76,6 +79,12 @@ function buildMessages(request) {
   const bilingual = ['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check']
     .includes(request.rule.rule_id);
   const typo = request.rule.rule_id === 'typo_detection_check';
+  const uncitedInstructions = request.rule.rule_id === 'sjtu_rule_24' ? `
+## 未引用参考文献专用要求
+输入中的 reference-usage-audit 是对当前PDF重新运行同一检测器的引注核查结果，包含完整目标条目、扫描页范围、排除范围及是否找到引注。
+status 为 verified_uncited 且 citation_found 为 false 时，核查已完成，不能再以“未提供全文”“需要确认是否引用”为由返回 insufficient_context，也不要索要并不存在的引用上下文。根据目标条目给出具体最小修复：从参考文献表删除该未引用条目，并通过文献管理工具或交叉引用功能同步更新后续条目编号及对应正文引注。定位到该条目所在PDF页和编号，引用条目原文作为锚点；不要补造正文引用位置、研究内容或替代文献。
+若核查结果为 citation_found，说明当前PDF证据与未引用告警冲突，返回 evidence_conflict，并给出保留该文献、复核原告警的操作；不得仍建议删除。只有核查为 unverified 或目标条目本身不可读时，才说明实际缺少的证据。每种状态均保留具体说明，不输出空的 actions。
+` : '';
   const typoInstructions = typo ? `
 ## 错别字规则专用要求
 只处理证据中能够在 PDF 原文定位到的明确错别字。必须保留原文短语的准确字面，并在 instruction 中使用“修改前：……；修改后：……”明确标注；不要把跨行连字符、中文字符间的 PDF 提取空格、专业术语或专有名词当成错误。无法确认时返回 insufficient_context，不要强行改写。` : '';
@@ -104,7 +113,7 @@ function buildMessages(request) {
 4. **精准简洁**：尽量包含页码、原文短片段及明确修改动作，优先使用“在第X页‘原文片段’处，将A修改为B”。原文片段必须来自输入证据，不得改写或补造。每条建议原则上为1～2句话，不输出排查流程。
 5. **定位准确**：使用原文上下文作为定位锚点：如果输入证据包含问题原文及其前后文，应优先提取能够唯一识别修改位置的连续原文片段。片段应包含待修改内容，并尽量保留其前后各约 10～20 个汉字。不得改写、补造或拼接不存在的原文。若原文较长，只截取与修改直接相关的部分。
 
-${bilingualInstructions}${typoInstructions}
+${bilingualInstructions}${typoInstructions}${uncitedInstructions}
 ## 状态规则
 
 - suggested：现有证据支持合理的具体修复方案，包括必要的合理推断。
@@ -159,18 +168,23 @@ function validateModelAnswer(answer, request) {
     }
     return [...new Set(ids)];
   };
-  if (!Array.isArray(answer.actions) || answer.actions.length === 0) {
+  const missingContext = Array.isArray(answer.missing_context)
+    ? answer.missing_context.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim()).slice(0, 8)
+    : [];
+  // Some valid information-only replies put the explanation in missing_context.
+  // Preserve that explanation and status; do not invent a successful repair.
+  const proposedActions = answer.status === 'insufficient_context' && Array.isArray(answer.actions)
+    && !answer.actions.length && missingContext.length
+    ? missingContext.map(instruction => ({instruction, evidence_ids:[]})) : answer.actions;
+  if (!Array.isArray(proposedActions) || proposedActions.length === 0) {
     throw problem(502, '修复建议模型返回了无效操作步骤');
   }
-  const actions = answer.actions.map((action) => {
+  const actions = proposedActions.map((action) => {
     if (!action || typeof action.instruction !== 'string' || !action.instruction.trim()) {
       throw problem(502, '修复建议模型返回了无效操作步骤');
     }
     return { instruction: action.instruction.trim(), evidence_ids: normalizeIds(action.evidence_ids) };
   });
-  const missingContext = Array.isArray(answer.missing_context)
-    ? answer.missing_context.filter((item) => typeof item === 'string' && item.trim()).map((item) => item.trim()).slice(0, 8)
-    : [];
   const bilingual = ['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check']
     .includes(request.rule.rule_id);
   const typo = request.rule.rule_id === 'typo_detection_check';

@@ -5,7 +5,7 @@ const { buildMessages, proposeRepair, validateModelAnswer } = require('../src/no
 
 const saved = { ...process.env };
 afterEach(() => {
-  for (const key of ['MAAS_API_KEY', 'MAAS_BASE_URL', 'MAAS_MODEL', 'MAAS_MODEL_VERSION']) {
+  for (const key of ['SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL', 'SJTU_API_MODEL_VERSION']) {
     if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   }
 });
@@ -19,9 +19,43 @@ const request = {
 };
 
 describe('repair model proposal', () => {
+  it('retains a reference usage audit when nearby pages fill the evidence slots', () => {
+    const audit = {evidence_id:'reference-usage-audit',source_kind:'retrieval',
+      text:'本地全文引注核查：'+JSON.stringify({reference_number:157,status:'verified_uncited',entry_text:'[157] BRYANT R E. Data-Intensive Supercomputing.',scope_pages:[1,2,3]}),
+      source_ref:'paper_lint_report:pdf_context:report-1#reference_usage'};
+    const input = {...request,rule:{rule_id:'sjtu_rule_24'},evidence:[
+      ...Array.from({length:9},(_,index)=>({evidence_id:`page-${index}`,source_kind:'pdf_text',
+        text:'邻近文献条目'.repeat(900),source_ref:`paper_lint_report:pdf_context:report-1#page=${index}&relation=before`})),audit]};
+    const payload=JSON.parse(buildMessages(input)[1].content);
+    expect(payload.evidence.find(item=>item.evidence_id==='reference-usage-audit')?.text).toBe(audit.text);
+    expect(payload.evidence.length).toBeLessThanOrEqual(8);
+    expect(payload.evidence.reduce((total,item)=>total+item.text.length,0)).toBeLessThanOrEqual(12000);
+  });
+
+  it('preserves a model explanation of missing context instead of treating it as invalid steps', () => {
+    const response = validateModelAnswer({status:'insufficient_context',actions:[],
+      missing_context:['需要确认正文是否存在对文献[157]的引用。']},request);
+    expect(response.status).toBe('insufficient_context');
+    expect(response.actions).toEqual([{instruction:'需要确认正文是否存在对文献[157]的引用。',evidence_ids:[]}]);
+    expect(response.missing_context).toEqual(['需要确认正文是否存在对文献[157]的引用。']);
+  });
+
+  it('keeps a complete long audit with anchors when the entire input fits the budget', () => {
+    const audit={evidence_id:'reference-usage-audit',source_kind:'retrieval',source_ref:'reference_usage',
+      text:'本地全文引注核查：'+JSON.stringify({status:'verified_uncited',entry_text:'文献条目'.repeat(750),scope_pages:[1,2,3],entry_truncated:false})};
+    const input={...request,rule:{rule_id:'sjtu_rule_24'},evidence:[audit,...Array.from({length:7},(_,i)=>({evidence_id:`anchor-${i}`,source_kind:'retrieval',source_ref:'finding_anchor',text:'短锚点'}))]};
+    const payload=JSON.parse(buildMessages(input)[1].content);
+    expect(payload.evidence[0].text).toBe(audit.text);
+    expect(payload.evidence).toHaveLength(8);
+  });
+
+  it('still rejects a claimed successful repair with no actual instructions', () => {
+    expect(()=>validateModelAnswer({status:'suggested',actions:[],missing_context:['文字']},request))
+      .toThrow(/无效操作步骤/);
+  });
   it('returns a structured response from a valid single-model result', async () => {
-    process.env.MAAS_API_KEY = 'test-key'; process.env.MAAS_BASE_URL = 'https://example.test/v1';
-    process.env.MAAS_MODEL = 'test-model'; process.env.MAAS_MODEL_VERSION = 'test-version';
+    process.env.SJTU_API_KEY = 'test-key'; process.env.SJTU_API_BASE_URL = 'https://example.test/v1';
+    process.env.SJTU_API_MODEL = 'test-model'; process.env.SJTU_API_MODEL_VERSION = 'test-version';
     const fetchImpl = async () => new Response(JSON.stringify({
       choices: [{ message: { content: JSON.stringify({
         status: 'suggested', actions: [{ instruction: '在正文加入引用。', evidence_ids: ['e1'] }],

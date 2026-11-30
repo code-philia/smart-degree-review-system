@@ -4,14 +4,14 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
 import PaperLintReportPage from '../src/pages/PaperLintReportPage';
 import NormativeCheckPage from '../src/pages/NormativeCheckPage';
-import { saveFindingFeedback, saveSuggestionFeedback } from '../src/api/feedback';
+import { saveFindingFeedback, saveSuggestionFeedback, saveRepairGenerationFeedback } from '../src/api/feedback';
 import { fixture } from './fixtures/reportExport';
 import { flattenPaperLintFindings } from '../src/components/paperLint/model';
 
 vi.mock('../src/auth/AuthSessionProvider', () => ({
   useAuthSession: () => ({ status: 'authenticated', user: { id: 'test' } }),
 }));
-const repairState = vi.hoisted(() => ({ repairSuggestionByFindingKey: {}, loadRepairSuggestion: () => {} }));
+const repairState = vi.hoisted(() => ({ repairSuggestionByFindingKey: {}, repairSuggestionErrorByFindingKey:{} as Record<string,string>, loadRepairSuggestion: () => {} }));
 vi.mock('../src/hooks/usePaperLintRepairSuggestions', () => ({ usePaperLintRepairSuggestions: () => repairState }));
 
 vi.mock('../src/components/paperLint/PdfPane', () => ({ PdfPane: () => null }));
@@ -38,6 +38,8 @@ vi.mock('../src/api/feedback', async () => ({
     reason_text: null,
   })),
   fetchSuggestionFeedback: vi.fn(async () => ({ id: 'suggestion-feedback', feedback_value: 'negative' })),
+  fetchRepairGenerationFeedback: vi.fn(async () => ({id:'failure-feedback',feedback_value:'negative'})),
+  saveRepairGenerationFeedback: vi.fn(),
   saveFindingFeedback: vi.fn(),
   saveSuggestionFeedback: vi.fn(),
 }));
@@ -58,6 +60,7 @@ it.each([
           },
         }
       : {};
+  repairState.repairSuggestionErrorByFindingKey = {};
   localStorage.setItem(
     'paper-lint-active-job:test',
     JSON.stringify({ jobId: 'job', requestId: 'request', filename: 'test.pdf', selectedRuleIds: [] }),
@@ -105,4 +108,22 @@ it.each([
       { feedback_value: 'negative', reason_code: reason, reason_text: '已核对' },
     ),
   );
+});
+
+it.each(['history','live'] as const)('submits failed-generation thumbs from the %s report through the failure target',async(page)=>{
+ const item=flattenPaperLintFindings(fixture.result)[0];
+ repairState.repairSuggestionByFindingKey={};
+ repairState.repairSuggestionErrorByFindingKey={[item.key]:'修复建议模型返回了无效操作步骤'};
+ localStorage.setItem('paper-lint-active-job:test',JSON.stringify({jobId:'job',requestId:'request',filename:'test.pdf',selectedRuleIds:[]}));
+ vi.mocked(saveRepairGenerationFeedback).mockResolvedValue({id:'failure-vote',feedback_value:'negative',reason_code:'not_directly_executable',reason_text:'没有生成建议'} as never);
+ const user=userEvent.setup();
+ render(<MemoryRouter initialEntries={['/reports/r']}><Routes><Route path="/reports/:reportId" element={page==='history'?<PaperLintReportPage/>:<NormativeCheckPage/>}/></Routes></MemoryRouter>);
+ const controls=within((await screen.findByText('这条修复建议是否有帮助？')).closest('[aria-busy]')! as HTMLElement);
+ await user.selectOptions(await controls.findByRole('combobox',{name:'负面反馈原因'}),'not_directly_executable');
+ await user.type(controls.getByRole('textbox',{name:'反馈补充说明'}),'没有生成建议');
+ await user.click(controls.getByRole('button',{name:'提交反馈'}));
+ expect(await screen.findByRole('heading',{name:'提交成功'})).toBeInTheDocument();
+ expect(saveRepairGenerationFeedback).toHaveBeenLastCalledWith('r',item.ruleRun.rule_id,item.finding.finding_id,
+  {feedback_value:'negative',reason_code:'not_directly_executable',reason_text:'没有生成建议'});
+ repairState.repairSuggestionErrorByFindingKey={};
 });

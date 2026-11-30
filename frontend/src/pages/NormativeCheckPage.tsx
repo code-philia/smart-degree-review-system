@@ -1,5 +1,6 @@
 import { ReportProse } from '../i18n/ReportProse';
 import { translate } from '../i18n/locale';
+import {useRepairFeedback} from '../hooks/useRepairFeedback';
 import { preserveText } from "../i18n/jsx-runtime";
 import { useReportTranslations } from '../i18n/reportTranslations';
 import { TranslationStatus } from '../i18n/TranslationStatus';
@@ -32,13 +33,9 @@ import { CreditBalance, CreditEstimate, CreditInsufficientNotice, creditAllowsRu
 import { usePaperLintRepairSuggestions } from '../hooks/usePaperLintRepairSuggestions';
 import {
   deleteFindingFeedback,
-  deleteSuggestionFeedback,
   fetchFindingFeedback,
-  fetchSuggestionFeedback,
   saveFindingFeedback,
-  saveSuggestionFeedback,
   type FindingFeedback,
-  type SuggestionFeedback,
 } from '../api/feedback';
 import {
   Button,
@@ -226,7 +223,10 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
   const translations = useReportTranslations(activeJobId ? {jobId:activeJobId} : {reportId:feedbackReportId || undefined}, [response?.result, completedRuns, repairSuggestions.repairSuggestionByFindingKey]);
   const [findingFeedbackByReportId, setFindingFeedbackByReportId] = useState<Record<string, Record<string, FindingFeedback | null>>>({});
   const findingFeedbackByKey = feedbackReportId ? findingFeedbackByReportId[feedbackReportId] || {} : {};
-  const [suggestionFeedbackByFindingKey, setSuggestionFeedbackByFindingKey] = useState<Record<string, SuggestionFeedback | null>>({});
+  const {suggestionFeedbackByFindingKey,onValue:updateSuggestionFeedback,onReason:updateSuggestionReason,onCancel:cancelSuggestionFeedback} = useRepairFeedback({
+    reportId:response?.id,findings,suggestions:repairSuggestions.repairSuggestionByFindingKey,
+    errors:repairSuggestions.repairSuggestionErrorByFindingKey,
+  });
 
   useEffect(() => {
     if (!feedbackReportId || !feedbackItems.length) return;
@@ -246,25 +246,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     };
   }, [feedbackReportId, feedbackItems]);
 
-  useEffect(() => {
-    if (!response?.id) return;
-    let active = true;
-    const entries = findings
-      .map((item) => [item, repairSuggestions.repairSuggestionByFindingKey[item.key]] as const)
-      .filter((entry): entry is readonly [typeof entry[0], NonNullable<typeof entry[1]>] => Boolean(entry[1]?.suggestion_id));
-    if (!entries.length) return;
-    void Promise.all(
-      entries.map(async ([item, suggestion]) => [
-        item.key,
-        await fetchSuggestionFeedback(response.id, suggestion.suggestion_id!),
-      ] as const),
-    )
-      .then((next) => active && setSuggestionFeedbackByFindingKey((current) => ({ ...current, ...Object.fromEntries(next) })))
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [response?.id, findings, repairSuggestions.repairSuggestionByFindingKey]);
+
 
   const updateFindingFeedback = useCallback(async (item: (typeof findings)[number], value: 'positive' | 'negative') => {
     if (!feedbackReportId) return;
@@ -291,34 +273,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
       window.alert(translate(cause instanceof Error ? cause.message : '反馈取消失败'));
     }
   }, [feedbackReportId]);
-  const updateSuggestionFeedback = useCallback(async (item: (typeof findings)[number], value: 'positive' | 'negative') => {
-    const suggestion = repairSuggestions.repairSuggestionByFindingKey[item.key];
-    if (!response?.id || !suggestion?.suggestion_id) return;
-    try {
-      const feedback = await saveSuggestionFeedback(response.id, suggestion.suggestion_id, { feedback_value: value });
-      setSuggestionFeedbackByFindingKey((current) => ({ ...current, [item.key]: feedback }));
-    } catch (cause) {
-      window.alert(translate(cause instanceof Error ? cause.message : '反馈保存失败'));
-    }
-  }, [response?.id, repairSuggestions.repairSuggestionByFindingKey]);
-  const updateSuggestionReason = useCallback(async (item: (typeof findings)[number], reasonCode: string | null, reasonText: string | null) => {
-    const suggestion = repairSuggestions.repairSuggestionByFindingKey[item.key];
-    if (!response?.id || !suggestion?.suggestion_id) throw new Error('请重新加载修复建议后提交反馈');
-    const feedback = await saveSuggestionFeedback(response.id, suggestion.suggestion_id, {
-      feedback_value: 'negative', reason_code: reasonCode, reason_text: reasonText,
-    });
-    setSuggestionFeedbackByFindingKey((current) => ({ ...current, [item.key]: feedback }));
-  }, [response?.id, repairSuggestions.repairSuggestionByFindingKey]);
-  const cancelSuggestionFeedback = useCallback(async (item: (typeof findings)[number]) => {
-    const suggestion = repairSuggestions.repairSuggestionByFindingKey[item.key];
-    if (!response?.id || !suggestion?.suggestion_id) return;
-    try {
-      await deleteSuggestionFeedback(response.id, suggestion.suggestion_id);
-      setSuggestionFeedbackByFindingKey((current) => ({ ...current, [item.key]: null }));
-    } catch (cause) {
-      window.alert(translate(cause instanceof Error ? cause.message : '反馈取消失败'));
-    }
-  }, [response?.id, repairSuggestions.repairSuggestionByFindingKey]);
+
 
   function saveActiveJob(job: StoredPaperLintJob) {
     if (!user) return;

@@ -16,6 +16,7 @@ export type SupervisionFeedback = {
   finding_text: string | null; feedback_value: 'positive' | 'negative' | null; feedback_label: string;
   reason_label: string; reason_text: string | null; comment: string | null;
   satisfaction_score: number | null; improvement_labels: string[]; generation: number | null;
+  generation_failed?: number | null;
   created_at: string; updated_at: string;
   saved_suggestion: { id: string; generation: number; status: string; actions: { instruction: string; original_text?: string; replacement?: string }[] } | null;
 };

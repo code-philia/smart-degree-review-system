@@ -3,6 +3,7 @@ const path = require('path');
 const { randomUUID } = require('crypto');
 const db = require('../database/db_runtime');
 const { getDbPath } = require('../database/init_db');
+const { REPAIR_FAILURE_FEEDBACK_PREFIX } = require('../../../shared/repair-feedback-targets.mjs');
 
 const REASONS = {
   false_positive: '误报', location_inaccurate: '位置不准确', description_unclear: '描述不清楚',
@@ -23,9 +24,14 @@ const COLUMNS = [
 ];
 
 const COMMON = ['id','user_id','report_id','rule_id','finding_id','suggestion_id','generation',
-  'feedback_value','reason_code','reason_text','satisfaction_score','improvement_areas_json','comment','created_at','updated_at'];
+  'feedback_value','reason_code','reason_text','satisfaction_score','improvement_areas_json','comment','created_at','updated_at','generation_failed'];
 function query(type, table, fields) {
-  return "SELECT '" + type + "' AS type," + COMMON.map(k => (fields[k] || 'NULL') + ' AS ' + k).join(',')
+  const failed = `f.rule_id LIKE '${REPAIR_FAILURE_FEEDBACK_PREFIX}%'`;
+  const typeSql = type === 'finding' ? `CASE WHEN ${failed} THEN 'suggestion' ELSE 'finding' END` : `'${type}'`;
+  if (type === 'finding') fields = {...fields,
+    rule_id:`CASE WHEN ${failed} THEN substr(f.rule_id,${REPAIR_FAILURE_FEEDBACK_PREFIX.length+1}) ELSE f.rule_id END`,
+    generation_failed:`CASE WHEN ${failed} THEN 1 ELSE 0 END`};
+  return 'SELECT ' + typeSql + ' AS type,' + COMMON.map(k => (fields[k] || 'NULL') + ' AS ' + k).join(',')
     + ',u.username,u.display_name,u.role,' + (type === 'system' ? 'NULL' : 'r.source_filename') + ' AS source_filename'
     + ' FROM ' + table + ' f LEFT JOIN auth_users u ON u.id=f.user_id'
     + (type === 'system' ? '' : ' LEFT JOIN paper_lint_reports r ON r.id=f.report_id');
@@ -69,7 +75,7 @@ function refreshFeedbackArchive(options = {}) {
       try { areas = JSON.parse(row.improvement_areas_json || '[]'); } catch {}
       if (!Array.isArray(areas)) areas = [];
       const { improvement_areas_json, ...record } = row;
-      return { ...record, type_label:TYPES[row.type], feedback_label:row.feedback_value === 'positive' ? '点赞' : row.feedback_value === 'negative' ? '点踩' : '',
+      return { ...record, type_label:row.generation_failed ? '修复建议评价（生成失败）' : TYPES[row.type], feedback_label:row.feedback_value === 'positive' ? '点赞' : row.feedback_value === 'negative' ? '点踩' : '',
         reason_label:REASONS[row.reason_code] || row.reason_code || '', improvement_areas:areas,
         improvement_labels:areas.map(x=>AREAS[x] || x).join('；'),
         created_at_beijing:beijing(row.created_at), updated_at_beijing:beijing(row.updated_at) };

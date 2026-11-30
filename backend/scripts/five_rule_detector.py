@@ -887,6 +887,72 @@ def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
     return _result(findings)
 
 
+def _citation_scope(ordered: list[Line], toc_pages: set[int], ref_start: int | None) -> list[Line]:
+    ref_first, ref_last = _reference_bounds(ordered, ref_start)
+    scope = []
+    in_academic_outputs = False
+    for index, line in enumerate(ordered):
+        if index >= ref_last and _ACADEMIC_OUTPUT_HEADING.match(_heading(line.text)):
+            in_academic_outputs = True
+        if ref_first <= index < ref_last or line.page in toc_pages:
+            continue
+        if in_academic_outputs and _OUTPUT_LABEL.match(line.text):
+            continue
+        scope.append(line)
+    return scope
+
+
+def reference_usage_context(lines: list[Line], reference_number: int,
+                            page_count: int | None = None) -> dict:
+    """Recheck an old finding using exactly the detector's citation grammar/scope."""
+    if type(reference_number) is not int or reference_number < 1:
+        raise ValueError('reference_number must be a positive integer')
+    ordered = sorted(lines, key=lambda line: line.page)
+    page_count = page_count or max((line.page for line in ordered), default=0)
+    toc_pages = _toc_pages(ordered, page_count)
+    body_start = _body_start(ordered, toc_pages)
+    ref_start = _reference_start(ordered, body_start, page_count)
+    entries = _references(ordered, ref_start)
+    targets = [line for number, line in entries if number == reference_number]
+    result = {'reference_number': reference_number, 'status': 'unverified',
+              'pdf_pages': page_count, 'bibliography_entries': len(entries)}
+    if len(entries) < 2 or len(targets) != 1:
+        return {**result, 'reason': '未可靠识别唯一的目标参考文献条目'}
+    scope = _citation_scope(ordered, toc_pages, ref_start)
+    unused = _rules_22_24(scope, entries)[1]['findings']
+    uncited = any(finding['token'] == str(reference_number) for finding in unused)
+    ref_first, ref_end = _reference_bounds(ordered, ref_start)
+    body = [line for line in ordered[:ref_first]
+            if line.page >= body_start and line.page not in toc_pages]
+    readable_pages = {line.page for line in body
+                      if line.bbox[1] >= line.page_height * .10
+                      and line.bbox[3] <= line.page_height * .90
+                      and not _CHAPTER.match(line.text)
+                      and not re.search(r'大学.*学位论文|university.*(?:thesis|dissertation)', line.text, re.I)
+                      and len(re.findall(r'[A-Za-z\u4e00-\u9fff]', line.text)) >= 12}
+    # A running header before the bibliography heading does not turn its page
+    # back into a body page; substantive text before that heading does.
+    body_pages = set(range(body_start, ref_start)) | (readable_pages & {ref_start})
+    unreadable = sorted(body_pages - toc_pages - readable_pages)
+    if uncited and (not readable_pages or unreadable):
+        return {**result, 'reason': '部分正文页未提取到足够可核验的文本，不能据此确认无引用',
+                'unreadable_body_pages': unreadable}
+    target = targets[0]
+    start = ordered.index(target)
+    following_entries = {line for _, line in entries if line != target}
+    end = next((index for index in range(start + 1, ref_end)
+                if ordered[index] in following_entries), ref_end)
+    entry_lines = [line.text for line in ordered[start:end]
+                   if not re.fullmatch(r'\d+|参考文献|references|bibliography', _heading(line.text))]
+    full_entry = '\n'.join(entry_lines)
+    return {**result, 'status': 'verified_uncited' if uncited else 'citation_found',
+            'citation_found': not uncited, 'scope_pages': sorted({line.page for line in scope}),
+            'scope_line_count': len(scope), 'excluded_toc_pages': sorted(toc_pages),
+            'entry_page': target.page, 'entry_text': full_entry[:3000],
+            'entry_truncated': len(full_entry) > 3000,
+            'scope': 'PDF文本引注；排除目录、参考文献表及成果列表自身编号，保留附录等其余内容；与规则24使用同一解析器。'}
+
+
 def detect_lines(lines: list[Line], selected_rules=RULES, page_count: int | None = None) -> dict:
     selected = tuple(dict.fromkeys(int(rule) for rule in selected_rules))
     invalid = set(selected) - set(RULES)
@@ -904,17 +970,7 @@ def detect_lines(lines: list[Line], selected_rules=RULES, page_count: int | None
     if 18 in selected:
         results['18'] = _rule_18(body)
     if 22 in selected or 24 in selected:
-        ref_first, ref_last = _reference_bounds(ordered, ref_start)
-        citation_scope = []
-        in_academic_outputs = False
-        for index, line in enumerate(ordered):
-            if index >= ref_last and _ACADEMIC_OUTPUT_HEADING.match(_heading(line.text)):
-                in_academic_outputs = True
-            if ref_first <= index < ref_last or line.page in toc_pages:
-                continue
-            if in_academic_outputs and _OUTPUT_LABEL.match(line.text):
-                continue  # numbered patents/publications are not literature citations
-            citation_scope.append(line)
+        citation_scope = _citation_scope(ordered, toc_pages, ref_start)
         r22, r24 = _rules_22_24(citation_scope, _references(ordered, ref_start))
         if 22 in selected:
             results['22'] = r22

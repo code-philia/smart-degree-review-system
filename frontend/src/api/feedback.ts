@@ -10,6 +10,9 @@ function findingUrl(reportId: string, ruleId: string, findingId: string) {
 function suggestionUrl(reportId: string, suggestionId: string) {
   return `/normative/feedback/reports/${encodeURIComponent(reportId)}/repair-suggestions/${encodeURIComponent(suggestionId)}/feedback`;
 }
+function generationUrl(reportId:string,ruleId:string,findingId:string){
+  return `/normative/feedback/reports/${encodeURIComponent(reportId)}/repair-generation/${encodeURIComponent(ruleId)}/${encodeURIComponent(findingId)}/feedback`;
+}
 type FeedbackInput = { feedback_value: FeedbackValue; reason_code?: string | null; reason_text?: string | null };
 
 export async function fetchFindingFeedback(reportId: string, ruleId: string, findingId: string) {
@@ -20,6 +23,15 @@ export async function saveFindingFeedback(reportId: string, ruleId: string, find
 }
 export async function deleteFindingFeedback(reportId: string, ruleId: string, findingId: string) {
   await apiClient.delete(findingUrl(reportId, ruleId, findingId));
+}
+export async function fetchRepairGenerationFeedback(reportId:string,ruleId:string,findingId:string){
+  return (await apiClient.get<{feedback:FindingFeedback|null}>(generationUrl(reportId,ruleId,findingId))).data.feedback;
+}
+export async function saveRepairGenerationFeedback(reportId:string,ruleId:string,findingId:string,input:FeedbackInput){
+  return (await apiClient.put<{feedback:FindingFeedback}>(generationUrl(reportId,ruleId,findingId),input)).data.feedback;
+}
+export async function deleteRepairGenerationFeedback(reportId:string,ruleId:string,findingId:string){
+  await apiClient.delete(generationUrl(reportId,ruleId,findingId));
 }
 export async function fetchSuggestionFeedback(reportId: string, suggestionId: string) {
   return (await apiClient.get<{ feedback: SuggestionFeedback | null }>(suggestionUrl(reportId, suggestionId))).data.feedback;

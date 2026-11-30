@@ -120,7 +120,7 @@ async function listFeedback(query) {
     const run = byId.get(row.report_id)?.rule_runs?.find(r => r.rule_id === row.rule_id);
     const finding = run?.findings?.find(f => f.finding_id === row.finding_id);
     const { improvement_areas_json, ...record } = row;
-    return { ...record, type_label: feedbackTypeLabels[row.type], reason_label: feedbackReasonLabels[row.reason_code] || row.reason_code || '',
+    return { ...record, type_label: row.generation_failed ? '修复建议评价（生成失败）' : feedbackTypeLabels[row.type], reason_label: feedbackReasonLabels[row.reason_code] || row.reason_code || '',
       feedback_label: row.type === 'system' ? `${row.satisfaction_score} 分` : row.feedback_value === 'negative' ? '点踩' : '点赞',
       improvement_labels: Array.isArray(areas) ? areas.map(area => feedbackAreaLabels[area] || area) : [],
       rule_title: getRuleDefinition(row.rule_id)?.title || run?.title || row.rule_id || null,

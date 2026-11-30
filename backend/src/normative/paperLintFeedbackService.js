@@ -4,6 +4,7 @@ const { refreshFeedbackArchiveSafely } = require('./feedbackArchive');
 const suggestionService = require('./paperLintRepairSuggestionService');
 const reportRepository = require('./paperLintReportRepository');
 const presentation = import('../../../shared/paper-lint-presentation.mjs');
+const { REPAIR_FAILURE_FEEDBACK_PREFIX } = require('../../../shared/repair-feedback-targets.mjs');
 
 const FINDING_REASONS = new Set(['false_positive', 'location_inaccurate', 'description_unclear', 'other']);
 const SUGGESTION_REASONS = new Set(['incorrect', 'not_directly_executable', 'insufficient_basis', 'unclear', 'other']);
@@ -64,17 +65,17 @@ async function validateFindingFeedbackTarget({ reportId, userId, ruleId, finding
   throw problem(404, '该报告中不存在指定告警');
 }
 
-async function getFindingFeedback({ reportId, userId, ruleId, findingId }) {
+async function getFindingFeedback({ reportId, userId, ruleId, findingId, generationFailed = false }) {
   await validateFindingFeedbackTarget({ reportId, userId, ruleId, findingId });
   return mapFeedback(await db.get(
     `SELECT * FROM paper_lint_finding_feedback WHERE user_id=? AND report_id=? AND rule_id=? AND finding_id=?`,
-    [userId, reportId, ruleId, findingId],
+    [userId, reportId, generationFailed ? REPAIR_FAILURE_FEEDBACK_PREFIX + ruleId : ruleId, findingId],
   ));
 }
 
-async function saveFindingFeedback({ reportId, userId, ruleId, findingId, input }) {
+async function saveFindingFeedback({ reportId, userId, ruleId, findingId, input, generationFailed = false }) {
   await validateFindingFeedbackTarget({ reportId, userId, ruleId, findingId });
-  const { feedbackValue, reasonCode, reasonText } = feedbackPayload(input, FINDING_REASONS);
+  const { feedbackValue, reasonCode, reasonText } = feedbackPayload(input, generationFailed ? SUGGESTION_REASONS : FINDING_REASONS);
   await db.withTransaction(async (tx) => {
     await tx.run(`INSERT INTO paper_lint_finding_feedback
       (id,user_id,report_id,rule_id,finding_id,feedback_value,reason_code,reason_text)
@@ -82,15 +83,15 @@ async function saveFindingFeedback({ reportId, userId, ruleId, findingId, input 
       ON CONFLICT(user_id,report_id,rule_id,finding_id) DO UPDATE SET
       feedback_value=excluded.feedback_value, reason_code=excluded.reason_code,
       reason_text=excluded.reason_text, updated_at=CURRENT_TIMESTAMP`,
-    [randomUUID(), userId, reportId, ruleId, findingId, feedbackValue, reasonCode, reasonText]);
+    [randomUUID(), userId, reportId, generationFailed ? REPAIR_FAILURE_FEEDBACK_PREFIX + ruleId : ruleId, findingId, feedbackValue, reasonCode, reasonText]);
   });
   await refreshFeedbackArchiveSafely();
-  return getFindingFeedback({ reportId, userId, ruleId, findingId });
+  return getFindingFeedback({ reportId, userId, ruleId, findingId, generationFailed });
 }
 
-async function deleteFindingFeedback({ reportId, userId, ruleId, findingId }) {
+async function deleteFindingFeedback({ reportId, userId, ruleId, findingId, generationFailed = false }) {
   await validateFindingFeedbackTarget({ reportId, userId, ruleId, findingId });
-  await db.run(`DELETE FROM paper_lint_finding_feedback WHERE user_id=? AND report_id=? AND rule_id=? AND finding_id=?`, [userId, reportId, ruleId, findingId]);
+  await db.run(`DELETE FROM paper_lint_finding_feedback WHERE user_id=? AND report_id=? AND rule_id=? AND finding_id=?`, [userId, reportId, generationFailed ? REPAIR_FAILURE_FEEDBACK_PREFIX + ruleId : ruleId, findingId]);
   await refreshFeedbackArchiveSafely();
 }
 

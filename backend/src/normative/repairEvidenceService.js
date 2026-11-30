@@ -37,15 +37,18 @@ function parseExtractorOutput(stdout) {
   return output;
 }
 
-async function extractPdfContext(pdfPath, location) {
+async function extractPdfContext(pdfPath, location, request) {
   const page = Number(location?.page_number || location?.bounding_rect?.page_number);
   if (!Number.isSafeInteger(page) || page < 1) throw problem(422, '告警缺少有效 PDF 页码');
   const box = location?.bounding_rect || {};
+  const reference = request?.rule?.rule_id === 'sjtu_rule_24'
+    ? /[\[［]([1-9]\d*)[\]］]/.exec(request.finding?.message || location?.text_excerpt || '') : null;
   const python = process.env.REPAIR_EVIDENCE_PYTHON || process.env.SIX_RULE_PYTHON ||
     process.env.FIVE_RULE_PYTHON || process.env.REVIEW_PILOT_PYTHON || 'python3';
   let stdout;
   try {
     ({ stdout } = await execFileAsync(python, [SCRIPT, '--pdf', pdfPath, '--page', String(page),
+      ...(reference ? ['--reference-number', reference[1]] : []),
       ...(['x1', 'y1', 'x2', 'y2'].every((key) => Number.isFinite(box[key]))
         ? ['--x1', String(box.x1), '--y1', String(box.y1), '--x2', String(box.x2), '--y2', String(box.y2)]
         : [])], {
@@ -72,7 +75,7 @@ async function extractPdfContext(pdfPath, location) {
 }
 
 function appendExtractedContext(request, extracted, location, sourceRefPrefix) {
-  return extracted.segments.reduce((next, segment) => appendEvidence(next, {
+  const enriched = extracted.segments.reduce((next, segment) => appendEvidence(next, {
     evidence_id: `pdf-context-${next.evidence.length + 1}`,
     source_kind: 'pdf_text',
     text: segment.text,
@@ -80,13 +83,21 @@ function appendExtractedContext(request, extracted, location, sourceRefPrefix) {
     location,
     source_ref: `${sourceRefPrefix}#page=${segment.page_number}&relation=${segment.relation || 'target'}`,
   }), request);
+  if (request.rule.rule_id !== 'sjtu_rule_24' || !extracted.reference_usage) return enriched;
+  return appendEvidence(enriched, {
+    evidence_id: 'reference-usage-audit', source_kind: 'retrieval',
+    text: '本地全文引注核查（同一PDF、与检测规则相同的解析器；仅证明所列PDF文本范围内的引用情况）：\n'
+      + JSON.stringify(extracted.reference_usage),
+    page_number: extracted.reference_usage.entry_page || location?.page_number,
+    source_ref: `${sourceRefPrefix}#reference_usage`,
+  });
 }
 
 async function buildArchiveRepairRequestWithPdfContext({ jobId, documentId, ruleId, findingId }) {
   const request = await buildArchiveRepairRequest({ jobId, documentId, ruleId, findingId });
   const { document, finding } = await getArchiveFinding(jobId, documentId, ruleId, findingId);
   const pdfPath = await resolveArchivePdfPath(document.relative_path);
-  const extracted = await extractPdfContext(pdfPath, finding.location);
+  const extracted = await extractPdfContext(pdfPath, finding.location, request);
   if (!extracted.text.trim()) throw problem(422, 'PDF 目标位置未提取到可用文本上下文');
   return appendExtractedContext(
     request,

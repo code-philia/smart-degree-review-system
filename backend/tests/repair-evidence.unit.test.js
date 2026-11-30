@@ -14,6 +14,24 @@ function request() {
 }
 
 describe('adaptive PDF repair context', () => {
+  it('keeps the reference scan and complete entry alongside local PDF context', () => {
+    const original = { ...request(), rule: {rule_id:'sjtu_rule_24'} };
+    const result = appendExtractedContext(original, {
+      segments: [{page_number:156,relation:'target',text:'[157] BRYANT R E. Data-Intensive Supercomputing.'}],
+      reference_usage: {reference_number:157,status:'verified_uncited',citation_found:false,
+        scope_pages:[1,2,3],scope_line_count:90,entry_page:156,
+        entry_text:'[157] BRYANT R E. Data-Intensive Supercomputing.',bibliography_entries:157},
+    }, {page_number:156}, 'paper_lint_report:pdf_context:report-1');
+    const proof = result.evidence.find(item=>item.evidence_id==='reference-usage-audit');
+    expect(proof).toMatchObject({source_kind:'retrieval',page_number:156});
+    expect(JSON.parse(proof.text.slice(proof.text.indexOf('{')))).toMatchObject({
+      reference_number:157,status:'verified_uncited',citation_found:false,scope_pages:[1,2,3],
+      entry_text:'[157] BRYANT R E. Data-Intensive Supercomputing.',
+    });
+    expect(result.evidence.some(item=>item.text.includes('[157] BRYANT'))).toBe(true);
+    expect(result.context_sha256).not.toBe(original.context_sha256);
+    expect(original.evidence).toHaveLength(1);
+  });
   it('accepts a JSON payload preceded by MuPDF parser diagnostics', () => {
     const result = parseExtractorOutput('MuPDF error: syntax error: unknown keyword: qq\n\n{"page_number":93,"text":"图 3.11","segments":[]}');
     expect(result).toMatchObject({ page_number: 93, text: '图 3.11' });

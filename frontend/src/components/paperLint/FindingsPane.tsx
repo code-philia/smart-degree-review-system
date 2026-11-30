@@ -7,7 +7,7 @@ import { useMemo, useState, useSyncExternalStore } from 'react';
 import { getLocale, getPresentationRevision, subscribe } from '../../i18n/locale';
 import type { PaperLintRule, PaperLintRuleRun, ReferenceVerificationEntry } from '../../api/paperLint';
 import type { RepairSuggestion } from '../../api/repairSuggestions';
-import type { FindingFeedback, SuggestionFeedback } from '../../api/feedback';
+import type { FindingFeedback } from '../../api/feedback';
 import { Button, StatusBadge } from '../ui';
 import { documentCheckId, documentCheckTitle, isDocumentBlocked, comparePaperLintRuleIds, findingPageLabel, findingTitle, referenceReviewMessage, type PaperLintFindingItem } from './model';
 import { FeedbackControls } from './FeedbackControls';
@@ -40,7 +40,7 @@ type Props = {
   supportsRepairSuggestion?: (finding: PaperLintFindingItem) => boolean;
   forceNewRepairSuggestion?: boolean;
   findingFeedbackByKey?: Record<string, FindingFeedback | null | undefined>;
-  suggestionFeedbackByFindingKey?: Record<string, SuggestionFeedback | null | undefined>;
+  suggestionFeedbackByFindingKey?: Record<string, FindingFeedback | null | undefined>;
   onFindingFeedback?: (finding: PaperLintFindingItem, value: 'positive' | 'negative') => void;
   onFindingFeedbackReason?: (finding: PaperLintFindingItem, reasonCode: string | null, reasonText: string | null) => void | Promise<void>;
   onFindingFeedbackCancel?: (finding: PaperLintFindingItem) => void;
@@ -426,6 +426,16 @@ export function FindingsPane({
                         {!repair && item.finding.suggestion ? (
                           <p className="mt-2 rounded-lg bg-slate-50 p-3"><strong>规则修改提示：</strong>{suggestionText}</p>
                         ) : null}
+                        {!repair && onSuggestionFeedback ? <FeedbackControls
+                          label="这条修复建议是否有帮助？" feedback={suggestionFeedback}
+                          reasons={[
+                            ['incorrect','内容不正确'],['not_directly_executable','无法直接执行'],
+                            ['insufficient_basis','依据不足'],['unclear','表达不清'],['other','其他'],
+                          ]}
+                          onValue={value=>onSuggestionFeedback(item,value)}
+                          onReason={onSuggestionFeedbackReason ? (code,text)=>onSuggestionFeedbackReason(item,code,text) : undefined}
+                          onCancel={()=>onSuggestionFeedbackCancel?.(item)}
+                        /> : null}
                       </div>
                     ) : null}
                     {repair ? (
