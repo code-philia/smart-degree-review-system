@@ -1,4 +1,5 @@
 import { ReportProse } from '../../i18n/ReportProse';
+import { QuotedPunctuation } from '../../i18n/QuotedPunctuation';
 import { preserveText } from "../../i18n/jsx-runtime";
 import { RichMessage } from '../../i18n/jsx-runtime';
 import { Bot, Check, CheckCircle2, CircleAlert, CircleHelp, ListFilter, LoaderCircle, MapPin } from 'lucide-react';
@@ -67,13 +68,13 @@ export function RepairAction({ instruction }: { instruction: string }) {
   // The backend maps the complete instruction. Keep its protected quoted terms together.
   if (getLocale() === 'en') return <p className="whitespace-pre-wrap break-words"><ReportProse text={instruction} /></p>;
   const parts = repairActionParts(instruction);
-  if (!('before' in parts)) return <p>{parts.text}</p>;
+  if (!('before' in parts)) return <p><QuotedPunctuation text={parts.text} /></p>;
   return (
     <p className="whitespace-pre-wrap break-words">
-      {parts.prefix}
+      <QuotedPunctuation text={parts.prefix} />
       <span className="mr-1 text-xs font-semibold text-emerald-700">建议修改为：</span>
-      <span className="rounded bg-emerald-100 px-1 text-emerald-800" title="建议修改后的文字">{preserveText(parts.after)}</span>
-      {parts.suffix}
+      <span className="rounded bg-emerald-100 px-1 text-emerald-800" title="建议修改后的文字"><QuotedPunctuation text={parts.after} /></span>
+      <QuotedPunctuation text={parts.suffix} />
     </p>
   );
 }

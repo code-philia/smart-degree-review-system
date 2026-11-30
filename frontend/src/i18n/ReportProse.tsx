@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { getLocale, getPresentationRevision, getTranslation, subscribe, translate } from './locale';
-import { preserveText } from './jsx-runtime';
+import { QuotedPunctuation } from './QuotedPunctuation';
 
 const han = /\p{Script=Han}/u;
 const quotations = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|〈[^〉]*〉|"[^"\n]*"|'[^'\n]*'/g;
@@ -37,5 +37,5 @@ export function resolveReportProseText({ text, sourceLiterals = [] }: { text?: s
 
 export function ReportProse(props: { text?: string | null; sourceLiterals?: readonly string[] }) {
   const text = useReportProseText(props);
-  return text ? preserveText(text) : null;
+  return text ? <QuotedPunctuation text={text} /> : null;
 }
