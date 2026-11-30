@@ -2,6 +2,7 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { Dialog } from 'radix-ui';
 import { ArrowUpRight, X } from 'lucide-react';
+import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 import './feedback-announcement.css';
 import './reference-settings.css';
 
@@ -32,7 +33,9 @@ export function FeedbackAnnouncement({ open, onAcknowledge, feedbackTarget, refe
   const zh = copy.zh, en = copy.en;
   const maskId = useId().replace(/:/g, '');
   const [target, setTarget] = useState<Target | null>(null);
-  const [step, setStep] = useState(1);
+  const referenceEnabled = !isRetiredPaperLintRule('reference_verification_check');
+  const [requestedStep, setStep] = useState(1);
+  const step = referenceEnabled ? requestedStep : 1;
   const openSettingsAfterClose = useRef(false);
   const feedbackButton = useRef<HTMLButtonElement | null>(null);
   const continueButton = useRef<HTMLButtonElement | null>(null);
@@ -82,11 +85,11 @@ export function FeedbackAnnouncement({ open, onAcknowledge, feedbackTarget, refe
       <Dialog.Content className={`feedback-notice-card${step===2?' reference-guide-card':''}`} onPointerDownOutside={(e)=>e.preventDefault()}
         onOpenAutoFocus={(e)=>{e.preventDefault();continueButton.current?.focus();}}
         onCloseAutoFocus={(e)=>{e.preventDefault();requestAnimationFrame(()=>{
-          if(openSettingsAfterClose.current){openSettingsAfterClose.current=false;onOpenReferenceSettings();}
+          if(openSettingsAfterClose.current && referenceEnabled){openSettingsAfterClose.current=false;onOpenReferenceSettings();}
           else if(feedbackButton.current?.isConnected)feedbackButton.current.focus();
         });}}>
         <div className="feedback-notice-intro">
-          <div className="feedback-notice-eyebrow"><span aria-hidden="true"/><span lang="zh-CN">{zh.label}</span><span className="feedback-notice-label-separator" aria-hidden="true">/</span><span lang="en">{en.label}</span><span className="reference-guide-progress" aria-label={`${step} / 2`}>{step} / 2</span><Dialog.Close className="feedback-notice-close" aria-label={`${zh.close} / ${en.close}`}><X size={18}/></Dialog.Close></div>
+          <div className="feedback-notice-eyebrow"><span aria-hidden="true"/><span lang="zh-CN">{zh.label}</span><span className="feedback-notice-label-separator" aria-hidden="true">/</span><span lang="en">{en.label}</span>{referenceEnabled?<span className="reference-guide-progress" aria-label={`${step} / 2`}>{step} / 2</span>:null}<Dialog.Close className="feedback-notice-close" aria-label={`${zh.close} / ${en.close}`}><X size={18}/></Dialog.Close></div>
           <Dialog.Title className="feedback-notice-title">{step===1?<span lang="zh-CN">{zh.title}</span>:<><span lang="zh-CN">规则：引用文献是否不存在</span><span className="reference-guide-title-english" lang="en">Rule: Nonexistent cited references</span></>}</Dialog.Title>
           {step===1?<>
           <Dialog.Description className="feedback-notice-description"><span lang="zh-CN">{zh.description}</span><span className="feedback-notice-description-english" lang="en">{en.description}</span></Dialog.Description>
@@ -107,9 +110,10 @@ export function FeedbackAnnouncement({ open, onAcknowledge, feedbackTarget, refe
         <footer className={`feedback-notice-footer${step===2?' reference-guide-footer':''}`}>
           {step===2?<button type="button" className="reference-guide-skip" onClick={onAcknowledge}><span lang="zh-CN">暂时跳过</span><span lang="en">Skip for now</span></button>:null}
           <button ref={continueButton} type="button" className="feedback-notice-continue" onClick={()=>{
-            if(step===1)setStep(2);
+            if(!referenceEnabled)onAcknowledge();
+            else if(step===1)setStep(2);
             else{openSettingsAfterClose.current=true;onAcknowledge();}
-          }}><span lang="zh-CN">{step===1?zh.continue:'打开 API 设置'}</span><span lang="en">{step===1?en.continue:'Open API settings'}</span></button>
+          }}><span lang="zh-CN">{!referenceEnabled?'知道了':step===1?zh.continue:'打开 API 设置'}</span><span lang="en">{!referenceEnabled?'Got it':step===1?en.continue:'Open API settings'}</span></button>
         </footer>
       </Dialog.Content>
     </Dialog.Portal>

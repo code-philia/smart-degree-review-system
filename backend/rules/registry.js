@@ -1,4 +1,5 @@
 const registry = require('./registry.json');
+const { isRetiredPaperLintRule } = require('../../shared/paper-lint-rule-policy.mjs');
 
 const definitions = Object.freeze(registry.rules.map((rule) => Object.freeze({ ...rule })));
 const byId = new Map(definitions.map((rule) => [rule.rule_id, rule]));
@@ -26,7 +27,7 @@ function requireRuleDefinition(ruleId) {
 }
 
 function getEnabledMvpRuleIds() {
-  return listRuleDefinitions({ enabledInMvp: true }).map((rule) => rule.rule_id);
+  return listRuleDefinitions({ enabledInMvp: true }).filter(rule => !isRetiredPaperLintRule(rule.rule_id)).map((rule) => rule.rule_id);
 }
 
 function supportsRepairSurface(ruleId, surface) {

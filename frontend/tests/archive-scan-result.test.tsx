@@ -160,3 +160,22 @@ it('reads a merged finding suggestion using its original scan identity',async()=
  await userEvent.click(await screen.findByRole('button',{name:'读取保存建议'}));
  await waitFor(()=>expect(fetchArchiveFindingRepairSuggestions).toHaveBeenCalledWith({job_id:'original-job',document_id:'original-doc',rule_id:'sjtu_rule_18',finding_id:'f1'}));
 });
+
+it.each(['sjtu_rule_32','reference_verification_check'])('shows neutral no-results for an archived %s-only report',async retired=>{
+ const {document}=await fetchArchiveDocument('job','doc');
+ vi.mocked(fetchArchiveDocument).mockResolvedValue({document:{...document,result:{...document.result!,rule_runs:document.result!.rule_runs.map(run=>({...run,rule_id:retired}))}}});
+ render(<MemoryRouter initialEntries={['/thirty-rules-check/archive/jobs/job/documents/doc']}><Routes><Route path="/thirty-rules-check/archive/jobs/:jobId/documents/:documentId" element={<AuthSessionProvider><ArchiveScanResultPage /></AuthSessionProvider>}/></Routes></MemoryRouter>);
+ const conclusion=await screen.findByText('暂无可展示的检测结果。');
+ expect(conclusion).not.toHaveClass('bg-emerald-50');
+ expect(screen.queryByText('未发现问题')).not.toBeInTheDocument();
+ expect(screen.getByTestId('workspace')).not.toHaveTextContent('公式引用未找到目标');
+});
+
+it('shows a hidden failed archive record neutrally with no provider error or success claim',async()=>{
+ const {document}=await fetchArchiveDocument('job','doc');
+ vi.mocked(fetchArchiveDocument).mockResolvedValue({document:{...document,status:'hidden',error_message:'hidden provider failure',finding_count:0,rule_outcomes:{},result:null} as never});
+ render(<MemoryRouter initialEntries={['/thirty-rules-check/archive/jobs/job/documents/doc']}><Routes><Route path="/thirty-rules-check/archive/jobs/:jobId/documents/:documentId" element={<AuthSessionProvider><ArchiveScanResultPage /></AuthSessionProvider>}/></Routes></MemoryRouter>);
+ const conclusion=await screen.findByText('暂无可展示的检测结果。');
+ expect(conclusion).not.toHaveClass('bg-emerald-50');
+ expect(screen.queryByText(/这篇论文检测失败|hidden provider failure|未发现问题/)).not.toBeInTheDocument();
+});

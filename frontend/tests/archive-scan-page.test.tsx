@@ -310,3 +310,50 @@ it('shows one combined task and distinct-paper statistics separately from issue 
  await userEvent.selectOptions(screen.getByRole('combobox',{name:'按规则筛选'}),'sjtu_rule_18');
  await waitFor(()=>expect(screen.getByText('违反对应规则的论文').previousElementSibling).toHaveTextContent('4'));
 });
+
+it('hides retired catalog, history selections, statistics and outcome filters from a stale archive response',async()=>{
+ const retired='sjtu_rule_32', active='sjtu_rule_18';
+ const job={...savedJob,selected_rule_ids:[retired,active],source_job_ids:['one','two','three'],rule_statistics:[{rule_id:retired,finding_count:9,paper_count:1},{rule_id:active,finding_count:0,paper_count:0}]};
+ vi.mocked(fetchArchiveCatalog).mockResolvedValue({rules:[...rules,{...rules[0],rule_id:retired,title:'隐藏的引用核验'}] as never,paper_count:479});
+ vi.mocked(fetchArchiveJobs).mockResolvedValue({jobs:[job as never]});
+ vi.mocked(fetchArchiveJob).mockResolvedValue({job:job as never});
+ vi.mocked(fetchArchiveDocuments).mockResolvedValue({items:[{id:'only',job_id:'saved',filename:'only.pdf',relative_path:'only.pdf',status:'completed',finding_count:0,rule_outcomes:{sjtu_rule_32:'inconclusive',sjtu_rule_18:'passed'}}] as never,total:1,page:1,page_size:25,finding_count:0});
+ renderPage();
+ const row=await screen.findByRole('link',{name:/only.pdf/});
+ expect(row).toHaveTextContent('通过');
+ expect(row).not.toHaveTextContent('无法判定');
+ expect(screen.queryByRole('checkbox',{name:'选择隐藏的引用核验'})).not.toBeInTheDocument();
+ expect(screen.queryByRole('option',{name:'隐藏的引用核验'})).not.toBeInTheDocument();
+ expect(screen.queryByText('sjtu_rule_32')).not.toBeInTheDocument();
+ expect(screen.getByRole('table',{name:'各规则违反论文数量'})).not.toHaveTextContent('9');
+ expect(screen.getAllByText(/1条规则 · 归档论文汇总/).length).toBeGreaterThan(0);
+});
+
+it('shows an archived task with no active rules neutrally without failure counts or a completion claim',async()=>{
+ const job={...savedJob,status:'failed',selected_rule_ids:[],completed_count:0,failed_count:0};
+ vi.mocked(fetchArchiveJobs).mockResolvedValue({jobs:[job as never]});
+ vi.mocked(fetchArchiveJob).mockResolvedValue({job:job as never});
+ vi.mocked(fetchArchiveDocuments).mockResolvedValue({items:[{id:'hidden',job_id:'saved',filename:'hidden.pdf',relative_path:'hidden.pdf',status:'hidden',finding_count:0,error_message:null,rule_outcomes:{}}] as never,total:1,page:1,page_size:25,finding_count:0});
+ renderPage();
+ const row=await screen.findByRole('link',{name:/hidden.pdf/});
+ expect(row).toHaveTextContent('暂无可展示的检测结果。');
+ expect(row).not.toHaveTextContent('检测失败');
+ expect(screen.queryByText('任务中断')).not.toBeInTheDocument();
+ expect(screen.queryByText('已完成',{selector:'p'})).not.toBeInTheDocument();
+ expect(screen.queryByText('失败',{selector:'p'})).not.toBeInTheDocument();
+ expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'删除任务 saved'})).toBeEnabled();
+});
+
+it('shows automatic diagnostic results even when all selected rules are retired',async()=>{
+ const job={...savedJob,selected_rule_ids:[],has_visible_results:true,inconclusive_count:0,finding_count:1};
+ vi.mocked(fetchArchiveJobs).mockResolvedValue({jobs:[job as never]});
+ vi.mocked(fetchArchiveJob).mockResolvedValue({job:job as never});
+ vi.mocked(fetchArchiveDocuments).mockResolvedValue({items:[{id:'automatic',job_id:'saved',filename:'automatic.pdf',relative_path:'automatic.pdf',status:'completed',finding_count:1,error_message:null,rule_outcomes:{required_section_completeness_check:'issues_found'}}] as never,total:1,page:1,page_size:25,finding_count:1});
+ renderPage();
+ expect(await screen.findByRole('link',{name:/automatic.pdf/})).toHaveTextContent('1 处问题');
+ expect(screen.getAllByText(/自动检查结果/).length).toBeGreaterThan(0);
+ expect(screen.queryByText('暂无可展示的检测规则')).not.toBeInTheDocument();
+ expect(screen.getByText('发现问题',{selector:'p'}).previousElementSibling).toHaveTextContent('1');
+ expect(screen.getByRole('progressbar')).toBeInTheDocument();
+});

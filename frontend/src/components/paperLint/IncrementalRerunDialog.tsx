@@ -11,9 +11,12 @@ import { usePaperLintDailyQuota } from '../../hooks/usePaperLintDailyQuota';
 import { REVIEW_ROUTES } from '../../nav/reviewRoutes';
 import { useAuthSession } from '../../auth/AuthSessionProvider';
 import { usePaperLintActivity } from '../../hooks/usePaperLintActivity';
+import { isRetiredPaperLintRule } from '../../../../shared/paper-lint-rule-policy.mjs';
 
 type Props = { report: PaperLintRunResponse; rules: PaperLintRule[]; initiallyOpen?: boolean };
 export function IncrementalRerunDialog({ report, rules, initiallyOpen = false }: Props) {
+  rules = rules.filter(rule => !isRetiredPaperLintRule(rule.rule_id));
+  const selectedRuleIds = report.selected_rule_ids.filter(id => !isRetiredPaperLintRule(id));
   const navigate = useNavigate();
   const { user } = useAuthSession();
   const currentOwner = useRef(user?.id); currentOwner.current = user?.id;
@@ -29,8 +32,8 @@ export function IncrementalRerunDialog({ report, rules, initiallyOpen = false }:
   const [recoverableRequestId, setRecoverableRequestId] = useState<string | null>(null);
   const names = new Map(rules.map(rule => [rule.rule_id, rule.title]));
   const successful = new Set(report.result.rule_runs.filter(run => run.execution_status === 'completed' && run.outcome !== 'inconclusive').map(run => run.rule_id));
-  const retryIds = report.selected_rule_ids.filter(id => !successful.has(id));
-  const available = rules.filter(rule => rule.available && !report.selected_rule_ids.includes(rule.rule_id));
+  const retryIds = selectedRuleIds.filter(id => !successful.has(id));
+  const available = rules.filter(rule => rule.available && !selectedRuleIds.includes(rule.rule_id));
   const count = retryIds.length + extraIds.length;
   async function submit() {
     if (!count || submitting) return;
@@ -48,7 +51,7 @@ export function IncrementalRerunDialog({ report, rules, initiallyOpen = false }:
       if (!job.user_id) throw new Error('任务已提交，请从论文上传页恢复查看');
       localStorage.setItem(`paper-lint-active-job:${job.user_id}`, JSON.stringify({
         jobId: job.job_id, requestId: requestId.current, filename: job.source_filename || report.source_filename,
-        selectedRuleIds: job.selected_rule_ids || [...report.selected_rule_ids, ...extraIds],
+        selectedRuleIds: job.selected_rule_ids || [...selectedRuleIds, ...extraIds],
       }));
       navigate(REVIEW_ROUTES.upload);
     } catch (cause) {
@@ -68,7 +71,7 @@ export function IncrementalRerunDialog({ report, rules, initiallyOpen = false }:
       </DialogDescription></DialogHeader>
       <p className="break-all rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-700">{preserveText(report.source_filename)}</p>
       <div className="max-h-80 space-y-2 overflow-y-auto">
-        {report.selected_rule_ids.map(id => <div key={id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-100 px-3 py-2 text-sm">
+        {selectedRuleIds.map(id => <div key={id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-100 px-3 py-2 text-sm">
           <span>{names.get(id) || id}</span><span className={`shrink-0 text-xs font-medium ${successful.has(id) ? 'text-emerald-700' : 'text-amber-700'}`}>
             {successful.has(id) ? '复用已完成结果' : '本次补跑'}
           </span>

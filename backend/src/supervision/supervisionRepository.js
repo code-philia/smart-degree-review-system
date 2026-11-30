@@ -2,6 +2,7 @@ const db = require('../database');
 const reports = require('../normative/paperLintReportRepository');
 const { feedbackRowsSql, feedbackReasonLabels, feedbackAreaLabels, feedbackTypeLabels } = require('../normative/feedbackArchive');
 const { getRuleDefinition } = require('../../rules/registry');
+const { retiredPaperLintRuleIds } = require('../../../shared/paper-lint-rule-policy.mjs');
 
 function invalid() { const error = new Error('筛选条件或页码无效'); error.status = 400; throw error; }
 function text(value, limit = 200) {
@@ -20,6 +21,7 @@ function paging(query) {
 }
 const owner = row => ({ id: row.user_id, username: row.username || row.user_id, display_name: row.display_name || null });
 const negative = "(type='system' AND satisfaction_score<=2) OR feedback_value='negative'";
+const visibleFeedback = `(rule_id IS NULL OR rule_id NOT IN (${retiredPaperLintRuleIds.map(()=>'?').join(',')}))`;
 const reportTables = { paper_lint: 'paper_lint_reports', normative: 'normative_detection_tasks', duplication: 'duplication_detection_reports', example: 'example_rule_reports' };
 const reportLabels = { paper_lint: '论文规范检测', normative: '早期规范检测', duplication: '查重检测', example: '示例规则检测' };
 const reportIndex = Object.entries(reportTables).map(([type, table]) => `SELECT id,user_id,source_filename,created_at,'${type}' AS report_type FROM ${table}`).join(' UNION ALL ');
@@ -35,7 +37,7 @@ function searchColumn(query, columns, fallback) {
 async function summary() {
   const users = await db.get('SELECT count(*) AS n FROM auth_users');
   const reportCount = await db.get(`SELECT count(*) AS n FROM (${reportIndex})`);
-  const feedback = await db.get(`SELECT count(*) AS n,coalesce(sum(CASE WHEN ${negative} THEN 1 ELSE 0 END),0) AS negative FROM (${feedbackRowsSql})`);
+  const feedback = await db.get(`SELECT count(*) AS n,coalesce(sum(CASE WHEN ${negative} THEN 1 ELSE 0 END),0) AS negative FROM (${feedbackRowsSql}) WHERE ${visibleFeedback}`,retiredPaperLintRuleIds);
   return { users: users.n, reports: reportCount.n, feedback: feedback.n, negative_feedback: feedback.negative };
 }
 
@@ -92,7 +94,7 @@ async function listFeedback(query) {
   const page = paging(query), q = text(query.q), type = text(query.type, 20), value = text(query.value, 20);
   if (type && !['all','system','finding','suggestion'].includes(type)) invalid();
   if (value && !['all','positive','negative'].includes(value)) invalid();
-  const where = [], values = [];
+  const where = [visibleFeedback], values = [...retiredPaperLintRuleIds];
   const column = searchColumn(query, { content: "coalesce(comment,'')||' '||coalesce(reason_text,'')", filename: 'source_filename', display_name: 'display_name', username: 'username', rule_id: 'rule_id' }, 'content');
   if (type && type !== 'all') { where.push('type=?'); values.push(type); }
   if (value && value !== 'all') {

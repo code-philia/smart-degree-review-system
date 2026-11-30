@@ -5,6 +5,7 @@ import { createDecipheriv } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const require = createRequire(import.meta.url);
+const referenceRetired=require('../../shared/paper-lint-rule-policy.mjs').isRetiredPaperLintRule('reference_verification_check');
 const { createTestDatabaseHarness, get, all, run, closeDb, initializeDatabase, withTransaction } = require('../src/database');
 const { createUserSession } = require('../src/auth/sessionService');
 const { getReferenceCredentials, saveReferenceSettings, deleteReferenceSettings } = require('../src/auth/referenceSettingsService');
@@ -46,7 +47,7 @@ function write(method = 'put', body = {}, cookie = aliceCookie, headers = {}) {
   return pending.send({ expected_user_id: 'jaccount:alice', ...body });
 }
 
-describe('private account reference settings', () => {
+describe.skipIf(referenceRetired)('retained private account reference settings while enabled', () => {
   beforeAll(async () => {
     harness = createTestDatabaseHarness({ label: 'reference-settings' });
     await harness.setup();

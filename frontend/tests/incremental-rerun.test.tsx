@@ -20,6 +20,15 @@ function show() { render(<MemoryRouter initialEntries={['/report']}><Routes>
   <Route path="/report" element={<IncrementalRerunDialog report={report} rules={rules} initiallyOpen />} />
   <Route path="/paper-upload" element={<p>已进入检测进度页</p>} />
 </Routes></MemoryRouter>); }
+it('omits retired selections and options from a stale historical rerun dialog',async()=>{
+ vi.mocked(fetchPaperLintDailyQuota).mockResolvedValue({limited:false} as any);
+ const id='reference_verification_check';
+ const old={...report,selected_rule_ids:[id,...report.selected_rule_ids],result:{rule_runs:[{rule_id:id,execution_status:'error',outcome:'inconclusive',findings:[]},...report.result.rule_runs]}};
+ render(<MemoryRouter><IncrementalRerunDialog report={old} rules={[...rules,{rule_id:id,title:'引用文献是否不存在',available:true}]} initiallyOpen/></MemoryRouter>);
+ expect(screen.queryByText('引用文献是否不存在')).not.toBeInTheDocument();
+ expect(screen.queryByText(id)).not.toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'开始增量检测（1 项）'})).toBeVisible();
+});
 it('blocks incremental submissions in the UI even when backend admission is unrestricted', async () => {
   vi.mocked(fetchPaperLintActivity).mockResolvedValue({user_id:'student',limited:false,busy:true,uploading:true,active_job:null});
   show();

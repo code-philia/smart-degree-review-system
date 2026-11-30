@@ -184,7 +184,8 @@ export function ReportHistoryTable({
             {visibleReports.map(record => {
               const detailPath = `${historyPath}/pdf/${encodeURIComponent(record.id)}`;
               const incomplete = Boolean(record.summary.error_rule_count || record.summary.unsupported_rule_count);
-              const resultTone = record.summary.finding_count > 0 || incomplete
+              const noResults = record.summary.rule_count === 0;
+              const resultTone = noResults ? 'border-slate-200 bg-slate-50 text-slate-600' : record.summary.finding_count > 0 || incomplete
                 ? 'border-amber-200 bg-amber-50 text-amber-900'
                 : 'border-emerald-200 bg-emerald-50 text-emerald-800';
               return (
@@ -206,8 +207,8 @@ export function ReportHistoryTable({
                 </td>
                 <td className="px-3 py-4"><span className="whitespace-nowrap text-sm font-normal leading-6 text-slate-600">规范性检测</span></td>
                 <td className="px-3 py-4">
-                  <span className={`inline-flex whitespace-nowrap rounded-md border px-2 py-1 text-sm font-normal leading-6 tabular-nums ${resultTone}`}>
-                    错误总数：{record.summary.finding_count}
+                  <span className={`inline-flex ${noResults ? 'whitespace-normal' : 'whitespace-nowrap'} rounded-md border px-2 py-1 text-sm font-normal leading-6 tabular-nums ${resultTone}`}>
+                    {noResults ? '暂无可展示的检测结果。' : <>错误总数：{record.summary.finding_count}</>}
                   </span>
                   {incomplete ? (
                     <p className="mt-1.5 text-sm font-normal leading-6 text-amber-700">

@@ -4,6 +4,7 @@ import type { PaperLintResult, PaperLintRule } from './paperLint';
 export type ArchiveJob = {
   id: string;
   selected_rule_ids: string[];
+  has_visible_results?: boolean;
   source_job_ids?: string[];
   violating_paper_count?: number;
   rule_statistics?: { rule_id: string; finding_count: number; paper_count: number }[];
@@ -22,7 +23,7 @@ export type ArchiveDocument = {
   relative_path: string;
   filename: string;
   size_bytes: number;
-  status: 'pending' | 'running' | 'completed' | 'failed';
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'hidden';
   finding_count: number;
   rule_outcomes: Record<string, string>;
   error_message: string | null;

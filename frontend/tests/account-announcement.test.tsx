@@ -9,6 +9,8 @@ vi.mock('../src/api',()=>({default:{post:mocks.post,get:mocks.get}}));
 vi.mock('../src/auth/AuthSessionProvider',()=>({useAuthSession:()=>({status:'authenticated',user:mocks.user,logout:vi.fn()})}));
 import AppShell from '../src/layout/AppShell';
 import { setLocale } from '../src/i18n/locale';
+import {isRetiredPaperLintRule} from '../../shared/paper-lint-rule-policy.mjs';
+const referenceRetired=isRetiredPaperLintRule('reference_verification_check');
 
 function Content(){const location=useLocation();return <><h1>已登录主页</h1><output>{location.pathname}</output></>;}
 function Shell({path='/paper-upload'}:{path?:string}){return <MemoryRouter initialEntries={[path]}><Routes><Route element={<AppShell/>}><Route path="*" element={<Content/>}/></Route></Routes></MemoryRouter>;}
@@ -20,7 +22,7 @@ beforeEach(()=>{
 afterEach(()=>{act(()=>setLocale('zh'));});
 
 describe('real authenticated shell announcement',()=>{
-  it('keeps reference API configuration in a separate key dialog instead of interface preferences',async()=>{
+  it.skipIf(referenceRetired)('keeps reference API configuration in a separate key dialog instead of interface preferences',async()=>{
     mocks.post.mockResolvedValue({data:{show:false}});
     mocks.get.mockResolvedValue({data:{items:[],unreadCount:0,total:0,configured:false,serpapi_configured:false,storage_available:true}});
     const user=userEvent.setup();render(<Shell/>);
@@ -39,7 +41,7 @@ describe('real authenticated shell announcement',()=>{
     expect(await screen.findByLabelText('OpenAlex 个人密钥')).toHaveValue('');
     expect(screen.getAllByRole('dialog')).toHaveLength(1);
   });
-  it('shows a first account grant with approved copy and returns focus to the real feedback entry',async()=>{
+  it.skipIf(referenceRetired)('shows a first account grant with approved copy and returns focus to the real feedback entry',async()=>{
     const user=userEvent.setup();render(<Shell/>);
     const dialog=await screen.findByRole('dialog',{name:'欢迎反馈'});
     expect(dialog).toHaveTextContent('Use Feedback at the top right to share issues or suggestions.');
@@ -64,7 +66,7 @@ describe('real authenticated shell announcement',()=>{
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.getByRole('heading',{name:'已登录主页'})).toBeInTheDocument();
   });
-  it('replays both steps from settings without another claim and opens the API section with keyboard focus',async()=>{
+  it.skipIf(referenceRetired)('replays both steps from settings without another claim and opens the API section with keyboard focus',async()=>{
     mocks.post.mockResolvedValue({data:{announcement_id:'feedback-reference-api-2026-11-25',show:false}});
     const user=userEvent.setup();render(<Shell/>);
     await waitFor(()=>expect(mocks.post).toHaveBeenCalledTimes(1));
@@ -82,7 +84,7 @@ describe('real authenticated shell announcement',()=>{
     await user.keyboard('{Escape}');
     await waitFor(()=>expect(screen.getByRole('button',{name:'参考文献 API',exact:true})).toHaveFocus());
   });
-  it('opens English API settings from the bilingual second step and keeps raw inputs empty',async()=>{
+  it.skipIf(referenceRetired)('opens English API settings from the bilingual second step and keeps raw inputs empty',async()=>{
     setLocale('en');
     const user=userEvent.setup();render(<Shell/>);
     await screen.findByRole('dialog',{name:'欢迎反馈'});

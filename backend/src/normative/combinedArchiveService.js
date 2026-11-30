@@ -1,4 +1,6 @@
 const db = require('../database/db_runtime');
+const { isRetiredPaperLintRule } = require('../../../shared/paper-lint-rule-policy.mjs');
+const { visiblePaperLintResult } = require('../../../shared/paper-lint-presentation.mjs');
 const COMBINED_JOB_ID = 'archive-479-combined';
 const SOURCE_JOB_IDS = [
   '57aa0363-37ac-4ff5-b2c3-b9af12f444fe',
@@ -15,7 +17,8 @@ function createCombinedArchiveService(base) {
   async function snapshot(jobs) {
     jobs ||= await base.listJobs();
     const sourceJobs = SOURCE_JOB_IDS.map(id => jobs.find(job => job.id === id));
-    if (sourceJobs.some(job => !job || job.status !== 'completed')) return null;
+    if (sourceJobs.some(job => !job || (job.selected_rule_ids.length ? job.status !== 'completed'
+      : !['completed', 'failed'].includes(job.status)))) return null;
     const key = JSON.stringify(sourceJobs);
     if (cached?.key === key && Date.now() - cached.at < 5000) return cached.promise;
     const promise = load(sourceJobs);
@@ -34,16 +37,23 @@ function createCombinedArchiveService(base) {
     }
     if (!paths.size || sourceJobs.some(job => job.total_count !== paths.size) ||
         [...paths.values()].some(group => group.length !== SOURCE_JOB_IDS.length || new Set(group.map(row=>row.job_id)).size !== SOURCE_JOB_IDS.length)) return null;
-    const ids = sourceJobs.flatMap(job=>job.selected_rule_ids).sort(sortRule);
+    const ids = sourceJobs.flatMap(job=>job.selected_rule_ids).filter(id=>!isRetiredPaperLintRule(id)).sort(sortRule);
+    const activeSourceIds = new Set(sourceJobs.filter(job=>job.selected_rule_ids.length || job.has_visible_results).map(job=>job.id));
+    const selectedSourceIds = new Set(sourceJobs.filter(job=>job.selected_rule_ids.length).map(job=>job.id));
     if (new Set(ids).size !== ids.length) return null;
     const documents = [...paths.values()].map(group => {
       group.sort((a,b)=>SOURCE_JOB_IDS.indexOf(a.job_id)-SOURCE_JOB_IDS.indexOf(b.job_id));
       const primary = group[0];
-      const counts = Object.assign({}, ...group.map(row=>JSON.parse(row.counts_json || '{}')));
-      const outcomes = Object.assign({}, ...group.map(row=>JSON.parse(row.rule_outcomes_json || '{}')));
-      const status = group.some(row=>row.status==='failed') ? 'failed' : group.every(row=>row.status==='completed') ? 'completed' : 'pending';
+      const visible = values => Object.fromEntries(Object.entries(values).filter(([id])=>!isRetiredPaperLintRule(id)));
+      // A job can contain one automatic diagnostic and another retired-only failure.
+      const activeSources = group.filter(row=>activeSourceIds.has(row.job_id) && (selectedSourceIds.has(row.job_id)
+        || Object.keys(visible(JSON.parse(row.counts_json || '{}'))).length));
+      const counts = visible(Object.assign({}, ...activeSources.map(row=>JSON.parse(row.counts_json || '{}'))));
+      const outcomes = visible(Object.assign({}, ...activeSources.map(row=>JSON.parse(row.rule_outcomes_json || '{}'))));
+      const status = !activeSources.length ? 'hidden' : activeSources.some(row=>row.status==='failed') ? 'failed'
+        : activeSources.every(row=>row.status==='completed') ? 'completed' : 'pending';
       return {id:primary.id,job_id:COMBINED_JOB_ID,relative_path:primary.relative_path,filename:primary.filename,size_bytes:primary.size_bytes,
-        status,error_message:group.map(row=>row.error_message).filter(Boolean).join('；') || null,
+        status,error_message:activeSources.map(row=>row.error_message).filter(Boolean).join('；') || null,
         finding_count:Object.values(counts).reduce((n,count)=>n+(Number(count)||0),0),rule_outcomes:outcomes,counts,sources:group};
     });
     const rule_statistics = ids.map(rule_id => ({rule_id,
@@ -51,6 +61,7 @@ function createCombinedArchiveService(base) {
       paper_count:documents.filter(doc=>Number(doc.counts[rule_id])>0).length,
     }));
     const job = {...sourceJobs[0],id:COMBINED_JOB_ID,source_job_ids:SOURCE_JOB_IDS,selected_rule_ids:ids,selected_rule_ids_json:JSON.stringify(ids),
+      has_visible_results: documents.some(doc=>Object.keys(doc.counts).length > 0),
       status:'completed',total_count:documents.length,completed_count:documents.filter(doc=>doc.status==='completed').length,
       failed_count:documents.filter(doc=>doc.status==='failed').length,
       inconclusive_count:documents.filter(doc=>Object.values(doc.rule_outcomes).includes('inconclusive')).length,
@@ -99,7 +110,8 @@ function createCombinedArchiveService(base) {
     async getDocument(id,documentId) {
       if(id!==COMBINED_JOB_ID) return base.getDocument(id,documentId);
       const document=await primary(documentId);
-      const sources=await Promise.all(document.sources.map(row=>base.getDocument(row.job_id,row.id)));
+      const sources=(await Promise.all(document.sources.map(row=>base.getDocument(row.job_id,row.id))))
+        .map(doc=>({...doc,result:visiblePaperLintResult(doc.result)}));
       const runs=sources.flatMap(doc=>doc.result?.rule_runs||[]).sort((a,b)=>sortRule(a.rule_id,b.rule_id));
       const repair_sources={};for(const doc of sources)for(const run of doc.result?.rule_runs||[])repair_sources[run.rule_id]={job_id:doc.job_id,document_id:doc.id};
       const mergedSummary={};
@@ -107,10 +119,12 @@ function createCombinedArchiveService(base) {
         if(typeof value==='number') mergedSummary[key]=(mergedSummary[key]||0)+value;
       }
       const {counts,sources:ignored,...summary}=document;
-      return {...summary,repair_sources,result:{...sources[0].result,rule_runs:runs,
-        ruleset:{...sources[0].result?.ruleset,id:COMBINED_JOB_ID,name:'已上线规则归档汇总',version_number:1,version_label:'stored-scans-combined-v1'},
-        summary:{...mergedSummary,rule_count:runs.length,finding_count:document.finding_count,issue_rule_count:runs.filter(run=>run.findings?.length).length},
-        finding_reviews:sources.flatMap(doc=>doc.result?.finding_reviews||[])}};
+      const sourceResult = sources.find(doc=>doc.result)?.result;
+      return {...summary,repair_sources,result:sourceResult ? {...sourceResult,rule_runs:runs,
+        ruleset:{...sourceResult.ruleset,id:COMBINED_JOB_ID,name:'已上线规则归档汇总',version_number:1,version_label:'stored-scans-combined-v1'},
+        summary:{...mergedSummary,rule_count:runs.filter(run=>run.rule_id!=='document_type_check').length,finding_count:document.finding_count,
+          issue_rule_count:runs.filter(run=>run.rule_id!=='document_type_check' && run.findings?.length).length},
+        finding_reviews:sources.flatMap(doc=>doc.result?.finding_reviews||[])} : null};
     },
     async archivePdfPath(id,documentId) {
       if(id!==COMBINED_JOB_ID) return base.archivePdfPath(id,documentId);

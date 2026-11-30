@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchReferenceSettings } from '../api/referenceSettings';
+import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 
 export const REFERENCE_RULE_ID = 'reference_verification_check';
 export type ReferenceKeyAccess = { ready: boolean; loading: boolean; error: boolean };
 
 /** Eligibility, including local-account exceptions, is decided by the server. */
 export function useReferenceKeyAccess(owner: string | undefined, enabled: boolean) {
+  enabled = enabled && !isRetiredPaperLintRule(REFERENCE_RULE_ID);
   const [state, setState] = useState<(ReferenceKeyAccess & { owner: string }) | null>(null);
   const refreshRef = useRef<() => Promise<boolean>>(async () => false);
   const refresh = useCallback(() => refreshRef.current(), []);
   useEffect(() => {
-    if (!owner || !enabled) { setState(null); return; }
+    if (!owner || !enabled) { setState(null); refreshRef.current = async () => false; return; }
     let disposed = false;
     let controller: AbortController | null = null;
     let generation = 0;

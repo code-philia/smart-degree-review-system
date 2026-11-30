@@ -36,6 +36,7 @@ function publicJob(row) {
 }
 
 async function createJob({ userId, sourceFilename, pdfBuffer, selectedRuleIds, externalProcessingConsent, requestId = null, reuse = null, notificationLocale = 'zh', notifyCompletion = true, trustedBatchMaxPdfBytes, uploadToken = null }) {
+  if (selectedRuleIds.some(isRetiredPaperLintRule)) throw Object.assign(new Error('该审查规则已下线，请刷新报告后重试。'), { status: 410, code: 'RULE_RETIRED' });
   // Only this server-side argument can create durable operator options.
   const envelope = reuse ? { ...reuse } : {};
   delete envelope.operator_options;

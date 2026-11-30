@@ -89,6 +89,18 @@ beforeEach(() => {
   vi.mocked(fetchPaperLintJob).mockImplementation(() => new Promise(() => {}));
   vi.mocked(fetchPaperLintReport).mockResolvedValue(fixture);
 });
+it('restores an archived retired-only report without describing the empty projection as a successful check',async()=>{
+ const id='reference_verification_check';const report={...fixture,selected_rule_ids:[id],result:{...fixture.result,
+  rule_runs:[{rule_id:id,severity:'warning',execution_status:'error',outcome:'inconclusive',message:'隐藏的引用核验失败',findings:[]}],summary:{...fixture.result.summary,rule_count:1,error_rule_count:1,finding_count:0}}};
+ vi.mocked(fetchPaperLintReport).mockResolvedValue(report as any);
+ vi.mocked(fetchPaperLintJob).mockResolvedValue({...pendingJob,status:'completed',report_id:fixture.id} as any);
+ localStorage.setItem('paper-lint-active-job:upload-student',JSON.stringify({jobId:'old-job',requestId:'old-request',filename:'paper.pdf',selectedRuleIds:[id]}));
+ render(<MemoryRouter><NormativeCheckPage/></MemoryRouter>);
+ await screen.findByText('审查结果');
+ expect(screen.getByText('暂无可展示的检测结果。')).toBeVisible();
+ expect(screen.queryByText('未发现问题',{exact:true})).not.toBeInTheDocument();
+ expect(screen.queryByText('隐藏的引用核验失败')).not.toBeInTheDocument();
+});
 
 it('starts with all available rules selected and collapsed below the two-line upload area', async () => {
   const user = userEvent.setup();
@@ -343,7 +355,7 @@ it('shows file validation and failed jobs without navigating or consuming anothe
   expect(runReviewPilotPaperLint).toHaveBeenCalledTimes(1);
 });
 
-it('groups reference existence with content and selects the experimental rule by default', async () => {
+it('hides retired reference existence and selects the experimental rule by default', async () => {
   const extra = (rule_id: string, title: string) => ({ ...rules[0], rule_id, title });
   vi.mocked(fetchReviewPilotPaperLintRules).mockResolvedValue({ ...catalog, rules: [
     ...rules.slice(0, 3), extra('sjtu_rule_32', '引用的外部文献不存在'),
@@ -352,7 +364,7 @@ it('groups reference existence with content and selects the experimental rule by
   showUpload();
   fireEvent.click(await screen.findByRole('button', { name: '展开选择' }));
   const content = screen.getByRole('region', { name: '内容规范检测规则' });
-  expect(within(content).getByRole('checkbox', { name: /外部文献/ })).toBeChecked();
+  expect(within(content).queryByRole('checkbox', { name: /外部文献/ })).not.toBeInTheDocument();
   expect(within(content).getByRole('checkbox', { name: /错别字/ })).toBeChecked();
   expect(within(content).getByRole('checkbox', { name: /关键词语义/ })).toBeChecked();
   const experiment = screen.getByRole('region', { name: '论文逻辑审查检测规则' });
@@ -363,7 +375,7 @@ it('groups reference existence with content and selects the experimental rule by
   expect(within(experiment).getByRole('checkbox', { name: /论点论据一致性检测/ })).toBeChecked();
 });
 
-it('selects all fifteen available rules including logic review on a new upload', async () => {
+it('selects all fourteen active rules including logic review from a stale fifteen-rule catalog', async () => {
   const ids = ['sjtu_rule_18', 'sjtu_rule_22', 'sjtu_rule_24', 'sjtu_rule_28', 'sjtu_rule_31',
     'required_section_completeness_check', 'keyword_count_check', 'abstract_object_number_check', 'chapter_new_page_check',
     'typo_detection_check', 'bilingual_abstract_consistency_check', 'chinese_english_symbol_mix_check',
@@ -373,14 +385,14 @@ it('selects all fifteen available rules including logic review on a new upload',
   })) } as never);
   showUpload();
   expect(await screen.findByText('已选择全部检测规则')).toBeInTheDocument();
-  expect(screen.getByText('15 / 15')).toBeInTheDocument();
+  expect(screen.getByText('14 / 14')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '展开选择' }));
   const selection = screen.getByRole('region', { name: '检测规则选择' });
   const checkboxes = within(selection).getAllByRole('checkbox');
-  expect(checkboxes).toHaveLength(15);
+  expect(checkboxes).toHaveLength(14);
   checkboxes.forEach(input => expect(input).toBeChecked());
   fireEvent.click(within(selection).getByRole('checkbox', { name: /论点论据一致性检测/ }));
-  expect(screen.getByText('已选择 14 项检测规则')).toBeInTheDocument();
+  expect(screen.getByText('已选择 13 项检测规则')).toBeInTheDocument();
 });
 
 it.each([false, true])('updates the actual live report and preserves the selected finding (restored=%s)', async (restored) => {
@@ -440,7 +452,7 @@ it.each([false, true])('updates the actual live report and preserves the selecte
   expect(fetchPaperLintReport).not.toHaveBeenCalled();
 });
 
-it('keeps the original content group order and puts external references last', async () => {
+it('keeps active content rules in their original order and omits retired external references', async () => {
   const ids = ['sjtu_rule_32', 'bilingual_keywords_correspondence_check', 'chinese_english_symbol_mix_check', 'bilingual_abstract_consistency_check', 'typo_detection_check'];
   vi.mocked(fetchReviewPilotPaperLintRules).mockResolvedValue({ ...catalog, rules: ids.map(rule_id => ({ ...rules[0], rule_id, title: rule_id })) } as never);
   showUpload();
@@ -451,7 +463,6 @@ it('keeps the original content group order and puts external references last', a
     expect.stringContaining('bilingual_abstract_consistency_check'),
     expect.stringContaining('bilingual_keywords_correspondence_check'),
     expect.stringContaining('chinese_english_symbol_mix_check'),
-    expect.stringContaining('sjtu_rule_32'),
   ]);
 });
 

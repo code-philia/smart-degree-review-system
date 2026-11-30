@@ -1,5 +1,6 @@
 const REFERENCE_RULE_ID = 'reference_verification_check';
 const { trialUserAllowed } = require('./trialLoginPolicy');
+const { isRetiredPaperLintRule } = require('../../../shared/paper-lint-rule-policy.mjs');
 
 async function sharedReferenceQuotaAllowed(userId) {
   if (typeof userId !== 'string' || !userId || userId.length > 512) return false;
@@ -35,6 +36,7 @@ async function requirePersonalReferenceCredentials(userId) {
 
 async function requireReferenceRuleAccess(userId, selectedRuleIds) {
   if (Array.isArray(selectedRuleIds) && selectedRuleIds.some(id => String(id).trim() === REFERENCE_RULE_ID)) {
+    if (isRetiredPaperLintRule(REFERENCE_RULE_ID)) throw Object.assign(new Error('该审查规则已下线，请刷新报告后重试。'), { status: 410, code: 'RULE_RETIRED' });
     await requirePersonalReferenceCredentials(userId);
   }
 }

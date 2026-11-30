@@ -23,5 +23,5 @@ it('shows all saved archive suggestions without generation buttons, including in
   expect(screen.getByText('已保存建议 a')).toBeInTheDocument();
   expect(screen.getByText('已保存建议 b')).toBeInTheDocument();
   expect(screen.queryByRole('button',{name:/生成.*修复建议/})).not.toBeInTheDocument();
-  expect(load.mock.calls.map(([value])=>value.key)).toEqual(['a','b']);
+  expect(load).not.toHaveBeenCalled();
 });

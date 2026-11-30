@@ -1,6 +1,7 @@
 const { randomUUID } = require('crypto');
 const db = require('../database/db_runtime');
 const { buildLegacyRepairRequest } = require('./legacyRepairAdapter');
+const { isRetiredPaperLintRule } = require('../../../shared/paper-lint-rule-policy.mjs');
 
 function problem(status, message) {
   const error = new Error(message);
@@ -14,6 +15,7 @@ function decodeDocument(row) {
 }
 
 async function getArchiveFinding(jobId, documentId, ruleId, findingId) {
+  if (isRetiredPaperLintRule(ruleId)) throw problem(410, '该审查规则已下线，请刷新报告后重试。');
   const [job, row] = await Promise.all([
     db.get('SELECT * FROM archive_scan_jobs WHERE id=?', [jobId]),
     db.get('SELECT * FROM archive_scan_documents WHERE job_id=? AND id=?', [jobId, documentId]),
@@ -68,7 +70,7 @@ async function listArchiveRepairSuggestions({ jobId, documentId, ruleId, finding
   const rows = await db.all(
     `SELECT * FROM repair_suggestions${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY generation DESC, created_at DESC, rowid DESC`, params,
   );
-  return rows.map(({ response_json, ...row }) => ({ ...row, response: JSON.parse(response_json) }));
+  return rows.filter(row => !isRetiredPaperLintRule(row.rule_id)).map(({ response_json, ...row }) => ({ ...row, response: JSON.parse(response_json) }));
 }
 
 module.exports = {

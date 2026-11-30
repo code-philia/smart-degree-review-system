@@ -18,6 +18,7 @@ const { runReferenceVerification } = require('../src/normative/referenceVerifica
 const { verifyReference } = require('../src/normative/referenceVerificationCore');
 const { requirePersonalReferenceCredentials } = require('../src/auth/referencePersonalAccess');
 const rule = 'reference_verification_check';
+const referenceRetired=require('../../shared/paper-lint-rule-policy.mjs').isRetiredPaperLintRule(rule);
 const endpoint = '/paper-lint';
 const pdf = Buffer.from('%PDF-1.7\nsynthetic');
 const blocked = { status: 400, code: 'reference_key_required' };
@@ -66,7 +67,7 @@ afterAll(async () => {
   }
 });
 
-it('rejects an authenticated run without a personal key before persisting or executing a job despite platform keys', async () => {
+it.skipIf(referenceRetired)('rejects an authenticated run without a personal key before persisting or executing a job despite platform keys', async () => {
   const before = await all('SELECT id FROM paper_lint_jobs');
   const response = await submit().expect(400);
   expect(response.body.error_code).toBe('reference_key_required');
@@ -75,7 +76,7 @@ it('rejects an authenticated run without a personal key before persisting or exe
   expect(engine.runPaperLint).not.toHaveBeenCalled();
 });
 
-it.each(['api_key','serpapi_key'])('allows an owned saved %s and does not borrow it for another user', async field => {
+it.skipIf(referenceRetired).each(['api_key','serpapi_key'])('allows an owned saved %s and does not borrow it for another user', async field => {
   await settings.saveReferenceSettings('personal:alice', { [field]: 'owned-personal-key' });
   await submit().expect(202); await jobs.waitForIdle();
   expect(engine.runPaperLint).toHaveBeenCalledTimes(1);
@@ -83,13 +84,13 @@ it.each(['api_key','serpapi_key'])('allows an owned saved %s and does not borrow
   expect(engine.runPaperLint).toHaveBeenCalledTimes(1);
 });
 
-it('rejects direct repository and trusted reservations without personal credentials', async () => {
+it.skipIf(referenceRetired)('rejects direct repository and trusted reservations without personal credentials', async () => {
   await expect(repository.createJob(input())).rejects.toMatchObject(blocked);
   await expect(repository.createJob({ ...input(), allowSharedQuota: true })).rejects.toMatchObject(blocked);
   await expect(repository.createJob({ ...input('personal:admin'), trustedBatchMaxPdfBytes: 64 * 1024 * 1024 })).rejects.toMatchObject(blocked);
 });
 
-it('blocks trusted start after its personal key is removed without marking it started', async () => {
+it.skipIf(referenceRetired)('blocks trusted start after its personal key is removed without marking it started', async () => {
   await settings.saveReferenceSettings('personal:admin', { serpapi_key: 'owned-personal-key' });
   const id = await repository.createJob({ ...input('personal:admin'), trustedBatchMaxPdfBytes: 64 * 1024 * 1024 });
   await settings.deleteReferenceSettings('personal:admin', 'serpapi');
@@ -99,7 +100,7 @@ it('blocks trusted start after its personal key is removed without marking it st
   expect(engine.runPaperLint).not.toHaveBeenCalled();
 });
 
-it('blocks incremental execution without credentials while keeping the owned stored report readable', async () => {
+it.skipIf(referenceRetired)('blocks incremental execution without credentials while keeping the owned stored report readable', async () => {
   const source = await reports.createPaperLintReport({ ...input(), selectedRuleIds: ['sjtu_rule_18'],
     result: { type: 'paper_lint', rule_runs: [{ rule_id: 'sjtu_rule_18', execution_status: 'completed', outcome: 'passed', findings: [] }], summary: {} } });
   const id = typeof source === 'string' ? source : source.id;
@@ -114,7 +115,7 @@ it('keeps a completed reference report readable and reusable while another rule 
   const source = await reports.createPaperLintReport({ ...input(), result: { type: 'paper_lint',
     rule_runs: [{ rule_id: rule, execution_status: 'completed', outcome: 'passed', findings: [] }], summary: {} } });
   const history = await request(app).get(`${endpoint}/reports/${source.id}`).set('Cookie', cookies['personal:alice']).expect(200);
-  expect(history.body.result.rule_runs[0].rule_id).toBe(rule);
+  expect(history.body.result.rule_runs).toEqual([]);
   await request(app).post(`${endpoint}/reports/${source.id}/rerun`).set('Cookie', cookies['personal:alice'])
     .send({ selected_rule_ids: ['sjtu_rule_18'] }).expect(202);
   await jobs.waitForIdle();
@@ -122,7 +123,7 @@ it('keeps a completed reference report readable and reusable while another rule 
   expect(engine.runPaperLint.mock.calls[0][0].selectedRuleIds).toEqual(['sjtu_rule_18']);
 });
 
-it('rechecks queued credentials at execution and leaves unrelated rules usable without a key', async () => {
+it.skipIf(referenceRetired)('rechecks queued credentials at execution and leaves unrelated rules usable without a key', async () => {
   let release, entered;
   const enteredPromise = new Promise(resolve => { entered = resolve; });
   const blocker = new Promise(resolve => { release = resolve; });
@@ -142,7 +143,7 @@ it('rechecks queued credentials at execution and leaves unrelated rules usable w
   } finally { release(); }
 });
 
-it('blocks direct rule and direct paper execution before extraction or network work without a personal key', async () => {
+it.skipIf(referenceRetired)('blocks direct rule and direct paper execution before extraction or network work without a personal key', async () => {
   const extractor = vi.fn(async () => ({ entries: [], coverage_complete: true }));
   await expect(runReferenceVerification('unused.pdf', { credentials: { platformKeys: ['platform-only'] }, extractor })).rejects.toMatchObject(blocked);
   expect(extractor).not.toHaveBeenCalled();
@@ -180,7 +181,7 @@ it.each(['personalKey','serpapiKey'])('uses only the supplied personal %s and ca
   expect(JSON.stringify(result)).not.toContain('owned-personal-key');
 });
 
-it.each(['student01','supervisor01','college_admin01','school_admin01'])('permits shared quota only for the persisted authorized local account %s', async userId => {
+it.skipIf(referenceRetired).each(['student01','supervisor01','college_admin01','school_admin01'])('permits shared quota only for the persisted authorized local account %s', async userId => {
   const credentials = await requirePersonalReferenceCredentials(userId);
   expect(credentials).toMatchObject({ allowSharedQuota: true, personalKey: null, serpapiKey: null, platformKeys: ['platform-only-must-not-be-used'] });
   expect((await settings.getReferenceSettings(userId)).can_verify_references).toBe(true);

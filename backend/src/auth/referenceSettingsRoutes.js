@@ -3,6 +3,7 @@ const { requireAuth } = require('./authMiddleware');
 const { campusOnlyAuth, privateAdminRequest } = require('./loginPolicy');
 const settings = require('./referenceSettingsService');
 const { validateReferenceCredentials } = require('./referenceCredentialValidation');
+const { isRetiredPaperLintRule } = require('../../../shared/paper-lint-rule-policy.mjs');
 
 const router = express.Router();
 
@@ -72,6 +73,10 @@ router.use((req, res, next) => {
   next();
 });
 router.use(requireAuth());
+router.use((_req, res, next) => {
+  if (isRetiredPaperLintRule('reference_verification_check')) return reject(res, 410, 'rule_retired');
+  return next();
+});
 router.use((req, res, next) => {
   if (['PUT', 'DELETE'].includes(req.method)) {
     if (!sameOriginWrite(req)) return reject(res, 403, 'origin_not_allowed');

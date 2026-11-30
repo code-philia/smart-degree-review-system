@@ -8,6 +8,8 @@ const { getCompilerRules, isCompilerRuleId, runCompilerRules } = require('./pape
 const { mergePaperLintResults } = require('./reviewPilotPaperLintService');
 const { assessPaperDocument, documentRejectionResult } = require('./paperDocumentAdmission');
 const { attachCoreStructure, unavailableRuleRuns } = require('./paperStructureChecks');
+const { isRetiredPaperLintRule } = require('../../../shared/paper-lint-rule-policy.mjs');
+const { visiblePaperLintResult } = require('../../../shared/paper-lint-presentation.mjs');
 
 const DEFAULT_ROOT = '/opt/sjtu-archive-479';
 function getArchiveRules() {
@@ -50,15 +52,27 @@ function archiveRuleOutcome(run) {
     : run.outcome;
 }
 function decodeJob(row) {
-  return row && { ...row, selected_rule_ids: JSON.parse(row.selected_rule_ids_json) };
+  if (!row) return null;
+  const selected = JSON.parse(row.selected_rule_ids_json).filter(id => !isRetiredPaperLintRule(id));
+  return { ...row, selected_rule_ids: selected, selected_rule_ids_json: JSON.stringify(selected) };
 }
-function decodeDocument(row, full = false) {
+function decodeDocument(row, full = false, ruleId, noVisibleSelections = false) {
   if (!row) return null;
   const { result_json, rule_outcomes_json, ...rest } = row;
+  const original = result_json ? JSON.parse(result_json) : null;
+  const result = visiblePaperLintResult(original);
+  // Automatic document/structure diagnostics remain public even with no selected checks.
+  if (noVisibleSelections && !result?.rule_runs?.length) return { ...rest, status: 'hidden', error_message: null, finding_count: 0,
+    rule_outcomes: {}, ...(full ? { result: null } : {}) };
+  const outcomes = rule_outcomes_json ? JSON.parse(rule_outcomes_json) : {};
+  const visibleOutcomes = Object.fromEntries(Object.entries(outcomes).filter(([id]) => !isRetiredPaperLintRule(id)));
+  const retired = result !== original || Object.keys(outcomes).length !== Object.keys(visibleOutcomes).length;
   return {
     ...rest,
-    rule_outcomes: rule_outcomes_json ? JSON.parse(rule_outcomes_json) : {},
-    ...(full ? { result: result_json ? JSON.parse(result_json) : null } : {}),
+    finding_count: ruleId ? (result?.rule_runs || []).filter(run => run.rule_id === ruleId).reduce((count, run) => count + (run.findings?.length || 0), 0)
+      : retired || noVisibleSelections ? result?.summary?.finding_count || 0 : rest.finding_count,
+    rule_outcomes: visibleOutcomes,
+    ...(full ? { result } : {}),
   };
 }
 async function listArchivePdfs(root) {
@@ -93,13 +107,25 @@ function createArchiveScanService({
   async function getJob(id) {
     const row = await db.get('SELECT * FROM archive_scan_jobs WHERE id=?', [id]);
     if (!row) throw problem(404, '扫描任务不存在');
-    return decodeJob(row);
+    return projectJob(row);
+  }
+  async function projectJob(row) {
+    const job = decodeJob(row);
+    if (!JSON.parse(row.selected_rule_ids_json).some(isRetiredPaperLintRule)) return job;
+    const documents = (await db.all('SELECT status,finding_count,rule_outcomes_json,result_json FROM archive_scan_documents WHERE job_id=?', [row.id]))
+      .map(doc => decodeDocument(doc, true, undefined, !job.selected_rule_ids.length));
+    return { ...job, has_visible_results: documents.some(doc => Boolean(doc.result?.rule_runs?.length)),
+      ...(!job.selected_rule_ids.length ? { completed_count: documents.filter(doc => doc.status === 'completed').length,
+        failed_count: documents.filter(doc => doc.status === 'failed').length } : {}),
+      finding_count: documents.reduce((count, doc) => count + doc.finding_count, 0),
+      inconclusive_count: documents.filter(doc => Object.values(doc.rule_outcomes).includes('inconclusive')).length,
+      violating_paper_count: documents.filter(doc => doc.finding_count > 0).length };
   }
   async function getDocument(jobId, documentId) {
-    await getJob(jobId);
+    const job = await getJob(jobId);
     const row = await db.get('SELECT * FROM archive_scan_documents WHERE job_id=? AND id=?', [jobId, documentId]);
     if (!row) throw problem(404, '归档论文结果不存在');
-    return decodeDocument(row, true);
+    return decodeDocument(row, true, undefined, !job.selected_rule_ids.length);
   }
   async function runJob(id) {
     const job = await getJob(id);
@@ -147,6 +173,7 @@ function createArchiveScanService({
       });
   }
   async function startJob({ userId, ruleIds, externalProcessingConsent = false }) {
+    if (Array.isArray(ruleIds) && ruleIds.some(isRetiredPaperLintRule)) throw problem(410, '该审查规则已下线，请刷新后重试。');
     if (
       !Array.isArray(ruleIds) ||
       !ruleIds.length ||
@@ -196,7 +223,7 @@ function createArchiveScanService({
     }
   }
   async function listJobs() {
-    return (await db.all('SELECT * FROM archive_scan_jobs ORDER BY created_at DESC, rowid DESC')).map(decodeJob);
+    return Promise.all((await db.all('SELECT * FROM archive_scan_jobs ORDER BY created_at DESC, rowid DESC')).map(projectJob));
   }
   async function deleteJob(id) {
     await db.withTransaction(async (tx) => {
@@ -207,18 +234,13 @@ function createArchiveScanService({
     });
   }
   async function listDocuments(jobId, { ruleId, outcome, query, page = 1 } = {}) {
-    await getJob(jobId);
-    const findingCount = ruleId
-      ? `(SELECT COALESCE(SUM(json_array_length(rule_run.value, '$.findings')), 0)
-          FROM json_each(result_json, '$.rule_runs') AS rule_run
-          WHERE json_extract(rule_run.value, '$.rule_id') = ?)`
-      : 'finding_count';
+    const job = await getJob(jobId);
     const rows = (
       await db.all(
-        `SELECT id, job_id, relative_path, filename, size_bytes, status, ${findingCount} AS finding_count, rule_outcomes_json, error_message, finished_at FROM archive_scan_documents WHERE job_id=? ORDER BY relative_path`,
-        ruleId ? [ruleId, jobId] : [jobId],
+        `SELECT id, job_id, relative_path, filename, size_bytes, status, finding_count, rule_outcomes_json, result_json, error_message, finished_at FROM archive_scan_documents WHERE job_id=? ORDER BY relative_path`,
+        [jobId],
       )
-    ).map((row) => decodeDocument(row));
+    ).map((row) => decodeDocument(row, false, ruleId, !job.selected_rule_ids.length));
     const filtered = rows.filter(
       (row) =>
         (!ruleId || row.rule_outcomes[ruleId]) &&

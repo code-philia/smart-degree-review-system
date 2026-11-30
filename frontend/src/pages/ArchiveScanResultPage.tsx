@@ -17,6 +17,7 @@ import { useAuthSession } from '../auth/AuthSessionProvider';
 import { PaperLintWorkspace } from '../components/paperLint/Workspace';
 import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintPresentation } from '../components/paperLint/model';
 import { ErrorState, LoadingState, PageHeader } from '../components/ui';
+import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 
 const outcomeLabel: Record<string, string> = {
   passed: '通过',
@@ -41,8 +42,9 @@ function ArchiveScanResultDocument() {
     Promise.all([fetchArchiveDocument(jobId, documentId), fetchArchiveCatalog()])
       .then(([data, nextCatalog]) => {
         if (!cancelled) {
-          setDocument({ ...data.document, result: data.document.result ? paperLintPresentation(data.document.result) : data.document.result });
-          setCatalog(nextCatalog);
+          setDocument({ ...data.document, result: data.document.status === 'hidden' ? null
+            : data.document.result ? paperLintPresentation(data.document.result) : data.document.result });
+          setCatalog({ ...nextCatalog, rules: nextCatalog.rules.filter(rule => !isRetiredPaperLintRule(rule.rule_id)) });
         }
       })
       .catch((cause) => {
@@ -106,9 +108,9 @@ function ArchiveScanResultDocument() {
                 <p className="mt-1 text-sm text-slate-500">结果由规则生成，建议对照原文核查。</p>
               </div>
               <span
-                className={`rounded-full px-3 py-1 text-sm font-black ${findings.length ? 'bg-amber-50 text-amber-700' : inconclusive ? 'bg-slate-100 text-slate-700' : 'bg-emerald-50 text-emerald-700'}`}
+                className={`rounded-full px-3 py-1 text-sm font-black ${findings.length ? 'bg-amber-50 text-amber-700' : !document.result.rule_runs.length || inconclusive ? 'bg-slate-100 text-slate-700' : 'bg-emerald-50 text-emerald-700'}`}
               >
-                {compilerPublicationSummary(document.result) || (findings.length ? `${findings.length} 处问题` : inconclusive ? '部分规则无法判定' : '未发现问题')}
+                {!document.result.rule_runs.length ? '暂无可展示的检测结果。' : compilerPublicationSummary(document.result) || (findings.length ? `${findings.length} 处问题` : inconclusive ? '部分规则无法判定' : '未发现问题')}
               </span>
             </div>
             {removedFalsePositives > 0 && (
@@ -152,7 +154,7 @@ function ArchiveScanResultDocument() {
       ) : (
         <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-6 text-slate-500">
           <FileSearch className="size-5" />
-          暂无检测报告
+          {document.status === 'hidden' ? '暂无可展示的检测结果。' : '暂无检测报告'}
         </div>
       )}
     </div>

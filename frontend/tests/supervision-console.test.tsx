@@ -47,6 +47,17 @@ beforeEach(()=>{
 afterEach(()=>{apiClient.defaults.adapter=oldAdapter;vi.clearAllMocks();});
 
 describe('Chinese read-only supervision console',()=>{
+  it('shows a neutral result for a report containing only retired rules',async()=>{
+    const adapter=apiClient.defaults.adapter as any;
+    apiClient.defaults.adapter=async config=>{
+      const response=await adapter(config);
+      if(config.url==='/supervision/reports')response.data={...response.data,items:[{...reports[0],summary:{rule_count:0,finding_count:0,error_finding_count:0,warning_finding_count:0,info_finding_count:0}}]};
+      return response;
+    };
+    mount();
+    expect(await screen.findByText('暂无可展示的检测结果。')).toBeVisible();
+    expect(screen.queryByText('无告警记录')).not.toBeInTheDocument();
+  });
   it('provides a dedicated Chinese administrator login',async()=>{
     setLocale('en');vi.mocked(authApi.fetchCurrentSession).mockRejectedValue({response:{status:401}});mount('/admin/login');
     expect(await screen.findByRole('heading',{name:'管理员登录'})).toBeInTheDocument();

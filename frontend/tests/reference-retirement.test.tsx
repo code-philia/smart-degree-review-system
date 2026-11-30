@@ -1,0 +1,53 @@
+import {act,render,renderHook,screen,waitFor} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {MemoryRouter,Routes,Route} from 'react-router-dom';
+import {beforeEach,expect,it,vi} from 'vitest';
+const mocks=vi.hoisted(()=>({get:vi.fn(),post:vi.fn(),user:{id:'ordinary-owner',username:'ordinary-owner',role:'STUDENT',scope:'COLLEGE'}}));
+vi.mock('../src/api',()=>({default:{get:mocks.get,post:mocks.post}}));
+vi.mock('../src/auth/AuthSessionProvider',()=>({useAuthSession:()=>({status:'authenticated',user:mocks.user,logout:vi.fn()})}));
+import AppShell from '../src/layout/AppShell';
+import {ThesisUploadPanel} from '../src/components/paperLint/ThesisUploadPanel';
+import {useReferenceKeyAccess} from '../src/hooks/useReferenceKeyAccess';
+import {setLocale} from '../src/i18n/locale';
+const retired='reference_verification_check';
+const shell=()=>render(<MemoryRouter><Routes><Route element={<AppShell/>}><Route path="*" element={<h1>主页</h1>}/></Route></Routes></MemoryRouter>);
+beforeEach(()=>{setLocale('zh');mocks.get.mockReset().mockResolvedValue({data:{items:[],unreadCount:0,total:0}});mocks.post.mockReset().mockResolvedValue({data:{show:false}});});
+it('removes key settings and ignores obsolete open events while retaining ordinary settings and feedback',async()=>{
+ const user=userEvent.setup();shell();
+ expect(screen.queryByRole('button',{name:'参考文献 API'})).not.toBeInTheDocument();
+ act(()=>window.dispatchEvent(new Event('smart-degree:open-reference-settings')));
+ expect(screen.queryByRole('dialog',{name:'参考文献 API'})).not.toBeInTheDocument();
+ await user.click(screen.getByRole('button',{name:'设置',exact:true}));expect(screen.getByRole('dialog',{name:'设置'})).toBeVisible();
+ expect(screen.queryByLabelText('OpenAlex 个人密钥')).not.toBeInTheDocument();
+ await user.keyboard('{Escape}');await user.click(screen.getByRole('button',{name:'使用反馈',exact:true}));
+ expect(screen.getByRole('dialog',{name:'使用反馈'})).toBeVisible();
+ expect(mocks.get.mock.calls.some(([url])=>String(url).includes('reference-settings'))).toBe(false);
+});
+it.each(['zh','en'] as const)('shows only the feedback guide and acknowledges it in %s',async locale=>{
+ setLocale(locale);mocks.post.mockResolvedValue({data:{show:true}});const user=userEvent.setup();shell();
+ const dialog=await screen.findByRole('dialog',{name:'欢迎反馈'});
+ expect(dialog).not.toHaveTextContent('1 / 2');expect(dialog).not.toHaveTextContent('OpenAlex');
+ await user.click(screen.getByRole('button',{name:/知道了.*Got it/}));
+ await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+ expect(screen.queryByRole('button',{name:/参考文献 API|Reference API/})).not.toBeInTheDocument();
+ await user.click(screen.getByRole('button',{name:locale==='zh'?'设置':'Settings',exact:true}));
+ await user.click(screen.getByRole('button',{name:locale==='zh'?'重新查看使用引导':'Replay introduction',exact:true}));
+ expect(await screen.findByRole('dialog',{name:'欢迎反馈'})).toBeVisible();
+ await user.keyboard('{Enter}');await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+ expect(mocks.post).toHaveBeenCalledTimes(1);
+});
+it('does not fetch retired personal-key status even for a stale enabled selection',async()=>{
+ const hook=renderHook(()=>useReferenceKeyAccess('ordinary-owner',true));
+ await act(async()=>{await hook.result.current.refresh();});
+ expect(hook.result.current.loading).toBe(false);expect(mocks.get).not.toHaveBeenCalled();
+});
+it('filters stale upload catalog/selection without showing key warnings or blocking the remaining free rule',async()=>{
+ const active='keyword_count_check';const selected=vi.fn();
+ const rule=(rule_id:string)=>({rule_id,title:rule_id===retired?'引用文献是否不存在':'关键词数量',description:'规则说明',available:true,default_enabled:true,default_severity:'warning',execution_mode:'deterministic'});
+ render(<ThesisUploadPanel {...{rules:[rule(retired),rule(active)],selectedRuleIds:[retired,active],onSelectionChange:selected,file:new File(['%PDF'],'preview.pdf'),onChooseFile:vi.fn(),catalogLoading:false,catalogReady:true,catalogError:null,onReloadCatalog:vi.fn(),running:false,stopping:false,stopped:false,canStop:false,onStop:vi.fn(),onStart:vi.fn(),error:null,uploadPercent:null,jobStatus:null,jobProgress:null,activeFilename:null} as any}/>);
+ expect(screen.getByRole('button',{name:'开始检测',exact:true})).toBeEnabled();
+ await userEvent.click(screen.getByRole('button',{name:'展开选择'}));
+ expect(screen.queryByRole('checkbox',{name:/引用文献是否不存在/})).not.toBeInTheDocument();
+ expect(screen.getByText('1 / 1')).toBeVisible();
+ expect(screen.queryByText(/保存自己的密钥/)).not.toBeInTheDocument();
+});

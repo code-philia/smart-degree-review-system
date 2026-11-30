@@ -10,6 +10,7 @@ import {DetectionWaitNotice} from './DetectionWaitNotice';
 import type {PaperLintEta} from '../../api/paperLint';
 import { REFERENCE_RULE_ID, type ReferenceKeyAccess } from '../../hooks/useReferenceKeyAccess';
 import { ReferenceKeyNotice } from './ReferenceKeyNotice';
+import { isRetiredPaperLintRule } from '../../../../shared/paper-lint-rule-policy.mjs';
 
 type Props = {
   accountBlocked?: boolean;
@@ -161,8 +162,8 @@ function DetectionProgress({
 
 export function ThesisUploadPanel(props: Props) {
   const {
-    rules,
-    selectedRuleIds,
+    rules: inputRules,
+    selectedRuleIds: inputSelectedRuleIds,
     onSelectionChange,
     file,
     onChooseFile,
@@ -178,6 +179,8 @@ export function ThesisUploadPanel(props: Props) {
     onStart,
     error,
   } = props;
+  const rules = inputRules.filter(rule => !isRetiredPaperLintRule(rule.rule_id));
+  const selectedRuleIds = inputSelectedRuleIds.filter(id => !isRetiredPaperLintRule(id));
   const [expanded, setExpanded] = useState(false);
   const [dragging, setDragging] = useState(false);
   const progressRef = useRef<HTMLDivElement>(null);

@@ -1,4 +1,4 @@
-import {afterEach,expect,it,vi} from 'vitest';
+import {afterEach,describe,expect,it,vi} from 'vitest';
 import {cleanup,render,screen} from '@testing-library/react';
 import {paperLintPresentation,flattenPaperLintFindings} from '../src/components/paperLint/model';
 import {buildExportReport,buildDetectionScope,reportBlocks} from '../src/utils/reportExport/model';
@@ -6,8 +6,10 @@ import {localizeExportReport} from '../src/utils/reportExport/presentation';
 import {LivePaperLintReport} from '../src/components/paperLint/LivePaperLintReport';
 import {setLocale} from '../src/i18n/locale';
 import {visiblePaperLintResult} from '../../shared/paper-lint-presentation.mjs';
+import {ReportHistoryTable} from '../src/components/paperLint/ReportHistoryTable';
+import {MemoryRouter} from 'react-router-dom';
 vi.mock('../src/components/paperLint/PdfPane',()=>({PdfPane:()=>null}));
-const retired='sjtu_rule_32';
+describe.each(['sjtu_rule_32','reference_verification_check'])('retired report presentation %s',retired=>{
 const active='keyword_count_check';
 const rules=[{rule_id:retired,title:'引用的外部文献不存在',description:'Reference verification'},{rule_id:active,title:'关键词数量',description:'Count keywords'}] as any;
 function report(status='completed') {return {id:'saved',source_filename:'paper.pdf',created_at:'2026-11-23',selected_rule_ids:[retired,active],result:{type:'paper_lint',paper_title:'Thesis',ruleset:{name:'v1',version_label:'v1'},
@@ -44,8 +46,15 @@ it('keeps a retired-only saved report usable with zero displayed results',()=>{
  expect(model.conclusion).toBe('暂无可展示的检测结果。');
  expect(localizeExportReport(model,'en').conclusion).toBe('No review results are available to display.');
 });
+it('shows a neutral no-results label for a history containing only retired results',()=>{
+ const source=report();source.result.rule_runs=source.result.rule_runs.slice(0,1);
+ const summary=paperLintPresentation(source.result).summary;
+ render(<MemoryRouter><ReportHistoryTable reports={[{...source,summary}]} historyPath="/reports" selectedReportIds={[]} onSelectionChange={()=>{}} deleting={false} onDelete={()=>{}}/></MemoryRouter>);
+ expect(screen.getByText('暂无可展示的检测结果。')).toBeInTheDocument();
+});
 it('hides the retired rule in the actual live report even with stale catalog and progress',()=>{
  render(<LivePaperLintReport runs={report('error').result.rule_runs} rules={rules} file={{name:'paper.pdf',url:'/paper.pdf'}} />);
  expect(screen.queryByText('隐藏的引用问题')).not.toBeInTheDocument();
  expect(screen.queryByText('隐藏的检索提示')).not.toBeInTheDocument();
+});
 });

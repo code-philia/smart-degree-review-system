@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuthSession } from '../auth/AuthSessionProvider';
+import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 import {
   fetchArchiveCatalog,
   fetchArchiveDocuments,
@@ -44,8 +45,13 @@ function message(error: unknown) {
   return error instanceof Error ? error.message : '请求失败，请稍后重试';
 }
 function jobLabel(job: ArchiveJob) {
+  if (!job.selected_rule_ids.length) return job.has_visible_results ? '自动检查结果' : '暂无可展示的检测规则';
   if (job.source_job_ids?.length) return `${job.selected_rule_ids.length}条规则 · 归档论文汇总`;
   return `${job.selected_rule_ids.map((id) => id.replace('sjtu_rule_', '')).join('、')} 号规则`;
+}
+function visibleJob(job: ArchiveJob): ArchiveJob {
+  return { ...job, selected_rule_ids: job.selected_rule_ids.filter(id => !isRetiredPaperLintRule(id)),
+    rule_statistics: job.rule_statistics?.filter(rule => !isRetiredPaperLintRule(rule.rule_id)) };
 }
 
 export default function ArchiveScanPage() {
@@ -67,10 +73,12 @@ export default function ArchiveScanPage() {
   const [error, setError] = useState<string | null>(null);
   const canAccess = !!user && adminRoles.has(user.role);
   const currentJobId = searchParams.get('job');
+  const noVisibleRules = !!activeJob && !activeJob.selected_rule_ids.length && !activeJob.has_visible_results;
   const hasPublicationRules = activeJob?.selected_rule_ids.some((id) => /^sjtu_rule_(31|32|33)$/.test(id)) || false;
   const publicationOnlyJob = !!activeJob?.selected_rule_ids.length && activeJob.selected_rule_ids.every((id) => /^sjtu_rule_(31|32|33)$/.test(id));
   const refreshJobs = useCallback(async () => {
-    const { jobs: next } = await fetchArchiveJobs();
+    const { jobs: raw } = await fetchArchiveJobs();
+    const next = raw.map(visibleJob);
     setJobs(next);
     return next;
   }, []);
@@ -80,7 +88,7 @@ export default function ArchiveScanPage() {
     Promise.all([fetchArchiveCatalog(), refreshJobs()])
       .then(([nextCatalog, nextJobs]) => {
         if (cancelled) return;
-        setCatalog(nextCatalog);
+        setCatalog({ ...nextCatalog, rules: nextCatalog.rules.filter(rule => !isRetiredPaperLintRule(rule.rule_id)) });
         const combined = nextJobs.find(job => job.source_job_ids?.includes(currentJobId || ''));
         if (combined || (!currentJobId && nextJobs[0])) setSearchParams({ job: (combined || nextJobs[0]).id }, { replace: true });
       })
@@ -106,15 +114,16 @@ export default function ArchiveScanPage() {
         const [{ job }, rows] = await Promise.all([
           fetchArchiveJob(currentJobId),
           fetchArchiveDocuments(currentJobId, {
-            rule_id: ruleFilter || undefined,
+            rule_id: !isRetiredPaperLintRule(ruleFilter) && ruleFilter || undefined,
             outcome: outcomeFilter || undefined,
             q: query || undefined,
             page,
           }),
         ]);
         if (!cancelled) {
-          setActiveJob(job);
-          setDocuments(rows);
+          setActiveJob(visibleJob(job));
+          setDocuments({ ...rows, items: rows.items.map(doc => ({ ...doc,
+            rule_outcomes: Object.fromEntries(Object.entries(doc.rule_outcomes).filter(([id]) => !isRetiredPaperLintRule(id))) })) });
         }
       } catch (cause) {
         if (!cancelled) setError(message(cause));
@@ -156,7 +165,7 @@ export default function ArchiveScanPage() {
       setPage(1);
       await refreshJobs();
       setSearchParams({ job: job.id });
-      setActiveJob(job);
+      setActiveJob(visibleJob(job));
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -327,15 +336,14 @@ export default function ArchiveScanPage() {
                       >
                         <span className="flex items-center justify-between gap-2 text-sm font-bold text-slate-900">
                           <span>{jobLabel(job)}</span>
-                          {job.status === 'running' ? (
+                          {!job.selected_rule_ids.length && !job.has_visible_results ? <FileSearch className="size-4 text-slate-500" /> : job.status === 'running' ? (
                             <LoaderCircle className="size-4 animate-spin text-blue-600" />
                           ) : (
                             <CheckCircle2 className="size-4 text-emerald-600" />
                           )}
                         </span>
                         <span className="mt-1 block text-xs text-slate-500">
-                          {new Date(job.created_at).toLocaleString('zh-CN')} · {job.completed_count + job.failed_count}/
-                          {job.total_count} 篇
+                          {new Date(job.created_at).toLocaleString('zh-CN')} · {job.selected_rule_ids.length || job.has_visible_results ? `${job.completed_count + job.failed_count}/` : ''}{job.total_count} 篇
                         </span>
                       </button>
                       {!job.source_job_ids?.length && <AlertDialog>
@@ -390,16 +398,16 @@ export default function ArchiveScanPage() {
                       </p>
                     </div>
                     <span
-                      className={`rounded-full px-3 py-1 text-xs font-bold ${activeJob.status === 'running' ? 'bg-blue-50 text-blue-700' : activeJob.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}
+                      className={`rounded-full px-3 py-1 text-xs font-bold ${noVisibleRules ? 'bg-slate-100 text-slate-700' : activeJob.status === 'running' ? 'bg-blue-50 text-blue-700' : activeJob.status === 'failed' ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}
                     >
-                      {activeJob.status === 'running'
+                      {noVisibleRules ? '暂无可展示的检测结果。' : activeJob.status === 'running'
                         ? '扫描中'
                         : activeJob.status === 'failed'
                           ? '任务中断'
                           : '已完成'}
                     </span>
                   </div>
-                  <div className={`mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 ${publicationOnlyJob || activeJob.source_job_ids?.length ? 'xl:grid-cols-5' : 'xl:grid-cols-6'}`}>
+                  {!noVisibleRules ? <div className={`mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 ${publicationOnlyJob || activeJob.source_job_ids?.length ? 'xl:grid-cols-5' : 'xl:grid-cols-6'}`}>
                     {[
                       ['总论文', activeJob.total_count, FolderOpen],
                       ['已完成', activeJob.completed_count, CheckCircle2],
@@ -417,8 +425,8 @@ export default function ArchiveScanPage() {
                         </div>
                       );
                     })}
-                  </div>
-                  <div
+                  </div> : null}
+                  {!noVisibleRules ? <div
                     className="mt-5 h-2 overflow-hidden rounded-full bg-slate-100"
                     role="progressbar"
                     aria-valuenow={activeJob.completed_count + activeJob.failed_count}
@@ -430,8 +438,8 @@ export default function ArchiveScanPage() {
                         width: `${Math.round((100 * (activeJob.completed_count + activeJob.failed_count)) / Math.max(1, activeJob.total_count))}%`,
                       }}
                     />
-                  </div>
-                  {activeJob.rule_statistics && (
+                  </div> : null}
+                  {!noVisibleRules && activeJob.rule_statistics && (
                     <section className="mt-5 rounded-xl border border-slate-200" aria-label="各规则违反论文数量">
                       <div className="border-b border-slate-200 px-4 py-3">
                         <h3 className="font-bold text-slate-900">各规则违反论文数量</h3>
@@ -489,13 +497,13 @@ export default function ArchiveScanPage() {
                       }}
                     >
                       <option value="">全部结果</option>
-                      <option value="issues_found">发现问题</option>
+                      {!noVisibleRules && <option value="issues_found">发现问题</option>}
                       {hasPublicationRules && <option value="no_alert">未触发告警</option>}
-                      {!publicationOnlyJob && <>
+                      {!noVisibleRules && !publicationOnlyJob && <>
                         <option value="passed">通过</option>
                         <option value="inconclusive">无法判定</option>
                       </>}
-                      <option value="failed">检测失败</option>
+                      {!noVisibleRules && <option value="failed">检测失败</option>}
                     </select>
                   </div>
                   <div className="mt-4 divide-y divide-slate-100">
@@ -525,6 +533,8 @@ export default function ArchiveScanPage() {
                                   ? '检测中'
                                   : doc.finding_count
                                     ? `${doc.finding_count} 处问题`
+                                    : !outcomes.length
+                                      ? '暂无可展示的检测结果。'
                                     : outcomes.includes('inconclusive')
                                       ? '无法判定'
                                       : outcomes.includes('issues_found')

@@ -1,5 +1,6 @@
 import apiClient from './index';
 import { getLocale } from '../i18n/locale';
+import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 
 export type PaperLintCredit = {
   user_id:string; currency:string; policy_version:string; granted_cny:string; spent_cny:string;
@@ -256,7 +257,7 @@ export async function fetchReviewPilotPaperLintRules(): Promise<PaperLintCatalog
   const response = await apiClient.get<PaperLintCatalogResponse>('/normative/paper-lint/rules', {
     timeout: 60_000,
   });
-  return { ...response.data, rules: response.data.rules.map(rule => rule.rule_id === 'abstract_numeric_consistency_check'
+  return { ...response.data, rules: response.data.rules.filter(rule => !isRetiredPaperLintRule(rule.rule_id)).map(rule => rule.rule_id === 'abstract_numeric_consistency_check'
     ? {
         ...rule,
         title: '论点论据一致性检测',

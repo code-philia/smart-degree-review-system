@@ -1,4 +1,5 @@
 import { ReportProse } from '../i18n/ReportProse';
+import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 import { translate } from '../i18n/locale';
 import {useRepairFeedback} from '../hooks/useRepairFeedback';
 import { preserveText } from "../i18n/jsx-runtime";
@@ -79,6 +80,7 @@ function newRequestId() {
 }
 
 function rulesForMode(rules: PaperLintRule[], mode: CheckMode) {
+  rules = rules.filter(rule => !isRetiredPaperLintRule(rule.rule_id));
   if (mode === 'semantic') return rules.filter((rule) => rule.rule_id === 'abstract_numeric_consistency_check');
   const filtered = rules.filter((rule) => Boolean(rule.enabled_in_mvp) === (mode === 'thirty'));
   if (mode === 'thirty') {
@@ -440,13 +442,13 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     requestIdRef.current = stored.requestId || null;
     if (!stored.jobId) {
       setRecoverableRequestId(stored.canRecover !== false ? stored.requestId : null);
-      setSelectedRuleIds(stored.selectedRuleIds || []);
+      setSelectedRuleIds((stored.selectedRuleIds || []).filter(id => !isRetiredPaperLintRule(id)));
       setRunError('上次提交状态不明确，请重新选择同一文件后重试');
       return;
     }
     setActiveJobId(stored.jobId);
     setActiveFilename(stored.filename);
-    setSelectedRuleIds(stored.selectedRuleIds || []);
+    setSelectedRuleIds((stored.selectedRuleIds || []).filter(id => !isRetiredPaperLintRule(id)));
     setRunning(true);
     const generation = ++runGenerationRef.current;
     void pollJob(stored.jobId, stored.filename, undefined, generation).catch((error) => {
@@ -468,7 +470,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     const requestId = job.request_id || job.job_id;
     requestIdRef.current = requestId;
     setFile(null); setActiveFilename(job.source_filename || '论文.pdf');
-    setSelectedRuleIds(job.selected_rule_ids || []); setRunError(null); setRunning(true);
+    setSelectedRuleIds((job.selected_rule_ids || []).filter(id => !isRetiredPaperLintRule(id))); setRunError(null); setRunning(true);
     saveActiveJob({ jobId: job.job_id, requestId, filename: job.source_filename || '论文.pdf', selectedRuleIds: job.selected_rule_ids || [] });
     void pollJob(job.job_id, job.source_filename || '论文.pdf', undefined, generation)
       .catch(error => { if (generation === runGenerationRef.current) setRunError(errorMessage(error, '检测任务恢复失败')); })
@@ -979,14 +981,14 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
             actions={
               <StatusBadge
                 tone={
-                  response.result.summary.finding_count
+                  !response.result.rule_runs.length ? 'neutral' : response.result.summary.finding_count
                     ? 'warning'
                     : response.result.summary.unsupported_rule_count + response.result.summary.error_rule_count
                       ? 'neutral'
                       : 'success'
                 }
               >
-                {compilerPublicationSummary(response.result) || (response.result.rule_runs.some(run => run.rule_id === 'abstract_numeric_consistency_check' && run.outcome === 'inconclusive') ? '数值型论点尚无法全部确定' : response.result.summary.finding_count
+                {!response.result.rule_runs.length ? '暂无可展示的检测结果。' : compilerPublicationSummary(response.result) || (response.result.rule_runs.some(run => run.rule_id === 'abstract_numeric_consistency_check' && run.outcome === 'inconclusive') ? '数值型论点尚无法全部确定' : response.result.summary.finding_count
                   ? `发现 ${response.result.summary.finding_count} 项问题`
                   : response.result.summary.unsupported_rule_count + response.result.summary.error_rule_count
                     ? '部分规则无法判定'
