@@ -2,6 +2,7 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { Dialog } from 'radix-ui';
 import { ArrowUpRight, X } from 'lucide-react';
+import { WeChatIcon } from './icons/WeChatIcon';
 import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 import './feedback-announcement.css';
 import './reference-settings.css';
@@ -94,7 +95,8 @@ export function FeedbackAnnouncement({ open, onAcknowledge, feedbackTarget, refe
           {step===1?<>
           <Dialog.Description className="feedback-notice-description"><span lang="zh-CN">{zh.description}</span><span className="feedback-notice-description-english" lang="en">{en.description}</span></Dialog.Description>
           <a className="feedback-notice-group" href="https://feedback-chat-5d9.pages.dev/" target="_blank" rel="noopener noreferrer">
-            <div><strong className="feedback-notice-group-title"><span className="feedback-notice-group-primary" lang="zh-CN">{zh.group}</span><span lang="en" className="feedback-notice-group-english">{en.group}</span></strong></div><ArrowUpRight size={20} strokeWidth={1.7} aria-hidden="true"/>
+            <WeChatIcon className="feedback-notice-wechat" />
+            <div><strong className="feedback-notice-group-title"><span className="feedback-notice-group-primary" lang="zh-CN">{zh.group}</span><span lang="en" className="feedback-notice-group-english">{en.group}</span></strong></div><ArrowUpRight className="feedback-notice-group-arrow" size={18} strokeWidth={1.7} aria-hidden="true"/>
           </a>
           </>:<>
             <Dialog.Description className="feedback-notice-description reference-guide-description">

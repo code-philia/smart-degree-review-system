@@ -1,6 +1,6 @@
 const { withTransaction } = require('../database');
 
-const FEEDBACK_ANNOUNCEMENT_ID = 'feedback-reference-api-2026-11-25';
+const FEEDBACK_ANNOUNCEMENT_ID = 'feedback-wechat-green-2026-12-01';
 
 async function claimFeedbackAnnouncement(userId, requestId) {
   return withTransaction(async ({ get, run }) => {
