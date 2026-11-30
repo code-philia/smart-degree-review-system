@@ -12,9 +12,9 @@ afterEach(cleanup);
 it('distinguishes quoted punctuation while preserving every original character and source excerpt', () => {
   const { container } = render(<ReportProse text={message} distinguishPunctuation />);
   expect(container.textContent).toBe(message);
-  expect([...container.querySelectorAll('.report-punctuation')].map(node => node.textContent)).toEqual(['“,”', '“，”']);
-  expect(container.querySelector('.report-punctuation')?.textContent?.codePointAt(1)).toBe(0x2c);
-  expect(container.querySelectorAll('.report-punctuation')[1]?.textContent?.codePointAt(1)).toBe(0xff0c);
+  expect([...container.querySelectorAll('.report-punctuation')].map(node => node.textContent)).toEqual([',', '，']);
+  expect(container.querySelector('.report-punctuation-latin')?.textContent?.codePointAt(0)).toBe(0x2c);
+  expect(container.querySelector('.report-punctuation-cjk')?.textContent?.codePointAt(0)).toBe(0xff0c);
 });
 
 it('leaves unrelated report text unchanged', () => {

@@ -3,16 +3,17 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* YaHei's comma glyphs look alike. Song-style examples retain the original
-   ASCII/fullwidth characters while making the punctuation visibly distinct. */
+/* Keep ASCII punctuation's slender sans-serif glyphs; give Chinese examples
+   the distinct Song-style glyph without changing quotation marks or text size. */
 .report-punctuation {
-  font-family: SimSun, 'Songti SC', 'Noto Serif CJK SC', 'Noto Serif SC', serif;
-  font-size: 1.25em;
-  font-weight: 400;
   font-feature-settings: normal;
   font-variant-east-asian: normal;
-  letter-spacing: normal;
-  white-space: pre;
+}
+.report-punctuation-cjk {
+  font-family: SimSun, 'Songti SC', 'Noto Serif CJK SC', 'Noto Serif SC', serif;
+}
+.report-punctuation-latin {
+  font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
 }
 
 /* Keep the topbar outside the page scrollbar. Reserve width only inside the
