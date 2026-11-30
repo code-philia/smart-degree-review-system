@@ -903,7 +903,7 @@ def _citation_scope(ordered: list[Line], toc_pages: set[int], ref_start: int | N
 
 
 def reference_usage_context(lines: list[Line], reference_number: int,
-                            page_count: int | None = None) -> dict:
+                            page_count: int | None = None, *, blank_pages: set[int] | None = None) -> dict:
     """Recheck an old finding using exactly the detector's citation grammar/scope."""
     if type(reference_number) is not int or reference_number < 1:
         raise ValueError('reference_number must be a positive integer')
@@ -933,7 +933,10 @@ def reference_usage_context(lines: list[Line], reference_number: int,
     # A running header before the bibliography heading does not turn its page
     # back into a body page; substantive text before that heading does.
     body_pages = set(range(body_start, ref_start)) | (readable_pages & {ref_start})
-    unreadable = sorted(body_pages - toc_pages - readable_pages)
+    # Only the PDF extractor can establish that a page has no content objects.
+    # An absent text layer alone must never be treated as an empty page.
+    excluded_blank_pages = body_pages & (blank_pages or set())
+    unreadable = sorted(body_pages - toc_pages - readable_pages - excluded_blank_pages)
     if uncited and (not readable_pages or unreadable):
         return {**result, 'reason': '部分正文页未提取到足够可核验的文本，不能据此确认无引用',
                 'unreadable_body_pages': unreadable}
@@ -948,6 +951,7 @@ def reference_usage_context(lines: list[Line], reference_number: int,
     return {**result, 'status': 'verified_uncited' if uncited else 'citation_found',
             'citation_found': not uncited, 'scope_pages': sorted({line.page for line in scope}),
             'scope_line_count': len(scope), 'excluded_toc_pages': sorted(toc_pages),
+            **({'excluded_blank_pages': sorted(excluded_blank_pages)} if excluded_blank_pages else {}),
             'entry_page': target.page, 'entry_text': full_entry[:3000],
             'entry_truncated': len(full_entry) > 3000,
             'scope': 'PDF文本引注；排除目录、参考文献表及成果列表自身编号，保留附录等其余内容；与规则24使用同一解析器。'}

@@ -126,6 +126,24 @@ def extract(pdf_path: Path, page_number: int, target: tuple[float, float, float,
     }
 
 
+def reference_usage_from_pdf(pdf_path: Path, reference_number: int) -> dict:
+    from five_rule_detector import extract_lines, reference_usage_context
+    lines, pages = extract_lines(pdf_path)
+    audit = reference_usage_context(lines, reference_number, pages)
+    candidates = audit.get('unreadable_body_pages', [])
+    if not candidates:
+        return audit
+    with pymupdf.open(pdf_path) as document:
+        blank_pages = set()
+        for number in candidates:
+            page = document[number - 1]
+            if (not page.get_text().strip() and not page.get_image_info()
+                    and not page.get_drawings() and not page.get_links()
+                    and not any(page.annots() or ()) and not any(page.widgets() or ())):
+                blank_pages.add(number)
+    return reference_usage_context(lines, reference_number, pages, blank_pages=blank_pages)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--pdf', type=Path, required=True)
@@ -140,9 +158,7 @@ def main() -> None:
     target = values if all(value is not None for value in values) else None
     result = extract(args.pdf, args.page, target)
     if args.reference_number is not None:
-        from five_rule_detector import extract_lines, reference_usage_context
-        lines, pages = extract_lines(args.pdf)
-        result['reference_usage'] = reference_usage_context(lines, args.reference_number, pages)
+        result['reference_usage'] = reference_usage_from_pdf(args.pdf, args.reference_number)
     print(json.dumps(result, ensure_ascii=True))
 
 

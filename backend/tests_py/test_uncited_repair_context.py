@@ -93,3 +93,36 @@ def test_one_page_paper_can_have_substantive_body_before_its_bibliography():
 def test_running_header_before_bibliography_does_not_create_an_unreadable_body_page():
     lines = [*document()[:2], line(2, 'University Thesis', 35), *document()[2:]]
     assert detector.reference_usage_context(lines, 2, page_count=2)['status'] == 'verified_uncited'
+
+
+def test_a_pdf_verified_empty_page_does_not_make_the_body_unreadable():
+    lines = [*document()[:2], *[line(3, item.text, item.bbox[1]) for item in document()[2:]]]
+    context = detector.reference_usage_context(lines, 2, page_count=3, blank_pages={2})
+    assert context['status'] == 'verified_uncited'
+    assert context['excluded_blank_pages'] == [2]
+
+
+@pytest.mark.parametrize('middle_content', ['blank', 'image', 'vector'])
+def test_pdf_audit_only_excludes_pages_with_no_text_images_or_drawings(tmp_path, middle_content):
+    import pymupdf
+    from repair_pdf_evidence import reference_usage_from_pdf
+    path = tmp_path / 'paper.pdf'
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=600, height=800)
+        page.insert_text((70, 50), 'Chapter 1 Introduction')
+        page.insert_text((70, 120), 'Prior work [1] supports this method.')
+        page = pdf.new_page(width=600, height=800)
+        if middle_content == 'image':
+            pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 10, 10), False)
+            pixmap.clear_with(0)
+            page.insert_image(pymupdf.Rect(70, 80, 530, 700), pixmap=pixmap)
+        elif middle_content == 'vector':
+            page.draw_rect(pymupdf.Rect(70, 80, 530, 700), color=(0, 0, 0))
+        page = pdf.new_page(width=600, height=800)
+        for item in document()[2:]:
+            page.insert_text((70, item.bbox[1]), item.text)
+        pdf.save(path)
+    context = reference_usage_from_pdf(path, 2)
+    assert context['status'] == ('verified_uncited' if middle_content == 'blank' else 'unverified')
+    if middle_content != 'blank':
+        assert context['unreadable_body_pages'] == [2]
