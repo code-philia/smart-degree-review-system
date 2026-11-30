@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { getLocale, getPresentationRevision, getTranslation, subscribe, translate } from './locale';
 import { preserveText } from './jsx-runtime';
-import { PunctuationText } from './PunctuationText';
 
 const han = /\p{Script=Han}/u;
 const quotations = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|《[^》]*》|〈[^〉]*〉|"[^"\n]*"|'[^'\n]*'/g;
@@ -36,8 +35,7 @@ export function resolveReportProseText({ text, sourceLiterals = [] }: { text?: s
   return 'English translation is not ready yet.';
 }
 
-export function ReportProse(props: { text?: string | null; sourceLiterals?: readonly string[]; distinguishPunctuation?: boolean }) {
+export function ReportProse(props: { text?: string | null; sourceLiterals?: readonly string[] }) {
   const text = useReportProseText(props);
-  if (text && props.distinguishPunctuation) return <PunctuationText text={text} />;
   return text ? preserveText(text) : null;
 }
