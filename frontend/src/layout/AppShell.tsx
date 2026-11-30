@@ -213,6 +213,7 @@ function AccountMenu({ onLogout }: { onLogout: () => Promise<void> }) {
 
 function AppShell() {
   const referenceEnabled = !isRetiredPaperLintRule('reference_verification_check');
+  const guideReplayEnabled = false;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [referenceSettingsOpen, setReferenceSettingsOpen] = useState(false);
   const replayAfterSettingsClose = useRef(false);
@@ -394,9 +395,9 @@ function AppShell() {
           const trigger=referenceTriggerRef.current?.isConnected ? referenceTriggerRef.current : navigationTriggerRef.current;
           if(trigger){event.preventDefault();trigger.focus();}
         }} /> : null}
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} onReplayGuide={() => {
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} onReplayGuide={guideReplayEnabled ? () => {
         replayAfterSettingsClose.current=true;setSettingsOpen(false);
-      }} onCloseAutoFocus={(event) => {
+      } : undefined} onCloseAutoFocus={(event) => {
         if(replayAfterSettingsClose.current){
           replayAfterSettingsClose.current=false;event.preventDefault();
           const accountId=user?.id;

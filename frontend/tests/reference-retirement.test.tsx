@@ -31,9 +31,9 @@ it.each(['zh','en'] as const)('shows only the feedback guide and acknowledges it
  await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
  expect(screen.queryByRole('button',{name:/参考文献 API|Reference API/})).not.toBeInTheDocument();
  await user.click(screen.getByRole('button',{name:locale==='zh'?'设置':'Settings',exact:true}));
- await user.click(screen.getByRole('button',{name:locale==='zh'?'重新查看使用引导':'Replay introduction',exact:true}));
- expect(await screen.findByRole('dialog',{name:'欢迎反馈'})).toBeVisible();
- await user.keyboard('{Enter}');await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+ expect(screen.queryByRole('button',{name:locale==='zh'?'重新查看使用引导':'Replay introduction',exact:true})).not.toBeInTheDocument();
+ expect(screen.getByRole('button',{name:locale==='zh'?'完成':'Done',exact:true})).toBeVisible();
+ await user.keyboard('{Escape}');await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
  expect(mocks.post).toHaveBeenCalledTimes(1);
 });
 it('does not fetch retired personal-key status even for a stale enabled selection',async()=>{
