@@ -158,6 +158,33 @@ it('submits default rules without expanding and redirects completed jobs to the 
   expect(localStorage.getItem('paper-lint-active-job:upload-student')).toBeNull();
 });
 
+it('lets an active detection expand and collapse its rules without changing the selection', async () => {
+  const user = userEvent.setup();
+  vi.mocked(fetchPaperLintJob).mockResolvedValue({ ...pendingJob, status: 'running' });
+  showUpload();
+  await choosePdf();
+  await user.click(screen.getByRole('button', { name: '展开选择' }));
+  await user.click(screen.getByRole('button', { name: '清空全部检测规则' }));
+  await user.click(screen.getByRole('checkbox', { name: /正文错别字检测/ }));
+  await user.click(screen.getByRole('button', { name: '开始检测', exact: true }));
+  await screen.findByRole('button', { name: '检测进行中' });
+  const expand = screen.getByRole('button', { name: '展开选择' });
+  expect(expand).toBeEnabled();
+  await user.click(expand);
+  const selected = screen.getByRole('checkbox', { name: /正文错别字检测/ });
+  expect(selected).toBeChecked();
+  expect(selected).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: /正文公式引用目标缺失/ })).not.toBeChecked();
+  for (const checkbox of screen.getAllByRole('checkbox')) expect(checkbox).toBeDisabled();
+  for (const button of screen.getAllByRole('button', { name: /^(全选|清空)/ })) expect(button).toBeDisabled();
+  await user.click(selected);
+  expect(selected).toBeChecked();
+  await user.click(screen.getByRole('button', { name: '收起选择' }));
+  expect(screen.getByRole('button', { name: '展开选择' })).toHaveAttribute('aria-expanded', 'false');
+  expect(runReviewPilotPaperLint).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(runReviewPilotPaperLint).mock.calls[0][1]).toEqual(['typo_detection_check']);
+});
+
 it('keeps one task card through upload and queueing, with progress controlled by server state', async () => {
   let finishUpload!: (value: typeof pendingJob) => void;
   let uploadProgress!: (value: number) => void;
@@ -443,7 +470,7 @@ it('blocks paid selection at zero balance and changes only the allowance clause 
   showUpload(); await choosePdf();
   await waitFor(()=>expect(screen.getByRole('button',{name:/可用额度 0.00 元/})).toBeVisible());
   expect(screen.getByRole('button',{name:'开始检测',exact:true})).toBeDisabled();
-  expect(screen.getByLabelText('检测说明').textContent?.replace(/\s+/g,' ')).toBe('检测说明聚焦公式引用、文献引用目录页码及语言规范等可定位问题。上传论文后，您可自主选择已开放规则，逐项查看检测结果，并联动定位到论文原文位置。受算力资源限制，每位用户初始检测额度为 ¥100，请提前确认论文版本、合理勾选检测规则。检测结果仅供参考，系统尚在测试中，欢迎通过“使用反馈”提出建议。');
+  expect(screen.getByLabelText('检测说明').textContent?.replace(/\s+/g,' ')).toBe('检测说明聚焦公式引用、文献引用、目录页码及语言规范等可定位问题。上传论文后，您可自主选择已开放规则，逐项查看检测结果，并联动定位到论文原文位置。受算力资源限制，每位用户初始检测额度为 ¥100，请提前确认论文版本、合理勾选检测规则。检测结果仅供参考，系统尚在测试中，欢迎通过“使用反馈”提出建议。');
 });
 it('can recover the final reserved slot with the same request after a lost submission response', async () => {
   const unknown = Object.assign(new Error('Network Error'),{isAxiosError:true});

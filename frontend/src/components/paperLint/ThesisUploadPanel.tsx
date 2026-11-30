@@ -311,7 +311,7 @@ export function ThesisUploadPanel(props: Props) {
               variant="ghost"
               aria-expanded={expanded}
               aria-controls={ruleRegion}
-              disabled={busy || !catalogReady}
+              disabled={!catalogReady}
               onClick={() => setExpanded(!expanded)}
             >
               {expanded ? '收起选择' : '展开选择'}
