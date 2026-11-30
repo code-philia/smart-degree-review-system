@@ -15,9 +15,13 @@ it('closes reopened mobile navigation on its first Escape after a focused menu c
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
   const user = userEvent.setup();
   render(<SidebarProvider><Navigation /></SidebarProvider>);
-  await user.click(screen.getByRole('button', { name: '切换主导航' }));
+  const trigger = screen.getByRole('button', { name: '切换主导航' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await user.click(trigger);
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
   await user.click(within(await screen.findByRole('dialog', { name: '主导航' })).getByRole('button', { name: '历史报告' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
   await user.click(screen.getByRole('button', { name: '切换主导航' }));
   const dialog = await screen.findByRole('dialog', { name: '主导航' });
   expect(within(dialog).getByRole('button', { name: '历史报告' })).toHaveFocus();

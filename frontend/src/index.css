@@ -945,6 +945,50 @@
   color: #a33240;
 }
 
+.sidebar-toggle {
+  --sidebar-toggle-color: #76797e;
+  background-color: transparent;
+  color: var(--sidebar-toggle-color);
+  transition: background-color 160ms ease, color 160ms ease, transform 180ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.dark .sidebar-toggle {
+  --sidebar-toggle-color: #aeb4bd;
+}
+
+.sidebar-toggle[aria-expanded='true'] {
+  background-color: transparent;
+}
+
+.sidebar-toggle:hover {
+  background-color: var(--muted);
+  color: var(--foreground);
+}
+
+.sidebar-toggle:active {
+  transform: scale(.94);
+}
+
+.sidebar-toggle-divider {
+  transform-origin: 9px 12px;
+  transition: transform 240ms cubic-bezier(.22, 1, .36, 1);
+}
+
+.sidebar-toggle[data-state='collapsed'] .sidebar-toggle-divider {
+  transform: translateX(-2px) scaleY(.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-toggle,
+  .sidebar-toggle-divider {
+    transition: none;
+  }
+
+  .sidebar-toggle:active {
+    transform: none;
+  }
+}
+
 .account-menu-surface .account-menu-logout:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;

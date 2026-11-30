@@ -81,8 +81,13 @@ describe('AppShell shadcn layout', () => {
     expect(screen.queryByRole('link', { name: '内置审查案例' })).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'PDF 检测内容' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '切换主导航' }));
+    const trigger = screen.getByRole('button', { name: '切换主导航' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await user.click(trigger);
     expect(container.querySelector('[data-slot="sidebar"]')).toHaveAttribute('data-state', 'collapsed');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await user.keyboard('{Control>}b{/Control}');
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('logs out from the shadcn account dropdown and returns to the login route', async () => {
