@@ -735,6 +735,116 @@ def test_failed_index_repair_is_verified_against_real_full_target_context(monkey
     assert result['model_usage']=={'input_tokens':3,'output_tokens':3}
 
 
+@pytest.mark.parametrize('reply_kind', ['valid', 'unknown_key', 'missing_row'])
+def test_recovered_pdf_wrap_quote_is_rechecked_against_owned_target_sentences(monkeypatch, reply_kind):
+    import copy,json
+    lint=module()
+    facts={'chinese_abstract':'多层表示连接算子内部计算。',
+           'english_abstract':'A multi-level rep-\nresentation connects intra-operator computation.'}
+    bad={'from_chinese':[{'source_id':1,'target_ids':[2],'status':'matched'}],
+         'from_english':[{'source_id':1,'target_ids':[1],'status':'matched'}]}
+    review={'candidate_id':'from_chinese:1','verdict':'equivalent','reason':'事实对应。',
+            'fact_checks':[{'source_quote':facts['chinese_abstract'],'relation':'covered',
+                            'target_quote':'A multi-level representation connects intra-operator computation.'}]}
+    replies=[bad,bad,{'reviews':[review]}];calls=[]
+    target=lint._abstract_sentences(facts['english_abstract'])[0]
+    key=lint._alignment_sentence_keys([target],'en')[0]
+    def request(messages):
+        calls.append(copy.deepcopy(messages))
+        if len(calls)<=3:return copy.deepcopy(replies[len(calls)-1]),{'input_tokens':1,'output_tokens':2}
+        assert target in messages[0]['content']
+        if reply_kind=='missing_row':answer={'repairs':[]}
+        else:answer={'repairs':[{'fact_id':'from_chinese:1:fact:1','relation':'covered',
+                                 'target_key':key if reply_kind=='valid' else 'en_invented'}]}
+        return answer,{'input_tokens':3,'output_tokens':4}
+    monkeypatch.setattr(lint,'request_json',request)
+    result=lint._run_aligned_abstract({},facts)
+    assert len(calls)==4
+    assert result['execution_status']=='completed'
+    assert result['outcome']==('passed' if reply_kind=='valid' else 'inconclusive')
+    assert result['params']['raw_candidate_reviews'][0]['fact_checks']==review['fact_checks']
+    if reply_kind=='valid':
+        assert result['params']['candidate_reviews'][0]['fact_checks'][0]['target_quote']==target
+        assert result['params']['fact_evidence_recovery']['status']=='completed'
+    else:
+        assert result['params']['candidate_reviews'][0]['verdict']=='uncertain'
+    assert result['model_usage']=={'input_tokens':6,'output_tokens':10}
+
+
+@pytest.mark.parametrize('relation,expected', [('covered','passed'), ('missing','issues_found'),
+                                             ('contradiction','issues_found'), ('uncertain','inconclusive')])
+def test_target_evidence_repair_retains_the_verified_fact_relation(monkeypatch,relation,expected):
+    import copy
+    lint=module();facts={'chinese_abstract':'源句事实。','english_abstract':'A rep-\nresentation differs.'}
+    bad={'from_chinese':[{'source_id':1,'target_ids':[2],'status':'matched'}],
+         'from_english':[{'source_id':1,'target_ids':[1],'status':'matched'}]}
+    review={'candidate_id':'from_chinese:1','verdict':'equivalent','reason':'核实事实。',
+            'fact_checks':[{'source_quote':'源句事实','relation':'covered','target_quote':'A representation differs.'}]}
+    target=lint._abstract_sentences(facts['english_abstract'])[0]
+    key=lint._alignment_sentence_keys([target],'en')[0]
+    replies=iter([bad,bad,{'reviews':[review]}, {'repairs':[{'fact_id':'from_chinese:1:fact:1',
+        'relation':relation,'target_key':key if relation in {'covered','contradiction'} else None}]}])
+    monkeypatch.setattr(lint,'request_json',lambda _: (copy.deepcopy(next(replies)),{'input_tokens':1,'output_tokens':1}))
+    result=lint._run_aligned_abstract({},facts)
+    assert result['execution_status']=='completed' and result['outcome']==expected
+
+
+def test_target_evidence_repair_does_not_rewrite_valid_facts_or_mutate_raw_reviews(monkeypatch):
+    import copy
+    lint=module();reviews=[{'candidate_id':'from_chinese:1','fact_checks':[
+        {'source_quote':'第一事实','relation':'covered','target_quote':'Known fact.'},
+        {'source_quote':'第二事实','relation':'covered','target_quote':'A representation.'}]}]
+    original=copy.deepcopy(reviews);targets=['Known fact.','A rep-resentation.']
+    candidate={'candidate_id':'from_chinese:1','direction':'from_chinese','source_sentence':'第一事实，第二事实。'}
+    key=lint._alignment_sentence_keys(targets,'en')[1];calls=[]
+    def request(messages):
+        calls.append(messages)
+        return {'repairs':[{'fact_id':'from_chinese:1:fact:2','relation':'covered','target_key':key}]},{'input_tokens':3,'output_tokens':4}
+    monkeypatch.setattr(lint,'request_json',request);usage={'input_tokens':5,'output_tokens':6}
+    result,audit=lint._recover_abstract_target_evidence(reviews,[candidate],['第一事实，第二事实。'],targets,{'from_chinese:1'},usage)
+    assert len(calls)==1 and result[0]['fact_checks'][0]==original[0]['fact_checks'][0]
+    assert result[0]['fact_checks'][1]['target_quote']==targets[1]
+    assert reviews==original and audit['status']=='completed'
+    assert usage=={'input_tokens':8,'output_tokens':10}
+
+
+@pytest.mark.parametrize('kind',['duplicate','wrong_language','unhashable_relation','unhashable_key','transport'])
+def test_target_evidence_repair_does_not_accept_invalid_choices(monkeypatch,kind):
+    import copy
+    lint=module();reviews=[{'candidate_id':'from_chinese:1','fact_checks':[
+        {'source_quote':'源句事实','relation':'covered','target_quote':'A representation.'}]}]
+    original=copy.deepcopy(reviews);candidate={'candidate_id':'from_chinese:1','direction':'from_chinese','source_sentence':'源句事实。'}
+    key=lint._alignment_sentence_keys(['A rep-resentation.'],'en')[0]
+    row={'fact_id':'from_chinese:1:fact:1','relation':'covered','target_key':key}
+    if kind=='wrong_language':row['target_key']=lint._alignment_sentence_keys(['源句事实。'],'zh')[0]
+    if kind=='unhashable_relation':row['relation']=[]
+    if kind=='unhashable_key':row['target_key']=[]
+    def request(messages):
+        if kind=='transport':
+            error=TimeoutError('read timed out');error.known_model_usage={'input_tokens':2,'output_tokens':0};raise error
+        return {'repairs':[row,row] if kind=='duplicate' else [row]},{'input_tokens':2,'output_tokens':1}
+    monkeypatch.setattr(lint,'request_json',request);usage={'input_tokens':1,'output_tokens':1}
+    result,audit=lint._recover_abstract_target_evidence(reviews,[candidate],['源句事实。'],['A rep-resentation.'],{'from_chinese:1'},usage)
+    assert result==original and audit['status']=='failed' and not audit['resolved_fact_ids']
+    assert usage['input_tokens']==3
+
+
+def test_target_evidence_repair_has_one_bounded_batch_and_keeps_omitted_facts_unverified(monkeypatch):
+    lint=module();checks=[{'source_quote':'源句事实','relation':'covered','target_quote':'A representation.'} for _ in range(33)]
+    reviews=[{'candidate_id':'from_chinese:1','fact_checks':checks}]
+    candidate={'candidate_id':'from_chinese:1','direction':'from_chinese','source_sentence':'源句事实。'}
+    key=lint._alignment_sentence_keys(['A rep-resentation.'],'en')[0];calls=[]
+    def request(messages):
+        import json
+        calls.append(messages);payload=json.loads(messages[0]['content'].split('。\n',1)[1])
+        assert len(payload['jobs'])==32
+        return {'repairs':[{'fact_id':r['fact_id'],'relation':'covered','target_key':key} for r in payload['jobs']]},{'input_tokens':1,'output_tokens':1}
+    monkeypatch.setattr(lint,'request_json',request)
+    result,audit=lint._recover_abstract_target_evidence(reviews,[candidate],['源句事实。'],['A rep-resentation.'],{'from_chinese:1'},{'input_tokens':0,'output_tokens':0})
+    assert len(calls)==1 and audit['omitted_count']==1 and audit['status']=='partial'
+    assert result[0]['fact_checks'][-1]==checks[-1]
+
+
 def test_missing_batch_review_is_recovered_by_a_program_owned_single_candidate(monkeypatch):
     import copy,json
     lint=module();facts={'chinese_abstract':'我们提出方法甲。我们提出方法乙。',
