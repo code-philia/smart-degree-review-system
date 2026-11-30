@@ -3,6 +3,18 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* YaHei's comma glyphs look alike. Song-style examples retain the original
+   ASCII/fullwidth characters while making the punctuation visibly distinct. */
+.report-punctuation {
+  font-family: SimSun, 'Songti SC', 'Noto Serif CJK SC', 'Noto Serif SC', serif;
+  font-size: 1.25em;
+  font-weight: 400;
+  font-feature-settings: normal;
+  font-variant-east-asian: normal;
+  letter-spacing: normal;
+  white-space: pre;
+}
+
 /* Keep the topbar outside the page scrollbar. Reserve width only inside the
    scrolling workspace so upload/progress transitions cannot shift content. */
 .academic-shell {

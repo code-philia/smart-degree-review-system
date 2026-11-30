@@ -1,4 +1,5 @@
 import { ReportProse } from '../../i18n/ReportProse';
+import { PunctuationText } from '../../i18n/PunctuationText';
 import { preserveText } from "../../i18n/jsx-runtime";
 import { RichMessage } from '../../i18n/jsx-runtime';
 import { Bot, Check, CheckCircle2, CircleAlert, CircleHelp, ListFilter, LoaderCircle, MapPin } from 'lucide-react';
@@ -62,17 +63,17 @@ function repairActionParts(instruction: string) {
   return { text };
 }
 
-export function RepairAction({ instruction }: { instruction: string }) {
+export function RepairAction({ instruction, distinguishPunctuation = false }: { instruction: string; distinguishPunctuation?: boolean }) {
   useSyncExternalStore(subscribe, getPresentationRevision, getPresentationRevision);
   // The backend maps the complete instruction. Keep its protected quoted terms together.
-  if (getLocale() === 'en') return <p className="whitespace-pre-wrap break-words"><ReportProse text={instruction} /></p>;
+  if (getLocale() === 'en') return <p className="whitespace-pre-wrap break-words"><ReportProse text={instruction} distinguishPunctuation={distinguishPunctuation} /></p>;
   const parts = repairActionParts(instruction);
-  if (!('before' in parts)) return <p>{parts.text}</p>;
+  if (!('before' in parts)) return <p>{distinguishPunctuation ? <PunctuationText text={parts.text} /> : parts.text}</p>;
   return (
     <p className="whitespace-pre-wrap break-words">
       {parts.prefix}
       <span className="mr-1 text-xs font-semibold text-emerald-700">建议修改为：</span>
-      <span className="rounded bg-emerald-100 px-1 text-emerald-800" title="建议修改后的文字">{preserveText(parts.after)}</span>
+      <span className="rounded bg-emerald-100 px-1 text-emerald-800" title="建议修改后的文字">{distinguishPunctuation ? <PunctuationText text={parts.after} /> : preserveText(parts.after)}</span>
       {parts.suffix}
     </p>
   );
@@ -297,12 +298,13 @@ export function FindingsPane({
             const reference = item.ruleRun.rule_id === 'sjtu_rule_32';
             const referenceVerification = item.ruleRun.rule_id === 'reference_verification_check';
             const sourceCorrection = item.finding.rule_id === 'typo_detection_check' || item.ruleRun.rule_id === 'typo_detection_check';
+            const punctuation = item.finding.rule_id === 'chinese_english_symbol_mix_check' || item.ruleRun.rule_id === 'chinese_english_symbol_mix_check';
             const sourceLiterals = [
               item.finding.location?.text_excerpt,
               ...(item.finding.anchors || []).map(anchor => anchor.location?.text_excerpt),
               ...(item.finding.evidence || []).map(evidence => evidence.quote),
             ].filter((value): value is string => typeof value === 'string' && Boolean(value.trim()));
-            const suggestionText = sourceCorrection ? preserveText(item.finding.suggestion) : <ReportProse text={item.finding.suggestion} sourceLiterals={sourceLiterals} />;
+            const suggestionText = sourceCorrection ? preserveText(item.finding.suggestion) : <ReportProse text={item.finding.suggestion} sourceLiterals={sourceLiterals} distinguishPunctuation={punctuation} />;
             const referenceExcerpt = reference ? item.finding.evidence?.filter(e => e.kind === 'source_span' && e.quote).at(-1)?.quote || item.finding.location?.text_excerpt : null;
             const repairEnabled = !documentBlocked && !numeric && !reference && !referenceVerification && supportsRepairSuggestion(item);
             const findingFeedback = findingFeedbackByKey[item.key];
@@ -367,7 +369,7 @@ export function FindingsPane({
                 </div>
                 {referenceVerification && item.finding.reference_check ? <ReferenceVerificationDetails check={item.finding.reference_check}/>
                   : numeric ? <NumericFindingContent item={item} sourceLiterals={sourceLiterals} pageLabels={pageLabels} onAnchorClick={onAnchorClick} />
-                  : <p className="mt-2 break-words text-sm leading-6 text-slate-700"><ReportProse text={item.finding.message} sourceLiterals={sourceLiterals} /></p>}
+                  : <p className="mt-2 break-words text-sm leading-6 text-slate-700"><ReportProse text={item.finding.message} sourceLiterals={sourceLiterals} distinguishPunctuation={punctuation} /></p>}
                 {referenceExcerpt ? <blockquote className="mt-3 rounded-lg bg-slate-50 p-3 text-xs leading-6 text-slate-700"><p className="font-semibold">参考文献原文</p><p className="mt-1 whitespace-pre-wrap break-words">{preserveText(referenceExcerpt)}</p></blockquote> : null}
                 {reference ? <p className="mt-2 text-xs leading-6 text-blue-700"><ReportProse text={item.finding.suggestion || '请人工复核该条引用及其原始来源。'} sourceLiterals={sourceLiterals} /></p> : null}
                 {onFindingFeedback ? <FeedbackControls
@@ -433,7 +435,7 @@ export function FindingsPane({
                         <div>
                           <div className="space-y-2">
                             {repair.actions.map((action, index) => (
-                              <RepairAction key={`${action.instruction}-${index}`} instruction={action.instruction} />
+                              <RepairAction key={`${action.instruction}-${index}`} instruction={action.instruction} distinguishPunctuation={punctuation} />
                             ))}
                           </div>
                         </div>
