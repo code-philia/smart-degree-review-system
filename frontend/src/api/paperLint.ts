@@ -3,7 +3,7 @@ import { getLocale } from '../i18n/locale';
 
 export type PaperLintCredit = {
   user_id:string; currency:string; policy_version:string; granted_cny:string; spent_cny:string;
-  reserved_cny:string; available_cny:string; remaining_percent:number; estimated_cny:Record<string,string>; server_time:string;
+  reserved_cny:string; unlimited?:boolean; available_cny:string|null; remaining_percent:number|null; estimated_cny:Record<string,string>; server_time:string;
 };
 export async function fetchPaperLintCredit():Promise<PaperLintCredit>{
   return (await apiClient.get('/normative/paper-lint/credit')).data;

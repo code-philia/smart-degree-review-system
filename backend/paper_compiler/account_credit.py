@@ -100,8 +100,9 @@ class AccountCredit:
         reserved = input_bound*POLICY['ordinary_input_nano_per_token'] + output*POLICY['output_nano_per_token']
         call_id = call_id or uuid4().hex
         with self._transaction() as db:
-            op = db.execute('''SELECT o.*,j.status AS job_status,j.attempts,j.cancelled_at,j.selected_rule_ids_json
+            op = db.execute('''SELECT o.*,j.status AS job_status,j.attempts,j.cancelled_at,j.selected_rule_ids_json,u.username,u.role
                 FROM paper_lint_credit_operations o JOIN paper_lint_jobs j ON j.id=o.job_id
+                JOIN auth_users u ON u.id=o.user_id
                 WHERE o.id=? AND j.user_id=o.user_id''', [self.operation_id]).fetchone()
             if (not op or op['state'] != 'active' or op['job_status'] != 'running' or op['cancelled_at']
                     or op['job_attempt'] != op['attempts'] or rule_id not in json.loads(op['selected_rule_ids_json'])):
@@ -112,8 +113,11 @@ class AccountCredit:
                         self.operation_id,rule_id,payload['model'],input_bound,output):
                     raise CreditError('Invalid credit call identity')
                 return call_id
+            unlimited_roles = POLICY['unlimited_account_roles']
+            unlimited = (op['user_id'] == op['username'] and op['user_id'] in unlimited_roles
+                         and op['role'] == unlimited_roles[op['user_id']])
             changed = db.execute('''UPDATE paper_lint_credit_accounts SET reserved_nano=reserved_nano+?
-                WHERE user_id=? AND granted_nano-spent_nano-reserved_nano>=?''', [reserved,op['user_id'],reserved])
+                WHERE user_id=? AND (? OR granted_nano-spent_nano-reserved_nano>=?)''', [reserved,op['user_id'],unlimited,reserved])
             if changed.rowcount != 1:
                 raise CreditError(_INSUFFICIENT)
             now = _now()

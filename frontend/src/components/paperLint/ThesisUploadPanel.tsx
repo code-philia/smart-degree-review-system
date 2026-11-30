@@ -510,7 +510,7 @@ export function ThesisUploadPanel(props: Props) {
       ) : null}
       <aside data-appearance-review-note="" aria-label="检测说明" className="rounded-2xl border border-[#e0e8f5] bg-[#edf3fc] px-4 py-3.5 text-sm leading-7 text-[#52647e] sm:px-[22px] sm:py-4">
         <h2 className="mb-1 text-sm font-semibold leading-6 text-brand-800">检测说明</h2>
-        <CreditAbout />
+        <CreditAbout unlimited={props.credit?.unlimited===true} />
       </aside>
       {running ? <div ref={progressRef}><DetectionProgress {...props}/></div> : null}
     </div>

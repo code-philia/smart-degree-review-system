@@ -16,9 +16,9 @@ PAYLOAD={'model':'deepseek-chat','messages':[{'role':'user','content':'native pa
 def account(tmp_path,monkeypatch):
     path=tmp_path/'credit.sqlite'
     with sqlite3.connect(path) as db:
-        db.executescript('''CREATE TABLE auth_users(id TEXT PRIMARY KEY);
+        db.executescript('''CREATE TABLE auth_users(id TEXT PRIMARY KEY,username TEXT,role TEXT);
           CREATE TABLE paper_lint_jobs(id TEXT PRIMARY KEY,user_id TEXT,status TEXT,attempts INTEGER,cancelled_at TEXT,selected_rule_ids_json TEXT);
-          INSERT INTO auth_users VALUES ('alice'); INSERT INTO auth_users VALUES ('bob');''')
+          INSERT INTO auth_users VALUES ('alice','alice','STUDENT'); INSERT INTO auth_users VALUES ('bob','bob','STUDENT');''')
         db.executescript((Path(__file__).resolve().parents[1]/'src/database/credit_schema.sql').read_text())
         db.execute("INSERT INTO paper_lint_jobs VALUES ('job','alice','running',1,NULL,?)",[json.dumps([RULE,'typo_detection_check'])])
         db.execute("INSERT INTO paper_lint_credit_operations VALUES ('operation','job','alice',1,?,'active','now',NULL)",[os.getpid()])
@@ -136,3 +136,42 @@ except CreditError: print('blocked')
     children=[subprocess.Popen([sys.executable,'-c',code,str(path),RULE,json.dumps(PAYLOAD)],env=env,stdout=subprocess.PIPE,text=True) for _ in range(5)]
     results=[child.communicate(timeout=20)[0].strip() for child in children]
     assert results.count('reserved')==1 and results.count('blocked')==4
+
+
+LOCAL_ACCOUNTS={'student01':'STUDENT','supervisor01':'SUPERVISOR','college_admin01':'COLLEGE_ADMIN','school_admin01':'SCHOOL_ADMIN'}
+
+def local_client(path,user_id,username,role):
+    with sqlite3.connect(path) as db:
+        db.execute('INSERT INTO auth_users VALUES (?,?,?)',[user_id,username,role])
+        db.execute('INSERT INTO paper_lint_jobs VALUES (?,?,\'running\',1,NULL,?)',[user_id,user_id,json.dumps([RULE])])
+        db.execute('INSERT INTO paper_lint_credit_operations VALUES (?,?,?,1,?,\'active\',\'now\',NULL)',[user_id,user_id,user_id,os.getpid()])
+        db.execute('UPDATE paper_lint_credit_accounts SET spent_nano=granted_nano WHERE user_id=?',[user_id])
+    return AccountCredit(path,user_id)
+
+@pytest.mark.parametrize('user_id,role',LOCAL_ACCOUNTS.items())
+def test_exact_local_accounts_continue_after_100_yuan_and_record_actual_spend(account,user_id,role):
+    _,path=account;client=local_client(path,user_id,user_id,role)
+    call=client.reserve(RULE,PAYLOAD)
+    assert client.settle(call,response())==180_000
+    assert client.settle(call,response())==180_000
+    value=row(path,'SELECT * FROM paper_lint_credit_accounts WHERE user_id=?',[user_id])
+    assert value['granted_nano']==100_000_000_000
+    assert value['spent_nano']==100_000_180_000 and value['reserved_nano']==0
+
+@pytest.mark.parametrize('user_id,username,role',[
+    ('student01','student01','SCHOOL_ADMIN'),('student01','other','STUDENT'),
+    ('campus-user','student01','STUDENT'),('another-admin','another-admin','SCHOOL_ADMIN'),
+])
+def test_name_or_role_imitation_never_grants_unlimited_credit(account,user_id,username,role):
+    _,path=account;client=local_client(path,user_id,username,role)
+    with pytest.raises(CreditError):client.reserve(RULE,PAYLOAD)
+
+def test_parallel_unlimited_calls_keep_all_actual_spend_and_release_reservations(account):
+    _,path=account;client=local_client(path,'student01','student01','STUDENT')
+    def send(_):
+        call=client.reserve(RULE,PAYLOAD);client.settle(call,response());return call
+    with ThreadPoolExecutor(max_workers=6) as pool:ids=list(pool.map(send,range(12)))
+    assert len(set(ids))==12
+    value=row(path,"SELECT * FROM paper_lint_credit_accounts WHERE user_id='student01'")
+    assert value['spent_nano']==100_000_000_000+12*180_000 and value['reserved_nano']==0
+    assert row(path,"SELECT spent_nano FROM paper_lint_credit_accounts WHERE user_id='alice'")['spent_nano']==0

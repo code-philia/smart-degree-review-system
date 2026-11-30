@@ -1,5 +1,6 @@
 const {get}=require('../database/db_runtime');
 const {BILLABLE_RULE_IDS,getAccountCredit}=require('./paperLintCredit');
+const {unlimitedCreditSql}=require('./paperLintCreditPolicy');
 // Compatibility: report counts are no longer an allowance.
 const DAILY_REPORT_LIMIT=0;
 async function getDailyQuota(userId,at=new Date()){
@@ -9,8 +10,9 @@ async function getDailyQuota(userId,at=new Date()){
 }
 function quotaAdmission(userId,_at,selectedRuleIds=[]){
   const paid=selectedRuleIds.some(id=>BILLABLE_RULE_IDS.has(id));
-  return {sql:paid?'EXISTS (SELECT 1 FROM paper_lint_credit_accounts WHERE user_id=? AND granted_nano-spent_nano-reserved_nano>0)'
-    :'EXISTS (SELECT 1 FROM auth_users WHERE id=?)',params:[userId]};
+  return {sql:paid?`EXISTS (SELECT 1 FROM paper_lint_credit_accounts c JOIN auth_users u ON u.id=c.user_id
+    WHERE c.user_id=? AND (c.granted_nano-c.spent_nano-c.reserved_nano>0 OR (${unlimitedCreditSql.sql})))`
+    :'EXISTS (SELECT 1 FROM auth_users WHERE id=?)',params:paid?[userId,...unlimitedCreditSql.params]:[userId]};
 }
 async function quotaExceeded(userId){
   return Object.assign(new Error('可用额度不足，无法开始模型检测；您仍可使用不消耗额度的规则。'),

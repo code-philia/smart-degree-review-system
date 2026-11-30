@@ -1,6 +1,6 @@
 import {act,fireEvent,render,renderHook,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {CreditBalance,CreditPrice,CreditEstimate} from '../src/components/paperLint/PaperLintCredit';
+import {CreditBalance,CreditPrice,CreditEstimate,CreditAbout,creditAllowsRules,isCreditInsufficient} from '../src/components/paperLint/PaperLintCredit';
 import {usePaperLintCredit} from '../src/hooks/usePaperLintCredit';
 import {fetchPaperLintCredit} from '../src/api/paperLint';
 import {setLocale} from '../src/i18n/locale';
@@ -97,4 +97,48 @@ it('polls an active account balance and stops polling after unmount',async()=>{
   view.unmount();const count=vi.mocked(fetchPaperLintCredit).mock.calls.length;
   await act(async()=>{await vi.advanceTimersByTimeAsync(30000);});
   expect(fetchPaperLintCredit).toHaveBeenCalledTimes(count);
+});
+
+const unlimited=()=>sample('student01',{unlimited:true,spent_cny:'123.456789000',available_cny:null,remaining_percent:null});
+it('shows unlimited allowance and cumulative actual spend without a finite balance or percentage',async()=>{
+  render(<CreditBalance credit={unlimited()} />);
+  const trigger=screen.getByRole('button',{name:/不限额度/});
+  expect(trigger).toHaveTextContent('不限额度');
+  fireEvent.click(trigger);
+  expect(await screen.findByText('累计花费')).toBeVisible();
+  expect(screen.getByText('¥123.46')).toBeVisible();
+  expect(screen.queryByText('¥100.00')).not.toBeInTheDocument();
+  expect(screen.queryByText(/当前可用/)).not.toBeInTheDocument();
+  expect(creditAllowsRules(unlimited(),['typo_detection_check'])).toBe(true);
+  expect(isCreditInsufficient(unlimited(),['typo_detection_check'])).toBe(false);
+  expect(creditAllowsRules(unlimited(),['typo_detection_check'],true)).toBe(false);
+});
+it('accepts the server unlimited contract and renders English cumulative spend',async()=>{
+  vi.mocked(fetchPaperLintCredit).mockResolvedValue(unlimited());
+  const hook=renderHook(()=>usePaperLintCredit('student01',false));
+  await waitFor(()=>expect(hook.result.current.credit).toMatchObject({unlimited:true,available_cny:null}));
+  expect(hook.result.current.error).toBe(false);
+  setLocale('en');render(<CreditBalance credit={unlimited()} />);
+  fireEvent.click(screen.getByRole('button',{name:/Unlimited credit/}));
+  expect(await screen.findByText('Total spent')).toBeVisible();
+  expect(screen.getByText('¥123.46')).toBeVisible();
+});
+it('describes the unlimited account accurately in both interface languages',()=>{
+  const view=render(<CreditAbout unlimited/>);
+  expect(screen.getByText(/此账号不限检测额度/)).toBeVisible();
+  expect(screen.queryByText(/初始检测额度为 ¥100/)).not.toBeInTheDocument();
+  act(()=>setLocale('en'));view.rerender(<CreditAbout unlimited/>);
+  expect(screen.getByText(/This account has unlimited review credit/)).toBeVisible();
+  expect(screen.queryByText(/initial review allowance of ¥100/)).not.toBeInTheDocument();
+});
+it.each([
+  {unlimited:'true',available_cny:null,remaining_percent:null},
+  {unlimited:true,available_cny:'100.000000000',remaining_percent:100},
+  {unlimited:false,available_cny:null,remaining_percent:null},
+])('rejects a malformed unlimited response %# without enabling paid admission',async(extra)=>{
+  vi.mocked(fetchPaperLintCredit).mockResolvedValue(sample('alice',extra));
+  const hook=renderHook(()=>usePaperLintCredit('alice',false));
+  await waitFor(()=>expect(hook.result.current.error).toBe(true));
+  expect(hook.result.current.credit).toBeNull();
+  expect(creditAllowsRules(hook.result.current.credit,['typo_detection_check'],hook.result.current.error)).toBe(false);
 });

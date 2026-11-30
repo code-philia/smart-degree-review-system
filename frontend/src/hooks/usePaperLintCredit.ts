@@ -20,8 +20,11 @@ export function usePaperLintCredit(ownerKey:string|null|undefined,active=false,r
           const credit=await fetchPaperLintCredit();
           if(disposed)return;
           if(credit.user_id!==ownerKey||credit.currency!=='CNY'||
-            ![credit.granted_cny,credit.spent_cny,credit.reserved_cny,credit.available_cny].every(v=>typeof v==='string'&&/^\d+\.\d{9}$/.test(v))||
-            !Number.isFinite(credit.remaining_percent)||credit.remaining_percent<0||credit.remaining_percent>100)throw new Error('Invalid credit response');
+            ![credit.granted_cny,credit.spent_cny,credit.reserved_cny].every(v=>typeof v==='string'&&/^\d+\.\d{9}$/.test(v))||
+            (credit.unlimited===true
+              ? credit.available_cny!==null||credit.remaining_percent!==null
+              : (credit.unlimited!==undefined&&credit.unlimited!==false)||typeof credit.available_cny!=='string'||!/^\d+\.\d{9}$/.test(credit.available_cny)||
+                typeof credit.remaining_percent!=='number'||!Number.isFinite(credit.remaining_percent)||credit.remaining_percent<0||credit.remaining_percent>100))throw new Error('Invalid credit response');
           setState({owner:ownerKey!,credit,error:false});
         }catch{
           failed=true;

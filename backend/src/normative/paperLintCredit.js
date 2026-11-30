@@ -2,6 +2,7 @@ const {randomUUID}=require('crypto');
 const {get,all,withTransaction}=require('../database/db_runtime');
 const {getDbPath}=require('../database/init_db');
 const policy=require('../../../shared/paper-lint-credit-policy.json');
+const {unlimitedCreditUser}=require('./paperLintCreditPolicy');
 const BILLABLE_RULE_IDS=new Set(Object.keys(policy.estimated_cny));
 function money(nano){
   if(!Number.isSafeInteger(nano)||nano<0)throw new Error('Invalid account credit');
@@ -37,12 +38,13 @@ async function recoverCreditOperations(){
 }
 async function getAccountCredit(userId){
   for(const op of await all("SELECT o.id FROM paper_lint_credit_operations o JOIN paper_lint_jobs j ON j.id=o.job_id WHERE o.user_id=? AND o.state!='closed' AND (o.state='closing' OR j.status!='running' OR j.cancelled_at IS NOT NULL)",[userId]))await finishCreditOperation(op.id);
-  const account=await get('SELECT * FROM paper_lint_credit_accounts WHERE user_id=?',[userId]);
+  const account=await get('SELECT c.*,u.id,u.username,u.role FROM paper_lint_credit_accounts c JOIN auth_users u ON u.id=c.user_id WHERE c.user_id=?',[userId]);
   if(!account)throw Object.assign(new Error('未找到当前用户'),{status:404});
   const available=account.granted_nano-account.spent_nano-account.reserved_nano;
-  return {user_id:account.user_id,currency:'CNY',policy_version:policy.version,granted_cny:money(account.granted_nano),spent_cny:money(account.spent_nano),
-    reserved_cny:money(account.reserved_nano),available_cny:money(available),
-    remaining_percent:account.granted_nano?Math.max(0,Math.min(100,available/account.granted_nano*100)):0,
+  const unlimited=unlimitedCreditUser(account);
+  return {user_id:account.user_id,currency:'CNY',policy_version:policy.version,unlimited,granted_cny:money(account.granted_nano),spent_cny:money(account.spent_nano),
+    reserved_cny:money(account.reserved_nano),available_cny:unlimited?null:money(Math.max(0,available)),
+    remaining_percent:unlimited?null:account.granted_nano?Math.max(0,Math.min(100,available/account.granted_nano*100)):0,
     estimated_cny:policy.estimated_cny,server_time:new Date().toISOString()};
 }
 async function beginCreditOperation(jobId){

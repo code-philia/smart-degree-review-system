@@ -4,7 +4,10 @@ CREATE TABLE IF NOT EXISTS paper_lint_credit_accounts (
   spent_nano INTEGER NOT NULL DEFAULT 0 CHECK(spent_nano >= 0),
   reserved_nano INTEGER NOT NULL DEFAULT 0 CHECK(reserved_nano >= 0),
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  CHECK(spent_nano + reserved_nano <= granted_nano)
+  CONSTRAINT local_credit_usage_only CHECK(
+    spent_nano + reserved_nano <= granted_nano OR
+    user_id IN ('student01','supervisor01','college_admin01','school_admin01')
+  )
 );
 CREATE TRIGGER IF NOT EXISTS paper_lint_credit_initial_grant
 AFTER INSERT ON auth_users BEGIN
