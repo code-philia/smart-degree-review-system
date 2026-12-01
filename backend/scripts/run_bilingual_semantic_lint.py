@@ -39,7 +39,7 @@ API_CAPACITY_MESSAGE = "当前系统使用人数较多，API 调用暂时繁忙�
 RULE_RETRY_MESSAGE = "当前规则暂时无法完成，请稍后重试。"
 API_TIMEOUT_MESSAGE = "API 响应超时，部分检测未完成。已完成的有效结果仍予以保留。"
 _TYPO_JSON_SCHEMAS = {
-    'typo-discovery': '只返回含 errors 数组的 JSON 对象。数组每项必须含非空字符串 original、corrected、context、reason。没有候选时返回 {"errors":[]}。',
+    'typo-discovery': '只返回含 errors 数组的 JSON 对象。数组每项必须含非空字符串 original、context、reason，corrected 必须为字符串；空字符串仅作为待复核候选，不代表有效替换。没有候选时返回 {"errors":[]}。',
     'typo-review': '只返回含 accepted 和 reason 的 JSON 对象。accepted 必须为 JSON 布尔值，reason 必须为非空字符串。',
     'typo-fields': '只返回含 accepted 和 reason 的 JSON 对象。accepted 必须为 JSON 布尔值，reason 必须为非空字符串；accepted 为 true 时还必须含非空字符串 original、corrected。',
 }

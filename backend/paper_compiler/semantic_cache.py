@@ -43,10 +43,16 @@ class SemanticResponseCache:
         if any(key in result for key in ('error', 'error_type', 'technical_failure')):
             return False
         if 'errors' in result:
+            # Discovery proposes candidates, not accepted corrections. An empty
+            # corrected string can describe a deletion; the constrained field
+            # reviewer must reject/repair it under the single-CJK rule instead
+            # of treating the entire source chunk as an incomplete response.
             return (set(result) == {'errors'} and isinstance(result['errors'], list)
                     and all(isinstance(row, dict) and all(
                         isinstance(row.get(key), str) and row[key].strip()
-                        for key in ('original', 'corrected', 'context', 'reason'))
+                        for key in ('original', 'context', 'reason'))
+                        and isinstance(row.get('corrected'), str)
+                        and (row['corrected'] == '' or bool(row['corrected'].strip()))
                             for row in result['errors']))
         if 'accepted' in result:
             return (type(result['accepted']) is bool
