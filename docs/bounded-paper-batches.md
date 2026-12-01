@@ -4,7 +4,7 @@ Paper submissions continue to use the existing authenticated PDF endpoint and du
 
 `REVIEW_PILOT_MAX_CONCURRENT_RUNS` determines the paper engine capacity (default 2). `PAPER_LINT_JOB_CONCURRENCY` optionally selects a smaller positive integer worker count. The queue never exceeds the engine capacity or 32 workers. Set both to 8 for an eight-paper deployment; jobs beyond capacity remain queued. These are paper counts, not API request rates.
 
-The existing model coordinator remains responsible for request pacing across worker processes. Model request concurrency (`SJTU_API_MAX_CONCURRENCY`) is separate from paper concurrency and requests/minute.
+The existing campus model coordinator shares RPM, TPM and concurrent HTTP slots across worker processes. `SJTU_API_MAX_CONCURRENCY` defaults to **32** concurrent campus API requests; a valid explicit override from 1 through 32 selects that host's capacity. Both deployed sites explicitly use 32. This is separate from paper concurrency, RPM and TPM. Requests beyond capacity wait, and quota admission still checks RPM first, then TPM, acquiring both together before dispatch. No fixed sending interval is added.
 
 ## Versioned campus request rate
 

@@ -90,7 +90,7 @@ def test_invalid_explicit_rate_override_uses_bounded_default(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('transport', [False, True])
-def test_default_capacity_allows_sixteen_inflight_requests_then_waits(tmp_path, monkeypatch, transport):
+def test_default_capacity_allows_thirty_two_inflight_requests_then_waits(tmp_path, monkeypatch, transport):
     api, clock = fake_clock(monkeypatch)
     path = tmp_path / 'rate.sqlite'
     monkeypatch.setenv('SJTU_API_COORDINATOR_DB', str(path))
@@ -101,13 +101,13 @@ def test_default_capacity_allows_sixteen_inflight_requests_then_waits(tmp_path, 
                                        {'Authorization': 'Bearer capacity-test'}, timeout)
                 if transport else gate.slot('same-account', timeout=timeout))
     with ExitStack() as slots:
-        for _ in range(16):
+        for _ in range(32):
             slots.enter_context(slot(15))
         with sqlite3.connect(path) as db:
-            assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 16
+            assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 32
         with pytest.raises(TimeoutError):
             with slot(.2):
-                pytest.fail('The seventeenth request must wait for capacity')
+                pytest.fail('The thirty-third request must wait for capacity')
     with sqlite3.connect(path) as db:
         assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 0
 

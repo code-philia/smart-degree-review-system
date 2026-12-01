@@ -86,7 +86,7 @@ def _actual_tokens(response):
 
 
 class CampusRequestCoordinator:
-    def __init__(self, path, *, max_concurrent=16, requests_per_minute=100, tokens_per_minute=300000):
+    def __init__(self, path, *, max_concurrent=32, requests_per_minute=100, tokens_per_minute=300000):
         if not 1 <= max_concurrent <= 32 or not 1 <= requests_per_minute <= 200:
             raise ValueError('invalid campus request concurrency or rate')
         if type(tokens_per_minute) is not int or not 1 <= tokens_per_minute <= 900000:
@@ -497,7 +497,7 @@ def campus_request_slot(url, headers, timeout, *, wait_for_capacity=False, remai
     # No token or document text is stored in the coordination database.
     authorization = headers.get('Authorization', headers.get('authorization', ''))
     account = hashlib.sha256((target.netloc + '\0' + authorization).encode()).hexdigest()
-    gate = _coordinator(path, _setting('SJTU_API_MAX_CONCURRENCY', 16, 32),
+    gate = _coordinator(path, _setting('SJTU_API_MAX_CONCURRENCY', 32, 32),
                         campus_requests_per_minute(), _setting('SJTU_API_TOKENS_PER_MINUTE', 300000, 900000))
     with gate.slot(account, timeout=timeout, wait_for_capacity=wait_for_capacity,
                    remaining_time=remaining_time, token_budget=token_budget) as remaining:
