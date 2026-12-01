@@ -4,6 +4,7 @@ import { useReportTranslations } from '../i18n/reportTranslations';
 import { TranslationStatus } from '../i18n/TranslationStatus';
 import { REVIEW_ROUTES } from '../nav/reviewRoutes';
 import { ArrowLeft, FileText } from 'lucide-react';
+import axios from 'axios';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -30,6 +31,7 @@ import { IncrementalRerunDialog } from '../components/paperLint/IncrementalRerun
 import { DetectionScope } from '../components/paperLint/DetectionScope';
 import { REPORT_DOCUMENT_TEXT } from '../components/paperLint/documentTypography';
 import {useRepairFeedback} from '../hooks/useRepairFeedback';
+import ReportUnavailableState from '../components/paperLint/ReportUnavailableState';
 
 function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) {
   const isThirty = mode === 'thirty';
@@ -38,7 +40,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
   const [searchParams] = useSearchParams();
   const [report, setReport] = useState<PaperLintRunResponse | null>(null);
   const [rules, setRules] = useState<PaperLintRule[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; reportNotFound: boolean } | null>(null);
   const [metrics, setMetrics] = useState<PaperLintDocumentMetrics | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(true);
 
@@ -55,7 +57,10 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
           selected_rule_ids: nextReport.selected_rule_ids ?? nextReport.result.rule_runs.map(run => run.rule_id),
           result: paperLintPresentation(nextReport.result) });
       })
-      .catch((loadError) => !cancelled && setError(loadError instanceof Error ? loadError.message : '报告加载失败'));
+      .catch((loadError) => !cancelled && setError({
+        message: loadError instanceof Error ? loadError.message : '报告加载失败',
+        reportNotFound: axios.isAxiosError(loadError) && loadError.response?.status === 404,
+      }));
     void fetchPaperLintDocumentMetrics(reportId)
       .then((nextMetrics) => {
         if (!cancelled) setMetrics(nextMetrics);
@@ -121,7 +126,8 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
     catch (cause) { window.alert(translate(cause instanceof Error ? cause.message : '反馈取消失败')); }
   }, [feedbackReportId]);
 
-  if (error) return <ErrorState title="报告暂不可用" message={error} />;
+  if (error?.reportNotFound) return <ReportUnavailableState historyPath={historyPath} />;
+  if (error) return <ErrorState title="报告暂不可用" message={error.message} />;
   if (!report) return <LoadingState label="正在加载检测报告和原文定位…" />;
   const { summary } = report.result;
   const inconclusiveRuns = report.result.rule_runs.filter((run) =>

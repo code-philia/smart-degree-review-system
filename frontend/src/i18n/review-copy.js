@@ -126,6 +126,7 @@ export const REVIEW_COPY={
  // Current-page fallback messages must also work outside the successful sample path.
  '请结合原文和学校规范进行人工核对。':'Review the thesis text and university requirements manually.',
  '报告暂不可用':'Report unavailable','报告加载失败':'The report could not be loaded.','检测报告加载失败':'Reports could not be loaded.',
+ '当前账号下找不到该报告，请从历史报告重新打开。':'This report is unavailable for the current account. Open it again from your report history.',
  '报告删除失败，请重试':'The report could not be deleted. Try again.',
  '反馈保存失败':'Feedback could not be saved.','反馈取消失败':'Feedback could not be withdrawn.',
  '请重新打开检测报告后提交反馈':'Reopen the report before submitting feedback.',
