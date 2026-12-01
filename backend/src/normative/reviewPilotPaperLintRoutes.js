@@ -12,7 +12,7 @@ const { getAccountCredit } = require('./paperLintCredit');
 const { getEnabledMvpRuleIds } = require('../../rules/registry');
 const { requireReferenceRuleAccess } = require('../auth/referencePersonalAccess');
 const accountActivity = require('./paperLintAccountActivity');
-const { resolveModelSelection, listModelOptions } = require('./paperLintModelProfiles');
+const { resolveUploadModelSelection, listModelOptions, listReportModelOptions } = require('./paperLintModelProfiles');
 
 const allowedRoles = ['STUDENT', 'SUPERVISOR', 'SCHOOL_ADMIN', 'COLLEGE_ADMIN'];
 const managementRoles = ['SCHOOL_ADMIN', 'COLLEGE_ADMIN'];
@@ -141,7 +141,7 @@ function createReviewPilotPaperLintRouter(service = defaultService, exampleServi
   router.get('/rules', requireAuth({ allowedRoles }), async (_req, res, next) => {
     try {
       const catalog = await service.getPaperLintCatalog({ mvpOnly: false });
-      res.json({ ...filterMvpCatalog(catalog), model_options: listModelOptions() });
+      res.json({ ...filterMvpCatalog(catalog), model_options: listModelOptions(), report_model_options: listReportModelOptions() });
     } catch (error) {
       sendError(error, res, next);
     }
@@ -275,7 +275,7 @@ function createReviewPilotPaperLintRouter(service = defaultService, exampleServi
           return res.status(400).json({ code: 400, message: `MVP 暂不支持该审查规则：${unsupportedMvpRule}` });
         }
         const externalProcessingConsent = req.get('x-paper-lint-external-processing-consent') === 'confirmed';
-        const modelSelection = resolveModelSelection(req.get('x-paper-lint-model-provider') || undefined);
+        const modelSelection = resolveUploadModelSelection(req.get('x-paper-lint-model-provider') || undefined);
         service.validatePdf(req.body);
         await requireReferenceRuleAccess(req.user.id, selectedRuleIds);
         const normalizedRuleIds = await service.normalizeSelectedRuleIds(selectedRuleIds, externalProcessingConsent, modelSelection);

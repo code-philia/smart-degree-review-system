@@ -91,14 +91,17 @@ afterAll(async () => {
     expect(service.runPaperLint).toHaveBeenCalledTimes(1);
   });
 
-  it('publishes campus/external readiness without returning service credentials', async () => {
+  it('publishes only campus for new uploads without returning service credentials', async () => {
     const response = await request(app).get('/api/normative/paper-lint/models')
       .set('Cookie', cookies.student01).expect(200);
     expect(response.body.models.map(item => [item.provider, item.label])).toEqual([
-      ['campus', '校内'], ['external', '校外'],
+      ['campus', '校内'],
     ]);
-    expect(response.body.models[1]).toMatchObject({ available: false });
+    expect(response.body.models[0]).toMatchObject({ available: true });
     expect(JSON.stringify(response.body)).not.toMatch(/api_key|authorization|base_url/i);
+    const catalog = await request(app).get('/api/normative/paper-lint/rules').set('Cookie', cookies.student01).expect(200);
+    expect(catalog.body.model_options).toEqual(response.body.models);
+    expect(catalog.body.report_model_options.map(item => item.provider)).toEqual(['campus', 'external']);
   });
 
   it('rejects an unknown model selection before admitting an upload job', async () => {
@@ -109,20 +112,18 @@ afterAll(async () => {
     expect(response.body.message).toContain('模型');
   });
 
-  it('persists the first selected model through recovery and an idempotent resubmission', async () => {
+  it('rejects a stale external selection before creating a job even when external credentials exist', async () => {
     const previous = { key: process.env.SILICONFLOW_API_KEY, enabled: process.env.SILICONFLOW_ENABLED };
     process.env.SILICONFLOW_API_KEY = 'external-test-key'; process.env.SILICONFLOW_ENABLED = '1';
     try {
-      const submit = provider => request(app).post('/api/normative/paper-lint/run?filename=model.pdf')
+      const before = service.runPaperLint.mock.calls.length;
+      const response = await request(app).post('/api/normative/paper-lint/run?filename=model.pdf')
         .set('Cookie', cookies.student01).set('Content-Type', 'application/pdf')
-        .set('X-Paper-Lint-Rule-Ids', 'sjtu_rule_18').set('X-Paper-Lint-Request-Id', 'model-first-selection')
-        .set('X-Paper-Lint-Model-Provider', provider).send(pdf);
-      const first = await submit('external').expect(202);
-      const again = await submit('campus').expect(202);
-      expect(again.body.job_id).toBe(first.body.job_id);
-      expect(again.body.model_selection).toEqual({ provider: 'external', model: 'deepseek-ai/DeepSeek-V4.1-Flash', model_version: '20261017' });
-      const stored = await jobRepository.getJob(first.body.job_id);
-      expect(JSON.parse(stored.model_selection_json).provider).toBe('external');
+        .set('X-Paper-Lint-Rule-Ids', 'sjtu_rule_18').set('X-Paper-Lint-Request-Id', 'retired-external-upload')
+        .set('X-Paper-Lint-Model-Provider', 'external').send(pdf).expect(410);
+      expect(response.body.message).toContain('校内');
+      expect(await jobRepository.getJobIdForRequest('student01', 'retired-external-upload')).toBeNull();
+      expect(service.runPaperLint.mock.calls.length).toBe(before);
     } finally {
       for (const [name, value] of [['SILICONFLOW_API_KEY', previous.key], ['SILICONFLOW_ENABLED', previous.enabled]]) {
         if (value === undefined) delete process.env[name]; else process.env[name] = value;

@@ -29,9 +29,20 @@ function resolveModelSelection(input, { env = process.env, requireAvailable = tr
   return { provider, model: provider === 'external' ? model : typeof input === 'object' && input ? input.model : model,
     model_version: typeof input === 'object' && input ? input.model_version : version };
 }
-function listModelOptions({ env = process.env } = {}) {
-  return [{ provider: 'campus', label: '校内', available: true },
-    { provider: 'external', label: '校外', available: externalConfigured(env) }];
+// Temporary external selection has been withdrawn for new uploads. Historical
+// reports still use resolveModelSelection to retain their original identity.
+function resolveUploadModelSelection(input) {
+  const profile = resolveModelSelection(input, { requireAvailable: false });
+  if (profile.provider !== 'campus') {
+    throw problem(410, '校外模型选择已下线，请刷新页面，使用校内模型重新上传检测');
+  }
+  return profile;
+}
+function listModelOptions() {
+  return [{ provider: 'campus', label: '校内', available: true }];
+}
+function listReportModelOptions({ env = process.env } = {}) {
+  return [...listModelOptions(), { provider: 'external', label: '校外', available: externalConfigured(env) }];
 }
 function modelEnvironment(selection, { env = process.env } = {}) {
   const profile = resolveModelSelection(selection, { env });
@@ -47,4 +58,4 @@ function modelEnvironment(selection, { env = process.env } = {}) {
 function jobModelSelection(row) {
   return resolveModelSelection(row?.model_selection_json ? JSON.parse(row.model_selection_json) : null, { requireAvailable: false });
 }
-module.exports = { resolveModelSelection, listModelOptions, modelEnvironment, jobModelSelection };
+module.exports = { resolveModelSelection, resolveUploadModelSelection, listModelOptions, listReportModelOptions, modelEnvironment, jobModelSelection };

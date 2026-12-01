@@ -43,6 +43,7 @@ export type PaperLintRule = {
 
 export type PaperLintCatalogResponse = {
   model_options?: PaperLintModelOption[];
+  report_model_options?: PaperLintModelOption[];
   engine: 'review-pilot' | 'sjtu-local';
   mode: 'pdf_lint';
   semantic_model: 'deepseek-v4-flash';

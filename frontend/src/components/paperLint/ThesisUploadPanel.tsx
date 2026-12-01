@@ -11,14 +11,8 @@ import type {PaperLintEta} from '../../api/paperLint';
 import { REFERENCE_RULE_ID, type ReferenceKeyAccess } from '../../hooks/useReferenceKeyAccess';
 import { ReferenceKeyNotice } from './ReferenceKeyNotice';
 import { isRetiredPaperLintRule } from '../../../../shared/paper-lint-rule-policy.mjs';
-import { ModelSelector } from './ModelSelector';
-import type { PaperLintModelProvider, PaperLintModelOption } from '../../api/paperLint';
 
 type Props = {
-  modelProvider?: PaperLintModelProvider;
-  modelOptions?: PaperLintModelOption[];
-  modelLocked?: boolean;
-  onModelChange?: (provider: PaperLintModelProvider) => void;
   accountBlocked?: boolean;
   referenceAccess?: ReferenceKeyAccess;
   onConfigureReferenceKey?: () => void;
@@ -299,12 +293,10 @@ export function ThesisUploadPanel(props: Props) {
           ) : null}
         </div>
 
-        <ModelSelector value={props.modelProvider || 'campus'} options={props.modelOptions || [{ provider: 'campus', label: '校内', available: true }]}
-          disabled={busy || props.accountBlocked || props.modelLocked} onChange={provider => props.onModelChange?.(provider)} />
         <section aria-label="检测规则选择" className="border-t border-slate-100 p-[18px] sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <span className="inline-flex size-6.5 shrink-0 items-center justify-center rounded-lg border border-brand-100 bg-brand-50 text-[11px] font-semibold tabular-nums text-brand-600">03</span>
+              <span className="inline-flex size-6.5 shrink-0 items-center justify-center rounded-lg border border-brand-100 bg-brand-50 text-[11px] font-semibold tabular-nums text-brand-600">02</span>
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">检测规则</h2>
                 <p className="mt-1 text-xs text-slate-500" aria-live="polite">

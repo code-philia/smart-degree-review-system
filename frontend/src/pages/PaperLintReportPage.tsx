@@ -74,7 +74,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
       });
     void fetchReviewPilotPaperLintRules()
       .then((catalog) => {
-        if (!cancelled) { setRules(catalog.rules); setModelOptions(catalog.model_options || []); }
+        if (!cancelled) { setRules(catalog.rules); setModelOptions(catalog.report_model_options || catalog.model_options || []); }
       })
       .catch(() => {});
     return () => {

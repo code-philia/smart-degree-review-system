@@ -22,11 +22,9 @@ import {
   type PaperLintRunResponse,
   type PaperLintRule,
   type PaperLintEta,
-  type PaperLintModelProvider,
 } from '../api/paperLint';
 import { PaperLintWorkspace } from '../components/paperLint/Workspace';
 import { ThesisUploadPanel } from '../components/paperLint/ThesisUploadPanel';
-import { modelAwareRules } from '../utils/paperLintModelRules';
 import { LivePaperLintReport } from '../components/paperLint/LivePaperLintReport';
 import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintFeedbackItems, paperLintPresentation } from '../components/paperLint/model';
 import { usePaperLintCredit } from '../hooks/usePaperLintCredit';
@@ -57,7 +55,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 const MAX_PDF_BYTES = 50 * 1024 * 1024;
 type CheckMode = 'basic' | 'thirty' | 'semantic';
 type ResultFile = File | { name: string; url: string };
-type StoredPaperLintJob = { canRecover?: boolean; jobId: string | null; requestId: string; filename: string; selectedRuleIds: string[]; modelProvider?: PaperLintModelProvider };
+type StoredPaperLintJob = { canRecover?: boolean; jobId: string | null; requestId: string; filename: string; selectedRuleIds: string[] };
 
 function activeJobStorageKey(userId: string, mode?: CheckMode) {
   const key = mode === 'semantic' ? `numeric-review-active-job:${userId}` : `paper-lint-active-job:${userId}`;
@@ -145,7 +143,6 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
   const navigate = useNavigate();
   const [catalog, setCatalog] = useState<PaperLintCatalogResponse | null>(null);
   const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
-  const [modelProvider, setModelProvider] = useState<PaperLintModelProvider>('campus');
   const referenceAccess = useReferenceKeyAccess(user?.id, selectedRuleIds.includes(REFERENCE_RULE_ID));
   const preflightRef = useRef(false);
   const currentOwner = useRef(user?.id);
@@ -186,8 +183,8 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
   const [jobProgress, setJobProgress] = useState<{ completed: number; total: number } | null>(null);
   const [semanticStage, setSemanticStage] = useState<0 | 1 | 2>(0);
   const [externalConsent, setExternalConsent] = useState(false);
-  const currentInputs = useRef({ file, selectedRuleIds, externalConsent, modelProvider });
-  currentInputs.current = { file, selectedRuleIds, externalConsent, modelProvider };
+  const currentInputs = useRef({ file, selectedRuleIds, externalConsent });
+  currentInputs.current = { file, selectedRuleIds, externalConsent };
   useEffect(() => () => { runGenerationRef.current += 1; }, []);
 
   const loadCatalog = async () => {
@@ -215,7 +212,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     if (user) void loadCatalog();
   }, [user?.id, mode]);
 
-  const visibleRules = useMemo(() => modelAwareRules(rulesForMode(catalog?.rules || [], mode), modelProvider, catalog?.model_options), [catalog, mode, modelProvider]);
+  const visibleRules = useMemo(() => rulesForMode(catalog?.rules || [], mode), [catalog, mode]);
   const rulesById = useMemo(() => new Map((catalog?.rules || []).map((rule) => [rule.rule_id, rule])), [catalog]);
   const selectedExternalRule = useMemo(
     () => visibleRules.some((rule) => selectedRuleIds.includes(rule.rule_id) && rule.uses_external_model),
@@ -294,7 +291,6 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
       requestId,
       filename,
       selectedRuleIds: selectedRuleIdsToSave,
-      modelProvider,
     } satisfies StoredPaperLintJob));
   }
 
@@ -329,7 +325,6 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
       try {
         const job = await fetchPaperLintJob(jobId);
         if (generation !== runGenerationRef.current) return;
-        if (job.model_selection) setModelProvider(job.model_selection.provider);
         // The cancel response owns the outcome while its request is in flight.
         if (stoppingJobRef.current === jobId) {
           await new Promise((resolve) => setTimeout(resolve, 500));
@@ -444,9 +439,8 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     } catch {
       sessionStorage.removeItem(activeJobStorageKey(user.id, mode));
     }
-    if (!stored?.requestId || !stored.filename) { setModelProvider('campus'); return; }
+    if (!stored?.requestId || !stored.filename) return;
     requestIdRef.current = stored.requestId || null;
-    setModelProvider(stored.modelProvider === 'external' ? 'external' : 'campus');
     if (!stored.jobId) {
       setRecoverableRequestId(stored.canRecover !== false ? stored.requestId : null);
       setSelectedRuleIds((stored.selectedRuleIds || []).filter(id => !isRetiredPaperLintRule(id)));
@@ -477,9 +471,8 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     const requestId = job.request_id || job.job_id;
     requestIdRef.current = requestId;
     setFile(null); setActiveFilename(job.source_filename || '论文.pdf');
-    setModelProvider(job.model_selection?.provider || 'campus');
     setSelectedRuleIds((job.selected_rule_ids || []).filter(id => !isRetiredPaperLintRule(id))); setRunError(null); setRunning(true);
-    saveActiveJob({ jobId: job.job_id, requestId, filename: job.source_filename || '论文.pdf', selectedRuleIds: job.selected_rule_ids || [], modelProvider: job.model_selection?.provider || 'campus' });
+    saveActiveJob({ jobId: job.job_id, requestId, filename: job.source_filename || '论文.pdf', selectedRuleIds: job.selected_rule_ids || [] });
     void pollJob(job.job_id, job.source_filename || '论文.pdf', undefined, generation)
       .catch(error => { if (generation === runGenerationRef.current) setRunError(errorMessage(error, '检测任务恢复失败')); })
       .finally(() => { if (generation === runGenerationRef.current) setRunning(false); });
@@ -562,7 +555,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
       if (!activity) { setRunError('连接异常，正在确认任务状态'); return; }
       if (activity.busy) return;
       if (selectedRuleIds.includes(REFERENCE_RULE_ID) && (!await referenceAccess.refresh() || currentOwner.current !== owner)) return;
-      if (currentInputs.current.file !== file || currentInputs.current.selectedRuleIds !== selectedRuleIds || currentInputs.current.externalConsent !== externalConsent || currentInputs.current.modelProvider !== modelProvider) return;
+      if (currentInputs.current.file !== file || currentInputs.current.selectedRuleIds !== selectedRuleIds || currentInputs.current.externalConsent !== externalConsent) return;
     } finally { preflightRef.current = false; }
     const generation = ++runGenerationRef.current;
     setRunning(true);
@@ -584,14 +577,12 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     let submissionAccepted = false;
     try {
       setUploadPercent(0);
-      const submitted = await runReviewPilotPaperLint(file, selectedRuleIds, isThirty ? selectedExternalRule : externalConsent, requestId, setUploadPercent, modelProvider);
+      const submitted = await runReviewPilotPaperLint(file, selectedRuleIds, isThirty ? selectedExternalRule : externalConsent, requestId, setUploadPercent, 'campus');
       submissionAccepted = true;
       setUploadPercent(null);
       let nextResponse: PaperLintRunResponse;
       if (isPaperLintJobResponse(submitted)) {
-        const acceptedProvider = submitted.model_selection?.provider || modelProvider;
-        setModelProvider(acceptedProvider);
-        saveActiveJob({ jobId: submitted.job_id, requestId, filename: file.name, selectedRuleIds, modelProvider: acceptedProvider });
+        saveActiveJob({ jobId: submitted.job_id, requestId, filename: file.name, selectedRuleIds });
         if (generation !== runGenerationRef.current) return;
         await pollJob(submitted.job_id, file.name, file, generation);
         return;
@@ -672,9 +663,6 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
   }
 
   if (isThirty) return <div className="space-y-6">{completedStopNotice}<ThesisUploadPanel
-    modelProvider={modelProvider} modelOptions={catalog?.model_options}
-    modelLocked={Boolean(recoverableRequestId && recoverableRequestId === requestIdRef.current)}
-    onModelChange={provider => { if (running || stopping || recoverableRequestId) return; setModelProvider(provider); setRunError(null); if (requestIdRef.current && !activeJobId) clearActiveJob(); }}
     accountBlocked={accountBlocked}
     quotaRetryAllowed={Boolean(recoverableRequestId && recoverableRequestId === requestIdRef.current)}
     credit={accountCredit.credit} creditUnavailable={accountCredit.error} onRefreshCredit={() => void accountCredit.refresh()}

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { resolveModelSelection, modelEnvironment, listModelOptions } = require('../src/normative/paperLintModelProfiles');
+const { resolveModelSelection, modelEnvironment, listModelOptions, listReportModelOptions } = require('../src/normative/paperLintModelProfiles');
 const env = { SJTU_API_KEY: 'campus-test-key', SJTU_API_BASE_URL: 'https://models.sjtu.edu.cn/api/v1', SJTU_API_MODEL: 'deepseek-chat',
   SILICONFLOW_API_KEY: 'external-test-key', SILICONFLOW_ENABLED: '1' };
 
@@ -28,4 +28,16 @@ it('does not silently change a pinned campus version when its environment overri
 it('normalizes known previous1017external reports to SiliconFlow without accepting unknown versions', () => {
   expect(resolveModelSelection({provider:'external',model:'deepseek-v4.1-flash-1017',model_version:'20261017'},{env})).toEqual({provider:'external',model:'deepseek-ai/DeepSeek-V4.1-Flash',model_version:'20261017'});
   expect(() => resolveModelSelection({provider:'external',model:'deepseek-v4.1-flash-1017',model_version:'unknown'},{env})).toThrow();
+});
+
+
+it('advertises only campus for new uploads even with configured external credentials', () => {
+  expect(listModelOptions({env})).toEqual([{provider:'campus',label:'校内',available:true}]);
+});
+
+it('retains separate external readiness for historical report operations', () => {
+  expect(listReportModelOptions({env})).toEqual([
+    {provider:'campus',label:'校内',available:true}, {provider:'external',label:'校外',available:true},
+  ]);
+  expect(listReportModelOptions({env:{}})[1].available).toBe(false);
 });

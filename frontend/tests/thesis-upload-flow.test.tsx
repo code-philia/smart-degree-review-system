@@ -124,42 +124,29 @@ it('starts with all available rules selected and collapsed below the two-line up
   expect(screen.getByRole('checkbox', { name: /暂不可用规则/ })).not.toBeChecked();
 });
 
-it('defaults to campus and sends the chosen external model with the upload', async () => {
+it('removes the temporary model selector even if a stale catalog still advertises external', async () => {
   vi.mocked(fetchReviewPilotPaperLintRules).mockResolvedValue({ ...catalog, model_options: [
     { provider: 'campus', label: '校内', available: true }, { provider: 'external', label: '校外', available: true },
   ] } as never);
   const user = userEvent.setup(); showUpload(); await choosePdf();
-  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeChecked();
-  await user.click(screen.getByRole('radio', { name: '校外', exact: true }));
+  expect(screen.queryByRole('radio', { name: '校内', exact: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole('radio', { name: '校外', exact: true })).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: '检测规则', exact: true }).parentElement?.previousElementSibling).toHaveTextContent('02');
   await user.click(screen.getByRole('button', { name: '开始检测' }));
-  await waitFor(() => expect(vi.mocked(runReviewPilotPaperLint).mock.calls[0]?.[5]).toBe('external'));
-  expect(screen.getByRole('radio', { name: '校外', exact: true })).toBeChecked();
-  expect(screen.getByRole('radio', { name: '校外', exact: true })).toBeDisabled();
-  expect(screen.queryByText(/华为云/)).not.toBeInTheDocument();
+  await waitFor(() => expect(vi.mocked(runReviewPilotPaperLint).mock.calls[0]?.[5]).toBe('campus'));
 });
 
-it('does not offer an unconfigured external service as a selectable live model', async () => {
-  showUpload(); await screen.findByText('已选择全部可用检测规则');
-  expect(screen.getByRole('radio', { name: '校外', exact: true })).toBeDisabled();
-  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeChecked();
-});
-
-it('allows choosing campus after an external unavailable response and after abandoning an uncertain upload', async () => {
-  vi.mocked(fetchReviewPilotPaperLintRules).mockResolvedValue({ ...catalog, model_options: [
-    { provider: 'campus', label: '校内', available: true }, { provider: 'external', label: '校外', available: true },
-  ] } as never);
-  vi.mocked(runReviewPilotPaperLint).mockRejectedValueOnce({ isAxiosError: true, response: { status: 503,
-    data: { error_code: 'MODEL_PROVIDER_UNAVAILABLE', message: '校外模型暂不可用，请选择校内模型' } } });
-  const user = userEvent.setup(); showUpload(); await choosePdf();
-  await user.click(screen.getByRole('radio', { name: '校外', exact: true }));
+it('ignores an obsolete external selection when retrying an upload without an accepted job', async () => {
+  sessionStorage.setItem('paper-lint-active-job:upload-student', JSON.stringify({
+    jobId: null, requestId: 'old-upload-request', filename: '论文.pdf',
+    selectedRuleIds: ['typo_detection_check'], modelProvider: 'external',
+  }));
+  const user = userEvent.setup(); showUpload();
+  await screen.findByText('上次提交状态不明确，请重新选择同一文件后重试');
+  fireEvent.change(screen.getByLabelText('上传待审查 PDF'), { target: { files: [pdf()] } });
   await user.click(screen.getByRole('button', { name: '开始检测' }));
-  await screen.findByText('校外模型暂不可用，请选择校内模型');
-  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeEnabled();
-  vi.mocked(runReviewPilotPaperLint).mockRejectedValueOnce({ isAxiosError: true, message: 'Network Error' });
-  await user.click(screen.getByRole('button', { name: '开始检测' }));
-  await screen.findByText('连接异常，正在确认任务状态');
-  await user.click(screen.getByRole('button', { name: '移除文件' }));
-  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeEnabled();
+  await waitFor(() => expect(vi.mocked(runReviewPilotPaperLint).mock.calls[0]?.[5]).toBe('campus'));
+  expect(screen.queryByRole('radio', { name: '校外', exact: true })).not.toBeInTheDocument();
 });
 
 it('supports global and group selection, warns after clear, and retains the subset while collapsed', async () => {

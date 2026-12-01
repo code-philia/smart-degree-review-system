@@ -93,3 +93,16 @@ it.each([{ name: 'empty', ids: [] }, { name: 'absent', ids: undefined }])(
     expect(await within(details).findByText('图表编号')).toBeVisible();
   },
 );
+
+it('keeps historical external report rerun rules separate from campus-only upload options', async () => {
+  vi.mocked(fetchPaperLintReport).mockResolvedValue({...fixture,selected_rule_ids:['sjtu_rule_15'],result:{...fixture.result,
+    model_selection:{provider:'external',model:'deepseek-ai/DeepSeek-V4.1-Flash',model_version:'20261017'}}});
+  vi.mocked(fetchReviewPilotPaperLintRules).mockResolvedValue({engine:'sjtu-local',mode:'pdf_lint',semantic_model:'deepseek-v4-flash',
+    rules:[...catalog,{...catalog[0],rule_id:'typo_detection_check',title:'正文错别字检测',available:false}],
+    model_options:[{provider:'campus',label:'校内',available:true}],
+    report_model_options:[{provider:'external',label:'校外',available:true}],
+  } as never);
+  show();
+  await userEvent.click(await screen.findByRole('button',{name:'增量补跑'}));
+  expect(await screen.findByRole('checkbox',{name:/正文错别字检测/})).toBeEnabled();
+});
