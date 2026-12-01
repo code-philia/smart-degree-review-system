@@ -18,14 +18,14 @@ def clocked(tmp_path, monkeypatch):
     return clock, tmp_path / 'quota.sqlite'
 
 
-def test_upgraded_rpm_paces_two_hundred_requests_per_minute(clocked, monkeypatch):
+def test_upgraded_rpm_dispatches_available_quota_without_spacing(clocked, monkeypatch):
     clock, _ = clocked
     monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE_OVERRIDE', '200')
     sent = []
     for _ in range(201):
         api.campus_request('https://models.sjtu.edu.cn/api/v1/chat/completions', {}, 1,
                            lambda timeout: sent.append(clock.now), payload={})
-    assert sent[:200] == pytest.approx([1000.0 + i * .3 for i in range(200)])
+    assert sent[:200] == [1000.0] * 200
     assert 1060.0 <= sent[200] <= 1060.25
 
 
@@ -40,7 +40,7 @@ def test_upgraded_tpm_uses_nine_hundred_thousand_before_waiting(clocked, monkeyp
     for _ in range(3):
         api.campus_request('https://models.sjtu.edu.cn/api/v1/chat/completions', {}, 1,
                            send, payload=payload)
-    assert sent[:2] == pytest.approx([1000.0, 1000.6])
+    assert sent[:2] == [1000.0, 1000.0]
     assert 1060.0 <= sent[2] <= 1060.25
 
 

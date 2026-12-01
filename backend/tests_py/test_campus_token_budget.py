@@ -50,7 +50,7 @@ def test_estimate_matches_verified_gateway_text_policy(body,expected):
 def test_invalid_declared_output_budget_is_rejected(bad):
     with pytest.raises(ValueError):api.estimate_request_tokens(payload(bad))
 
-def test_window_reservations_preserve_rpm_pacing_and_bound_tpm(controlled):
+def test_window_reservations_allow_bursts_and_still_bound_tpm(controlled):
     clock,path=controlled;starts=[]
     def send(timeout):
         starts.append(clock.now)
@@ -58,7 +58,7 @@ def test_window_reservations_preserve_rpm_pacing_and_bound_tpm(controlled):
             assert db.execute('SELECT sum(tokens) FROM token_reservations').fetchone()[0]<=100
         return usage()
     for _ in range(10):api.campus_request(URL,{},.1,send,payload=payload(10))
-    assert starts[:4]==pytest.approx([1000,1000.6,1001.2,1001.8])
+    assert starts[:9]==[1000.0]*9
     assert starts[9]>=1060
     assert counts(path)['leases']==counts(path)['waiters']==counts(path)['token_waiters']==0
 

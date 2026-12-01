@@ -49,7 +49,8 @@ def test_requests_101_and_later_wait_and_all_reach_transport(queued_api):
         assert api.campus_request(URL, {}, .1, send) == expected
     assert len(starts) == 105
     assert 60 - .00001 <= starts[100] - starts[0] < 60.2
-    assert all(b - a >= .6 - .00001 for a, b in zip(starts, starts[1:]))
+    assert starts[:100] == [1000.0] * 100
+    assert max(starts[100:]) - min(starts[100:]) < .2
     with sqlite3.connect(path) as db:
         assert db.execute('SELECT count(*) FROM waiters').fetchone()[0] == 0
 

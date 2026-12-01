@@ -1,4 +1,4 @@
-"""Share separate campus TPM-budget and paced RPM-dispatch queues across workers."""
+"""Share separate campus TPM-budget and rolling RPM queues across workers."""
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 import hashlib
@@ -95,7 +95,6 @@ class CampusRequestCoordinator:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.max_concurrent = max_concurrent
         self.requests_per_minute = requests_per_minute
-        self.interval = 60.0 / requests_per_minute
         self.tokens_per_minute = tokens_per_minute
         with self._connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -350,9 +349,9 @@ class CampusRequestCoordinator:
                                     and self._process_alive(first[2])):
                                 # Followers only observe the older live head. Do
                                 # not make them contend for its dispatch write lock.
-                                pacing = db.execute('SELECT next_at,blocked_until FROM accounts WHERE id=?', (account,)).fetchone()
-                                if pacing:
-                                    wait = max(.05, max(pacing) - now)
+                                cooldown = db.execute('SELECT blocked_until FROM accounts WHERE id=?', (account,)).fetchone()
+                                if cooldown:
+                                    wait = max(.05, cooldown[0] - now)
                                 read_only_wait = True
                         if not read_only_wait:
                             db.execute('BEGIN IMMEDIATE')
@@ -376,12 +375,12 @@ class CampusRequestCoordinator:
                                            (ticket, identity, account, os.getpid(), expiry))
                             first = db.execute('SELECT id,ticket,pid,expires_at FROM waiters WHERE account_id=? ORDER BY ticket LIMIT 1', (account,)).fetchone()
                             rpm_head = first[1] if first else None
-                            next_at, blocked_until = db.execute('SELECT next_at,blocked_until FROM accounts WHERE id=?', (account,)).fetchone()
+                            blocked_until = db.execute('SELECT blocked_until FROM accounts WHERE id=?', (account,)).fetchone()[0]
                             count = db.execute('SELECT count(*) FROM leases WHERE account_id=?', (account,)).fetchone()[0]
                             completed = db.execute('SELECT count(*) FROM request_completions WHERE account_id=?',(account,)).fetchone()[0]
                             rpm_full=count+completed>=self.requests_per_minute
                             rpm_ready_at=db.execute("SELECT ready_at FROM quota_meta WHERE id='rpm'").fetchone()[0]
-                            rpm_ready = max(next_at, blocked_until,rpm_ready_at) <= now and count < self.max_concurrent and not rpm_full
+                            rpm_ready = max(blocked_until,rpm_ready_at) <= now and count < self.max_concurrent and not rpm_full
                             target_phase = 'waiters'
                             allowed = rpm_ready and (rpm_head is None or rpm_head >= ticket)
                             if allowed and token_budget is not None:
@@ -414,7 +413,6 @@ class CampusRequestCoordinator:
                                     if changed != 1:
                                         raise RuntimeError('campus token reservation was lost before dispatch')
                                 db.execute('INSERT INTO leases VALUES (?,?,?,?)', (identity, account, os.getpid(), now + lease_lifetime))
-                                db.execute('UPDATE accounts SET next_at=? WHERE id=?', (now + self.interval, account))
                                 db.commit()
                                 admitted=True
                                 break
@@ -429,7 +427,7 @@ class CampusRequestCoordinator:
                                 # minute after completion, not after acquisition.
                                 wait=.25
                             elif count < self.max_concurrent:
-                                wait = max(.001 if rpm_head is None or rpm_head >= ticket else .05, max(next_at, blocked_until,rpm_ready_at) - now)
+                                wait = max(.001 if rpm_head is None or rpm_head >= ticket else .05, max(blocked_until,rpm_ready_at) - now)
                             db.commit()
                             phase = target_phase
                             registered = True

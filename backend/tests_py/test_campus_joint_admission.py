@@ -10,6 +10,7 @@ URL = 'https://models.sjtu.edu.cn/api/v1/chat/completions'
 
 def test_rpm_wait_never_reserves_tokens(controlled, monkeypatch):
     clock, path = controlled
+    monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE_OVERRIDE','1')
     api.campus_request(URL, {}, 1, lambda _: usage(), payload=payload())
     observed = []
     original_sleep = clock.sleep
@@ -24,6 +25,7 @@ def test_rpm_wait_never_reserves_tokens(controlled, monkeypatch):
 
 def test_both_unavailable_waits_for_rpm_first(controlled, monkeypatch):
     clock, path = controlled
+    monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE_OVERRIDE','1')
     api.campus_request(URL, {}, 1, lambda _: usage(90, 0), payload=payload(89))
     def inspect(_):
         assert counts(path) == dict(waiters=1, leases=0, token_waiters=0, token_reservations=1)
@@ -46,7 +48,7 @@ def test_tpm_wait_does_not_consume_rpm_and_rechecks_before_send(controlled, monk
     original_sleep = clock.sleep
     def inspect(seconds):
         with sqlite3.connect(path) as db:
-            assert db.execute('SELECT next_at FROM accounts WHERE id=?', ('same',)).fetchone()[0] == 1000.6
+            assert db.execute('SELECT count(*) FROM request_completions WHERE account_id=?', ('same',)).fetchone()[0] == 1
             assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 0
         sleeps.append(clock.now)
         original_sleep(seconds)
@@ -55,15 +57,17 @@ def test_tpm_wait_does_not_consume_rpm_and_rechecks_before_send(controlled, monk
         assert clock.now >= 1002
         with sqlite3.connect(path) as db:
             assert db.execute('SELECT count(*) FROM token_reservations').fetchone()[0] == 1
-            assert db.execute('SELECT next_at FROM accounts WHERE id=?', ('same',)).fetchone()[0] == pytest.approx(clock.now+.6)
+            assert db.execute('SELECT count(*) FROM leases WHERE account_id=?', ('same',)).fetchone()[0] == 1
+            assert db.execute('SELECT count(*) FROM request_completions WHERE account_id=?', ('same',)).fetchone()[0] == 1
     assert sleeps
 
 
 def test_tpm_to_rpm_transfer_keeps_age_and_no_reservation(controlled, monkeypatch):
     clock, path = controlled
-    gate = api.CampusRequestCoordinator(path, tokens_per_minute=100)
+    gate = api.CampusRequestCoordinator(path, requests_per_minute=1, tokens_per_minute=100)
     with sqlite3.connect(path) as db:
-        db.execute('INSERT INTO accounts VALUES (?,?,0)', ('same', 1001))
+        db.execute('INSERT INTO accounts VALUES (?,0,0)', ('same',))
+        db.execute('INSERT INTO request_completions VALUES (?,?,?)',('prior','same',1001))
         db.execute('INSERT INTO token_waiters VALUES (?,?,?,?,?)', (1, 'older', 'same', os.getpid(), 1100))
     snapshots = []
     def inspect(seconds):
@@ -72,11 +76,10 @@ def test_tpm_to_rpm_transfer_keeps_age_and_no_reservation(controlled, monkeypatc
             own = next(row[0] for row in rows if row[1] != 'older')
             snapshots.append(own)
             assert db.execute('SELECT count(*) FROM token_reservations').fetchone()[0] == 0
-            assert db.execute('SELECT next_at FROM accounts').fetchone()[0] in (1001, 1002)
             if clock.now >= 1001:
                 # Our caller has reached TPM behind the older waiter. Make RPM
                 # unavailable again; the next transfer must retain ticket 2.
-                db.execute('UPDATE accounts SET next_at=1002')
+                db.execute('INSERT OR IGNORE INTO request_completions VALUES (?,?,?)',('intervening','same',1002))
                 db.execute('DELETE FROM token_waiters WHERE id=?', ('older',))
         clock.now += seconds
     monkeypatch.setattr(clock, 'sleep', inspect)
@@ -129,7 +132,7 @@ def test_upgrade_normalizes_overlapping_live_queue_tickets(controlled):
         assert db.execute('SELECT count(*) FROM (SELECT ticket FROM waiters UNION SELECT ticket FROM token_waiters)').fetchone()[0] == 2
 
 
-def test_final_slow_callback_keeps_the_full_rpm_interval(controlled):
+def test_final_slow_callback_keeps_reservations_alive_from_dispatch(controlled):
     clock, path = controlled
     gate = api.CampusRequestCoordinator(path, tokens_per_minute=100)
     def remaining():
@@ -137,7 +140,7 @@ def test_final_slow_callback_keeps_the_full_rpm_interval(controlled):
         return 10
     with gate.slot('same', timeout=10, token_budget={'estimated':80, 'actual':0}, remaining_time=remaining):
         with sqlite3.connect(path) as db:
-            assert db.execute('SELECT next_at FROM accounts').fetchone()[0] == pytest.approx(clock.now+.6)
+            assert db.execute('SELECT expires_at FROM leases').fetchone()[0] >= clock.now+30
 
 
 def test_final_callback_cannot_exceed_local_deadline(controlled):

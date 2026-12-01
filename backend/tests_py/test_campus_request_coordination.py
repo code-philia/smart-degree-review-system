@@ -5,6 +5,7 @@ import importlib
 import json
 import multiprocessing
 import os
+from pathlib import Path
 import sqlite3
 import time
 from urllib.error import HTTPError
@@ -30,7 +31,7 @@ def fake_clock(monkeypatch):
     return api, clock
 
 
-def test_request_starts_are_spaced_across_coordinator_instances(tmp_path, monkeypatch):
+def test_available_requests_start_together_across_coordinator_instances(tmp_path, monkeypatch):
     api, clock = fake_clock(monkeypatch)
     path = tmp_path / 'rate.sqlite'
     starts = []
@@ -38,7 +39,7 @@ def test_request_starts_are_spaced_across_coordinator_instances(tmp_path, monkey
         gate = api.CampusRequestCoordinator(path, max_concurrent=8, requests_per_minute=90)
         with gate.slot('account', timeout=10):
             starts.append(clock.now)
-    assert all(b - a >= 60 / 90 - .00001 for a, b in zip(starts, starts[1:]))
+    assert starts == [1000.0] * 5
 
 
 @pytest.mark.parametrize('legacy_rate', [None, '20', '80', '90', '100'])
@@ -51,11 +52,12 @@ def test_deployed_policy_uses_one_hundred_despite_legacy_site_allocations(tmp_pa
     else:
         monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE', legacy_rate)
     starts = []
-    for _ in range(3):
+    for _ in range(101):
         with api.campus_request_slot('https://models.sjtu.edu.cn/api/v1/chat/completions',
-                                    {'Authorization': 'Bearer migration-test'}, 10):
+                                    {'Authorization': 'Bearer migration-test'}, 61):
             starts.append(clock.now)
-    assert starts == pytest.approx([1000.0, 1000.6, 1001.2])
+    assert starts[:100] == [1000.0] * 100
+    assert 1060 <= starts[100] <= 1060.25
     assert os.environ.get('SJTU_API_REQUESTS_PER_MINUTE') == legacy_rate
 
 
@@ -66,10 +68,11 @@ def test_new_explicit_rate_override_retains_operational_control(tmp_path, monkey
     monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE', '20')
     monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE_OVERRIDE', rate)
     starts = []
-    for _ in range(2):
-        with api.campus_request_slot('https://models.sjtu.edu.cn/api/v1/chat/completions', {}, 20):
+    for _ in range(int(rate)+1):
+        with api.campus_request_slot('https://models.sjtu.edu.cn/api/v1/chat/completions', {}, 61):
             starts.append(clock.now)
-    assert starts == pytest.approx([1000.0, 1000.0 + 60 / int(rate)])
+    assert starts[:int(rate)] == [1000.0] * int(rate)
+    assert 1060 <= starts[int(rate)] <= 1060.25
 
 
 @pytest.mark.parametrize('rate', ['0', '201', '-1', 'invalid', '1.5'])
@@ -79,10 +82,11 @@ def test_invalid_explicit_rate_override_uses_bounded_default(tmp_path, monkeypat
     monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE', '20')
     monkeypatch.setenv('SJTU_API_REQUESTS_PER_MINUTE_OVERRIDE', rate)
     starts = []
-    for _ in range(2):
-        with api.campus_request_slot('https://models.sjtu.edu.cn/api/v1/chat/completions', {}, 10):
+    for _ in range(101):
+        with api.campus_request_slot('https://models.sjtu.edu.cn/api/v1/chat/completions', {}, 61):
             starts.append(clock.now)
-    assert starts == pytest.approx([1000.0, 1000.6])
+    assert starts[:100] == [1000.0] * 100
+    assert 1060 <= starts[100] <= 1060.25
 
 
 @pytest.mark.parametrize('transport', [False, True])
@@ -266,7 +270,7 @@ def test_short_database_write_lock_does_not_fail_slot_cleanup(tmp_path):
         assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 0
 
 
-def test_qwen_and_detection_use_one_account_without_slowing_shared_request_pacing(tmp_path, monkeypatch):
+def test_qwen_and_detection_share_one_burst_quota(tmp_path, monkeypatch):
     from pathlib import Path
     import importlib.util
     api, clock = fake_clock(monkeypatch)
@@ -288,9 +292,10 @@ def test_qwen_and_detection_use_one_account_without_slowing_shared_request_pacin
     with translation.translation_environment():
         request()
     request()
-    assert starts == pytest.approx([1000.0, 1000.0 + 2/3, 1000.0 + 4/3])
+    assert starts == [1000.0] * 3
     with sqlite3.connect(path) as db:
         assert db.execute('SELECT count(*) FROM accounts').fetchone()[0] == 1
+        assert db.execute('SELECT count(*) FROM request_completions').fetchone()[0] == 3
 
 
 def _paused_waiting_process(path, polled, resume, result):
@@ -345,6 +350,7 @@ def test_new_process_cannot_overtake_registered_waiter(tmp_path):
         assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 0
 
 
+@pytest.mark.skipif(os.name != 'posix' or not Path('/proc').is_dir(), reason='Dead PID recovery requires Linux /proc')
 def test_dead_waiting_process_does_not_block_the_queue(tmp_path):
     path = tmp_path / 'dead-waiter.sqlite'
     gate = coordinator().CampusRequestCoordinator(path, max_concurrent=1, requests_per_minute=100)
@@ -399,7 +405,7 @@ def test_cancellation_while_queued_cleans_its_ticket(tmp_path, monkeypatch):
             assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 1
 
 
-def test_legacy_database_upgrade_preserves_existing_pacing_and_active_lease(tmp_path, monkeypatch):
+def test_legacy_database_upgrade_preserves_existing_account_and_active_lease(tmp_path, monkeypatch):
     api, clock = fake_clock(monkeypatch)
     path = tmp_path / 'legacy.sqlite'
     with sqlite3.connect(path) as db:
@@ -460,7 +466,7 @@ def test_maximum_capacity_still_allows_32_requests_and_keeps_rpm_bounded(tmp_pat
         with pytest.raises(TimeoutError):
             with gate.slot('same', timeout=.2):
                 pytest.fail('The 33rd request must remain queued while all slots are occupied')
-    assert all(b - a >= .6 - .00001 for a, b in zip(starts, starts[1:]))
+    assert starts == [1000.0] * 32
     with sqlite3.connect(path) as db:
         assert db.execute('SELECT count(*) FROM leases').fetchone()[0] == 0
         assert db.execute('SELECT count(*) FROM waiters').fetchone()[0] == 0
