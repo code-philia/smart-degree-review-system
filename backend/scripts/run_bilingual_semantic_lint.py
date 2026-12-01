@@ -74,6 +74,10 @@ def parse_args() -> argparse.Namespace:
 
 
 def api_config() -> tuple[str, str, str, str]:
+    from paper_compiler.model_selection import external_model_config
+    external = external_model_config()
+    if external:
+        return external['MAAS_API_KEY'], external['MAAS_BASE_URL'], external['MAAS_MODEL'], 'huawei_maas'
     campus = (
         os.environ.get("SJTU_API_KEY", "").strip()
         and os.environ.get("SJTU_API_BASE_URL", "").strip()
@@ -127,7 +131,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
     timeout_state=_timeout_state if _timeout_state is not None else new_retry_state()
     if remaining_time is not None:remaining_time()
     key, base_url, model, _provider = api_config()
-    if _provider != "sjtu":
+    if _provider == "deepseek":
         try:
             min_interval = max(0.0, float(os.environ.get("SJTU_API_MIN_INTERVAL_SECONDS", "6")))
         except (TypeError, ValueError):
@@ -155,13 +159,16 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
         "max_tokens": output_limit,
         "response_format": {"type": "json_object"},
     }
-    if _provider == 'sjtu' and observer is None:
+    if _provider == 'huawei_maas':
+        payload.pop('response_format', None)
+        payload['chat_template_kwargs'] = {'thinking': False}
+    elif _provider == 'sjtu' and observer is None:
         # Match the campus compiler's extraction mode; numeric audits retain
         # their existing request contract and trace.
         payload['chat_template_kwargs'] = {'thinking': False}
     cache = None
     cache_root = os.environ.get('SJTU_API_RESPONSE_CACHE_DIR', '').strip()
-    if _provider == 'sjtu' and observer is None and cache_root:
+    if _provider in {'sjtu', 'huawei_maas'} and observer is None and cache_root:
         cache = SemanticResponseCache(cache_root, base_url, key, payload, response_contract=response_contract)
         cached = cache.read()
         if cached is not None:
@@ -217,11 +224,21 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
     try:
         options={'payload':payload}
         if remaining_time is not None:options['remaining_time']=remaining_time
-        raw = read_timeout_retry(lambda:campus_request(request.full_url,dict(request.header_items()),request_timeout,send,**options),
+        def dispatch():
+            for retry in range(2):
+                try:
+                    return campus_request(request.full_url,dict(request.header_items()),request_timeout,send,**options)
+                except urllib.error.HTTPError as error:
+                    if _provider != 'huawei_maas' or error.code != 429 or retry:
+                        raise
+                    from paper_compiler.model_selection import wait_for_external_retry
+                    wait_for_external_retry(error, remaining_time)
+        raw = read_timeout_retry(dispatch,
                                  state=timeout_state,remaining_time=remaining_time,observer=observer)
     except urllib.error.HTTPError as error:
         detail = error.read(2000).decode("utf-8", "replace")
-        raise RuntimeError(f"校内 DeepSeek 请求失败（HTTP {error.code}）：{detail[:500]}") from error
+        label = '校外' if _provider == 'huawei_maas' else '校内'
+        raise RuntimeError(f"{label} DeepSeek 请求失败（HTTP {error.code}）：{detail[:500]}") from error
     if observer:
         observer('raw_response', {'body': raw.decode('utf-8', 'replace')})
     data = json.loads(raw)

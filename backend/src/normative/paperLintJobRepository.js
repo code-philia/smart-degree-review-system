@@ -10,6 +10,7 @@ const { visiblePaperLintResult } = require('../../../shared/paper-lint-presentat
 const { isRetiredPaperLintRule } = require('../../../shared/paper-lint-rule-policy.mjs');
 const { requireReferenceRuleAccess } = require('../auth/referencePersonalAccess');
 const { accountAdmission, getAccountActivity, activityConflict } = require('./paperLintAccountActivity');
+const { resolveModelSelection, jobModelSelection } = require('./paperLintModelProfiles');
 
 async function requireTrustedBatchOwner(userId) {
   const owner = await get('SELECT role FROM auth_users WHERE id = ?', [userId]);
@@ -30,12 +31,13 @@ function publicJob(row) {
     updated_at: row.updated_at,
     user_id: row.user_id, source_filename: row.source_filename,
     selected_rule_ids: JSON.parse(row.selected_rule_ids_json || '[]').filter(id => !isRetiredPaperLintRule(id)),
+    model_selection: jobModelSelection(row),
     queue_position: row.status === 'pending' && !row.cancelled_at ? Number(row.queue_position || 1) : 0,
     progress: row.progress_json ? (() => { try { return visiblePaperLintResult(JSON.parse(row.progress_json)); } catch { return null; } })() : null,
   };
 }
 
-async function createJob({ userId, sourceFilename, pdfBuffer, selectedRuleIds, externalProcessingConsent, requestId = null, reuse = null, notificationLocale = 'zh', notifyCompletion = true, trustedBatchMaxPdfBytes, uploadToken = null }) {
+async function createJob({ userId, sourceFilename, pdfBuffer, selectedRuleIds, externalProcessingConsent, requestId = null, reuse = null, notificationLocale = 'zh', notifyCompletion = true, trustedBatchMaxPdfBytes, uploadToken = null, modelSelection }) {
   if (selectedRuleIds.some(isRetiredPaperLintRule)) throw Object.assign(new Error('该审查规则已下线，请刷新报告后重试。'), { status: 410, code: 'RULE_RETIRED' });
   // Only this server-side argument can create durable operator options.
   const envelope = reuse ? { ...reuse } : {};
@@ -50,6 +52,7 @@ async function createJob({ userId, sourceFilename, pdfBuffer, selectedRuleIds, e
     const existing = await get('SELECT id FROM paper_lint_jobs WHERE user_id = ? AND request_id = ?', [userId, requestId]);
     if (existing) return existing.id;
   }
+  const model = resolveModelSelection(modelSelection);
   const id = randomUUID();
   const directory = jobsDirectory();
   const pdfPath = path.join(directory, id + '.pdf');
@@ -59,11 +62,11 @@ async function createJob({ userId, sourceFilename, pdfBuffer, selectedRuleIds, e
     const now = new Date().toISOString();
     const guard = quotaAdmission(userId, now, selectedRuleIds.filter(ruleId=>!envelope.result?.rule_runs?.some(run=>run.rule_id===ruleId)));
     const accountGuard = accountAdmission(userId, uploadToken);
-    const inserted = await withTransaction(tx => tx.run(`INSERT INTO paper_lint_jobs (id,user_id,source_filename,source_pdf_path,selected_rule_ids_json,external_consent,request_id,status,attempts,created_at,updated_at,reuse_json,notification_locale,notify_completion)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (${guard.sql}) AND (${accountGuard.sql})`,
+    const inserted = await withTransaction(tx => tx.run(`INSERT INTO paper_lint_jobs (id,user_id,source_filename,source_pdf_path,selected_rule_ids_json,external_consent,request_id,status,attempts,created_at,updated_at,reuse_json,notification_locale,notify_completion,model_selection_json)
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (${guard.sql}) AND (${accountGuard.sql})`,
       [id, userId, sourceFilename, pdfPath, JSON.stringify(selectedRuleIds),
         externalProcessingConsent ? 1 : 0, requestId, 'pending', 0, now, now, Object.keys(envelope).length ? JSON.stringify(envelope) : null,
-        notificationLocale === 'en' ? 'en' : 'zh', notifyCompletion === false ? 0 : 1, ...guard.params, ...accountGuard.params]));
+        notificationLocale === 'en' ? 'en' : 'zh', notifyCompletion === false ? 0 : 1, JSON.stringify(model), ...guard.params, ...accountGuard.params]));
     if (!inserted.changes) {
       await fs.promises.rm(pdfPath, { force: true });
       if (requestId) {
@@ -95,6 +98,9 @@ async function markTrustedBatchStarted(id, userId, envelope) {
 
 async function getJob(id) {
   return get('SELECT * FROM paper_lint_jobs WHERE id = ?', [id]);
+}
+async function getJobIdForRequest(userId, requestId) {
+  return (await get('SELECT id FROM paper_lint_jobs WHERE user_id = ? AND request_id = ?', [userId, requestId]))?.id || null;
 }
 
 async function getJobForUser(id, userId) {
@@ -153,4 +159,4 @@ async function failJob(id, message) {
     [message, new Date().toISOString(), id]);
 }
 
-module.exports = { createJob, requireTrustedBatchOwner, markTrustedBatchStarted, getJob, getJobForUser, recoverJobs, claimJob, updateProgress, completeJob, cancelJobForUser, failJob, publicJob };
+module.exports = { createJob, requireTrustedBatchOwner, markTrustedBatchStarted, getJob, getJobIdForRequest, getJobForUser, recoverJobs, claimJob, updateProgress, completeJob, cancelJobForUser, failJob, publicJob };

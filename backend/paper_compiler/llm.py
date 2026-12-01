@@ -42,6 +42,10 @@ class ModelHTTPError(ModelError):
 
 
 def load_config(path):
+    from .model_selection import external_model_config
+    external = external_model_config()
+    if external:
+        return external
     config = {}
     if str(path) == ':env:':
         config = dict(os.environ)
@@ -259,11 +263,13 @@ class MaasClient:
                            'grounded-observations-flat', 'positive-conflict-review'})}}
         # Keep verified extraction/classification cache keys unchanged. The
         # new format constraint is for semantic observations and alert review.
-        if self.json_output and task.split('/', 1)[0] in {
+        if self.json_output and self.config.get('PAPER_LINT_MODEL_PROVIDER') != 'external' and task.split('/', 1)[0] in {
                 'generated-analysis', 'generated-analysis-batch',
                 'grounded-observations-flat', 'publication-evidence-audit',
                 'publication-evidence-review', 'positive-conflict-review', 'repair-suggestion'}:
             payload['response_format'] = {'type': 'json_object'}
+        if self.config.get('PAPER_LINT_MODEL_PROVIDER') == 'external':
+            payload['chat_template_kwargs'] = {'thinking': False}
         fingerprint = {'task': task, 'model_version': self.config.get('MAAS_MODEL_VERSION'),
                        'endpoint': self.config.get('MAAS_BASE_URL', ALLOWED_BASE).rstrip('/'), 'provider': self.config.get('MODEL_PROVIDER'), 'adapter_version': 2, 'payload': payload}
         if self.input_serialization != LEGACY_INPUT_SERIALIZATION:

@@ -28,6 +28,7 @@ const MAX_CONCURRENT_RUNS = Math.max(1, Number(process.env.REVIEW_PILOT_MAX_CONC
 const bridgeScript = path.resolve(__dirname, '../../scripts/run_review_pilot_deterministic_lint.py');
 const bilingualScript = path.resolve(__dirname, '../../scripts/run_bilingual_semantic_lint.py');
 const BILINGUAL_RULE_IDS = new Set(['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check', 'typo_detection_check', 'abstract_numeric_consistency_check']);
+const { resolveModelSelection, modelEnvironment } = require('./paperLintModelProfiles');
 
 let catalogPromise = null;
 let catalogExpiresAt = 0;
@@ -72,8 +73,10 @@ function assertEngineAvailable(backendDir) {
   }
 }
 
-function childEnvironment(creditContext) {
+function childEnvironment(creditContext, modelSelection) {
   const env = { ...process.env };
+  for (const key of ['PAPER_LINT_MODEL_PROVIDER', 'PAPER_LINT_MODEL_ID', 'PAPER_LINT_MODEL_VERSION']) delete env[key];
+  if (modelSelection) Object.assign(env, modelEnvironment(modelSelection));
   // Billing identity is per job, never inherited by free/translation workers.
   delete env.PAPER_LINT_CREDIT_CONTEXT;
   if (creditContext) env.PAPER_LINT_CREDIT_CONTEXT = JSON.stringify(creditContext);
@@ -131,13 +134,14 @@ function runJsonScript(script, args, {
   signal,
   progressStream,
   creditContext,
+  modelSelection,
   unavailableMessage = '规则脚本无法启动',
 } = {}) {
   if (signal?.aborted) return Promise.reject(createHttpError(504, RUN_TIMEOUT_MESSAGE));
   return new Promise((resolve, reject) => {
     const child = spawn(python, [script, ...args], {
       cwd,
-      env: childEnvironment(creditContext),
+      env: childEnvironment(creditContext, modelSelection),
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -212,7 +216,7 @@ function runBridge(args, timeoutMs = ENGINE_TIMEOUT_MS, signal) {
 }
 
 function runBilingualSemanticRules(pdfPath, ruleIds, timeoutMs = ENGINE_TIMEOUT_MS, signal, runId, onRuleComplete,
-  { allowIncompleteStructure = false, onWorkProgress, typoWorkers, creditContext } = {}) {
+  { allowIncompleteStructure = false, onWorkProgress, typoWorkers, creditContext, modelSelection } = {}) {
   return runJsonScript(
     bilingualScript,
     ['--pdf', pdfPath, '--progress-jsonl', ...ruleIds.flatMap((ruleId) => ['--rule', ruleId]),
@@ -224,6 +228,7 @@ function runBilingualSemanticRules(pdfPath, ruleIds, timeoutMs = ENGINE_TIMEOUT_
       timeoutMs,
       signal,
       creditContext,
+      modelSelection,
       progressStream: createRuleProgressStream(ruleIds, onRuleComplete, { taskId: runId, onWorkProgress }),
       unavailableMessage: '仓库 Paper Model 双语语义规则运行失败',
     },
@@ -341,10 +346,14 @@ function validateExternalProcessingConsent(catalog, selectedRuleIds, externalPro
   }
 }
 
-async function normalizeSelectedRuleIds(selectedRuleIds, externalProcessingConsent) {
+async function normalizeSelectedRuleIds(selectedRuleIds, externalProcessingConsent, modelSelection) {
   const mvpOnly = Array.isArray(selectedRuleIds) && selectedRuleIds.every(id =>
     LOCAL_RULES.some(rule => rule.rule_id === String(id).trim() && rule.enabled_in_mvp));
-  const catalog = await getPaperLintCatalog({ mvpOnly });
+  let catalog = await getPaperLintCatalog({ mvpOnly });
+  if (modelSelection?.provider === 'external') {
+    resolveModelSelection(modelSelection);
+    catalog = { ...catalog, rules: catalog.rules.map(rule => BILINGUAL_RULE_IDS.has(rule.rule_id) ? { ...rule, available: true } : rule) };
+  }
   const normalized = validateSelectedRuleIds(catalog, selectedRuleIds);
   validateExternalProcessingConsent(catalog, normalized, externalProcessingConsent);
   return normalized;
@@ -382,7 +391,7 @@ function mergePaperLintResults(existingResult, localResult, selectedRuleIds) {
   };
 }
 
-async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingConsent = false, background = false, onProgress, signal, runId, maxPdfBytes = MAX_PDF_BYTES, trustedBatchProgress = false, creditContext, userId }) {
+async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingConsent = false, background = false, onProgress, signal, runId, maxPdfBytes = MAX_PDF_BYTES, trustedBatchProgress = false, creditContext, userId, modelSelection }) {
   validatePdf(pdfBuffer, maxPdfBytes);
   await requireReferenceRuleAccess(userId, selectedRuleIds);
   // The deadline covers catalog loading, queueing, and both engines so a timed-out
@@ -407,7 +416,8 @@ async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingCons
   const runTimeout = createRunTimeout({ timeoutMs, maximumMs: maximumRunMs,
     signal: controller.signal, onTimeout: () => controller.abort() });
   try {
-    const normalizedRuleIds = await normalizeSelectedRuleIds(selectedRuleIds, externalProcessingConsent);
+    const selectedModel = resolveModelSelection(modelSelection);
+    const normalizedRuleIds = await normalizeSelectedRuleIds(selectedRuleIds, externalProcessingConsent, selectedModel);
     if (controller.signal.aborted) throw createHttpError(504, RUN_TIMEOUT_MESSAGE);
     return await withRunSlot(async () => {
       const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'smart-degree-paper-lint-'));
@@ -471,7 +481,7 @@ async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingCons
             ? SIX_RULE_TIMEOUT_MS
             : ENGINE_TIMEOUT_MS;
           tasks.push(runBilingualSemanticRules(pdfPath, bilingualRuleIds, bilingualTimeout, controller.signal, runId,
-            run => reportProgress([run.rule_id], { rule_runs: [run] }), { allowIncompleteStructure: partialStructure, creditContext,
+            run => reportProgress([run.rule_id], { rule_runs: [run] }), { allowIncompleteStructure: partialStructure, creditContext, modelSelection: selectedModel,
               ...(background && trustedBatchProgress === true && runId && bilingualRuleIds.includes('typo_detection_check')
                 ? { typoWorkers: 2 } : {}),
               ...(renewableTypo ? { onWorkProgress: () => runTimeout.progress() } : {}) })

@@ -12,6 +12,7 @@ const { getAccountCredit } = require('./paperLintCredit');
 const { getEnabledMvpRuleIds } = require('../../rules/registry');
 const { requireReferenceRuleAccess } = require('../auth/referencePersonalAccess');
 const accountActivity = require('./paperLintAccountActivity');
+const { resolveModelSelection, listModelOptions } = require('./paperLintModelProfiles');
 
 const allowedRoles = ['STUDENT', 'SUPERVISOR', 'SCHOOL_ADMIN', 'COLLEGE_ADMIN'];
 const managementRoles = ['SCHOOL_ADMIN', 'COLLEGE_ADMIN'];
@@ -31,6 +32,7 @@ function sendError(error, res, next) {
     }
     res.status(error.status).json({ code: error.status, message: error.message,
       ...(error.code === 'reference_key_required' ? { error_code: 'reference_key_required' } : {}),
+      ...(error.code === 'MODEL_PROVIDER_UNAVAILABLE' ? { error_code: error.code } : {}),
       ...(error.activity ? { error_code: error.code, activity: error.activity } : {}),
       ...(error.quota ? { error_code: error.code, quota: error.quota } : {}), ...(error.credit ? {error_code:error.code,credit:error.credit}: {}) });
   } else {
@@ -40,6 +42,10 @@ function sendError(error, res, next) {
 
 function createReviewPilotPaperLintRouter(service = defaultService, exampleService = defaultExampleService, jobService = defaultJobService, compilerService = defaultCompilerService) {
   const router = express.Router();
+  router.get('/models', requireAuth({ allowedRoles }), (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ models: listModelOptions() });
+  });
 
   router.get('/activity', requireAuth({ allowedRoles }), async (req, res, next) => {
     try { res.set('Cache-Control', 'private, no-store'); res.json(await accountActivity.getAccountActivity(req.user.id)); }
@@ -135,7 +141,7 @@ function createReviewPilotPaperLintRouter(service = defaultService, exampleServi
   router.get('/rules', requireAuth({ allowedRoles }), async (_req, res, next) => {
     try {
       const catalog = await service.getPaperLintCatalog({ mvpOnly: false });
-      res.json(filterMvpCatalog(catalog));
+      res.json({ ...filterMvpCatalog(catalog), model_options: listModelOptions() });
     } catch (error) {
       sendError(error, res, next);
     }
@@ -269,14 +275,15 @@ function createReviewPilotPaperLintRouter(service = defaultService, exampleServi
           return res.status(400).json({ code: 400, message: `MVP 暂不支持该审查规则：${unsupportedMvpRule}` });
         }
         const externalProcessingConsent = req.get('x-paper-lint-external-processing-consent') === 'confirmed';
+        const modelSelection = resolveModelSelection(req.get('x-paper-lint-model-provider') || undefined);
         service.validatePdf(req.body);
         await requireReferenceRuleAccess(req.user.id, selectedRuleIds);
-        const normalizedRuleIds = await service.normalizeSelectedRuleIds(selectedRuleIds, externalProcessingConsent);
+        const normalizedRuleIds = await service.normalizeSelectedRuleIds(selectedRuleIds, externalProcessingConsent, modelSelection);
         const job = await jobService.enqueue({
           userId: req.user.id,
           sourceFilename: typeof req.query.filename === 'string' ? req.query.filename.slice(0, 255) : '论文.pdf',
           requestId: typeof req.get('x-paper-lint-request-id') === 'string' ? req.get('x-paper-lint-request-id') : null,
-          pdfBuffer: req.body, selectedRuleIds: normalizedRuleIds, externalProcessingConsent,
+          pdfBuffer: req.body, selectedRuleIds: normalizedRuleIds, externalProcessingConsent, modelSelection,
           notificationLocale: req.get('x-paper-lint-notification-locale'),
           uploadToken: req.paperLintUploadToken,
         });

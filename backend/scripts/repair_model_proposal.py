@@ -16,14 +16,14 @@ DEFAULT_CACHE_ROOT = Path('/data/runtime/paper-compiler/repair-model-cache')
 
 def model_identity(config_path):
     config = load_config(config_path)
-    return {'model': config['MAAS_MODEL'], 'modelVersion': config.get('MAAS_MODEL_VERSION', 'campus-current'), 'provider': 'sjtu'}
+    return {'model': config['MAAS_MODEL'], 'modelVersion': config.get('MAAS_MODEL_VERSION', 'campus-current'), 'provider': config['MODEL_PROVIDER']}
 
-def execute(messages, *, config_path, ledger, cache, transport=None):
+def execute(messages, *, config_path, ledger, cache, transport=None, phase_budget=None):
     if not isinstance(messages, list) or len(messages) != 2:
         raise ValueError('expected system and user messages')
     if messages[0].get('role') != 'system' or messages[1].get('role') != 'user':
         raise ValueError('invalid message roles')
-    client = MaasClient(config_path, ledger, cache, 'website', os.environ.get('PAPER_COMPILER_PHASE_BUDGET_CNY', '10'), transport=transport,
+    client = MaasClient(config_path, ledger, cache, 'website', phase_budget or os.environ.get('PAPER_COMPILER_PHASE_BUDGET_CNY', '10'), transport=transport,
                         max_attempts=1, timeout=60, json_output=True, input_serialization='unicode-json/1.0')
     # A user-requested generation must never replay the model transport cache.
     data = {'request': json.loads(messages[1]['content']), 'generation': uuid.uuid4().hex}
@@ -35,6 +35,9 @@ def execute(messages, *, config_path, ledger, cache, transport=None):
         except ModelError as error:
             if attempt or not (str(error).endswith((': timeout', ': transport')) or str(error).startswith('http_429')):
                 raise
+            if str(error).startswith('http_429') and os.environ.get('PAPER_LINT_MODEL_PROVIDER') == 'external':
+                from paper_compiler.model_selection import wait_for_external_retry
+                wait_for_external_retry(error)
     fingerprint = client.request_fingerprint(task, messages[0]['content'], data, 1024)
     key = hashlib.sha256(json_bytes(fingerprint)).hexdigest()
     usage = json.loads((Path(cache) / 'responses' / (key + '.json')).read_text())['usage']
@@ -46,7 +49,7 @@ def main():
         os.environ.get(name, '').strip()
         for name in ('SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL')
     )
-    if not campus_configured:
+    if not campus_configured and os.environ.get('PAPER_LINT_MODEL_PROVIDER') != 'external':
         raise ValueError('校内 SJTU_API_* 模型配置缺失；已禁用旧的华为 API 回退路径')
     config = ':env:'
     if sys.argv[1:] == ['--info']:
@@ -54,12 +57,19 @@ def main():
     raw = sys.stdin.buffer.read(131073)
     if len(raw) > 131072:
         raise ValueError('repair request too large')
-    ledger = BudgetLedger(
-        Path(os.environ.get('PAPER_COMPILER_LEDGER', DEFAULT_LEDGER)),
-        os.environ.get('PAPER_COMPILER_BUDGET_CNY', '500'), model_config=config,
-    )
+    external = os.environ.get('PAPER_LINT_MODEL_PROVIDER') == 'external'
+    ledger_path = Path(os.environ.get('PAPER_COMPILER_LEDGER', DEFAULT_LEDGER))
+    budget = os.environ.get('PAPER_COMPILER_BUDGET_CNY', '500')
+    phase_budget = None
+    if external:
+        # Campus accounting stores a zero (unlimited) policy. A paid provider
+        # must never reopen that database with a conflicting budget policy.
+        ledger_path = Path(os.environ.get('PAPER_COMPILER_EXTERNAL_LEDGER', ledger_path.with_name(ledger_path.stem + '-external.sqlite3')))
+        budget = os.environ.get('PAPER_COMPILER_EXTERNAL_BUDGET_CNY', '500')
+        phase_budget = os.environ.get('PAPER_COMPILER_EXTERNAL_PHASE_BUDGET_CNY', budget)
+    ledger = BudgetLedger(ledger_path, budget, model_config=config)
     cache = Path(os.environ.get('PAPER_COMPILER_CACHE_ROOT', DEFAULT_CACHE_ROOT))
-    return execute(json.loads(raw)['messages'], config_path=config, ledger=ledger, cache=cache)
+    return execute(json.loads(raw)['messages'], config_path=config, ledger=ledger, cache=cache, phase_budget=phase_budget)
 
 if __name__ == '__main__':
     def interrupted(*_):
@@ -71,7 +81,8 @@ if __name__ == '__main__':
         output = {'status': 'error', 'http_status': 429, 'message': '修复建议预算已用尽，请联系管理员，联系邮箱：j82279240@gmail.com'}
     except ModelHTTPError as error:
         status = 429 if error.status == 429 else (502 if error.status >= 500 else 424)
-        message = '校内模型请求过于频繁，请稍后重试' if error.status == 429 else f'校内模型请求失败（HTTP {error.status}）'
+        label = '校外' if os.environ.get('PAPER_LINT_MODEL_PROVIDER') == 'external' else '校内'
+        message = f'{label}模型请求过于频繁，请稍后重试' if error.status == 429 else f'{label}模型请求失败（HTTP {error.status}）'
         output = {'status': 'error', 'http_status': status, 'message': message}
     except (ModelError, TimeoutError) as error:
         output = {'status': 'error', 'http_status': 502, 'message': f'修复建议模型未完成请求：{error}'}

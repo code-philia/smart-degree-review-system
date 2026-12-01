@@ -91,6 +91,69 @@ afterAll(async () => {
     expect(service.runPaperLint).toHaveBeenCalledTimes(1);
   });
 
+  it('publishes campus/external readiness without returning service credentials', async () => {
+    const response = await request(app).get('/api/normative/paper-lint/models')
+      .set('Cookie', cookies.student01).expect(200);
+    expect(response.body.models.map(item => [item.provider, item.label])).toEqual([
+      ['campus', '校内'], ['external', '校外'],
+    ]);
+    expect(response.body.models[1]).toMatchObject({ available: false });
+    expect(JSON.stringify(response.body)).not.toMatch(/api_key|authorization|base_url/i);
+  });
+
+  it('rejects an unknown model selection before admitting an upload job', async () => {
+    const response = await request(app).post('/api/normative/paper-lint/run?filename=test.pdf')
+      .set('Cookie', cookies.student01).set('Content-Type', 'application/pdf')
+      .set('X-Paper-Lint-Rule-Ids', 'sjtu_rule_18').set('X-Paper-Lint-Model-Provider', 'custom-url')
+      .send(pdf).expect(400);
+    expect(response.body.message).toContain('模型');
+  });
+
+  it('persists the first selected model through recovery and an idempotent resubmission', async () => {
+    const previous = { key: process.env.HUAWEI_MAAS_API_KEY, enabled: process.env.HUAWEI_MAAS_ENABLED };
+    process.env.HUAWEI_MAAS_API_KEY = 'external-test-key'; process.env.HUAWEI_MAAS_ENABLED = '1';
+    try {
+      const submit = provider => request(app).post('/api/normative/paper-lint/run?filename=model.pdf')
+        .set('Cookie', cookies.student01).set('Content-Type', 'application/pdf')
+        .set('X-Paper-Lint-Rule-Ids', 'sjtu_rule_18').set('X-Paper-Lint-Request-Id', 'model-first-selection')
+        .set('X-Paper-Lint-Model-Provider', provider).send(pdf);
+      const first = await submit('external').expect(202);
+      const again = await submit('campus').expect(202);
+      expect(again.body.job_id).toBe(first.body.job_id);
+      expect(again.body.model_selection).toEqual({ provider: 'external', model: 'deepseek-v4.1-flash-1017', model_version: '20261017' });
+      const stored = await jobRepository.getJob(first.body.job_id);
+      expect(JSON.parse(stored.model_selection_json).provider).toBe('external');
+    } finally {
+      for (const [name, value] of [['HUAWEI_MAAS_API_KEY', previous.key], ['HUAWEI_MAAS_ENABLED', previous.enabled]]) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
+  });
+
+  it('recovers an accepted external rerun even if the external service is later disabled', async () => {
+    const previous = { key: process.env.HUAWEI_MAAS_API_KEY, enabled: process.env.HUAWEI_MAAS_ENABLED };
+    process.env.HUAWEI_MAAS_API_KEY = 'external-test-key'; process.env.HUAWEI_MAAS_ENABLED = '1';
+    try {
+      const reports = require('../src/normative/paperLintReportRepository');
+      const source = await reports.createPaperLintReport({ userId: 'student01', sourceFilename: 'external-source.pdf', pdfBuffer: pdf,
+        selectedRuleIds: ['sjtu_rule_18'], result: { ...result,
+          model_selection: { provider: 'external', model: 'deepseek-v4.1-flash-1017', model_version: '20261017' },
+          rule_runs: [{ rule_id: 'sjtu_rule_18', execution_status: 'completed', outcome: 'passed', findings: [] }] } });
+      const values = { userId: 'student01', reportId: source.id, selectedRuleIds: ['bilingual_keywords_correspondence_check'],
+        externalProcessingConsent: true, requestId: 'external-rerun-first-identity' };
+      const first = await jobs.enqueueIncremental(values);
+      await jobs.waitForIdle();
+      delete process.env.HUAWEI_MAAS_ENABLED;
+      const repeated = await jobs.enqueueIncremental(values);
+      expect(repeated.job_id).toBe(first.job_id);
+      expect(repeated.model_selection.provider).toBe('external');
+    } finally {
+      for (const [name, value] of [['HUAWEI_MAAS_API_KEY', previous.key], ['HUAWEI_MAAS_ENABLED', previous.enabled]]) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
+  });
+
   it('previews only the current user pending PDF and continues serving it after completion', async () => {
     const id = await jobRepository.createJob({ userId: 'student01', sourceFilename: 'private.pdf', pdfBuffer: pdf,
       selectedRuleIds: ['sjtu_rule_18'], externalProcessingConsent: false });

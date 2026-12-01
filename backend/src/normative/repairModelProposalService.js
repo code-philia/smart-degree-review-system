@@ -2,6 +2,7 @@ const ALLOWED_STATUSES = new Set(['suggested', 'insufficient_context', 'evidence
 const PROMPT_VERSION = 'repair-model-actions-v7';
 const MAX_EVIDENCE_ITEMS = 8;
 const MAX_EVIDENCE_CHARS = 12000;
+const { modelEnvironment, resolveModelSelection } = require('./paperLintModelProfiles');
 
 function problem(status, message) {
   const error = new Error(message);
@@ -9,7 +10,13 @@ function problem(status, message) {
   return error;
 }
 
-function modelConfig() {
+function modelConfig(modelSelection) {
+  if (modelSelection?.provider === 'external') {
+    const profile = resolveModelSelection(modelSelection);
+    const env = modelEnvironment(profile);
+    return { apiKey: env.HUAWEI_MAAS_API_KEY, baseUrl: env.HUAWEI_MAAS_BASE_URL,
+      model: profile.model, modelVersion: profile.model_version, provider: 'huawei_maas' };
+  }
   const apiKey = process.env.SJTU_API_KEY;
   const baseUrl = process.env.SJTU_API_BASE_URL;
   const model = process.env.SJTU_API_MODEL;
@@ -206,7 +213,7 @@ function validateModelAnswer(answer, request) {
   };
 }
 
-function runMeteredRepair(messages, info = false) {
+function runMeteredRepair(messages, info = false, modelSelection) {
   const { execFile } = require('child_process');
   const path = require('path');
   const python = process.env.REPAIR_MODEL_PYTHON || process.env.SIX_RULE_PYTHON || 'python3';
@@ -214,7 +221,7 @@ function runMeteredRepair(messages, info = false) {
   return new Promise((resolve, reject) => {
     const child = execFile(python, [script, ...(info ? ['--info'] : [])], {
       timeout: 125000, maxBuffer: 1024 * 1024, encoding: 'utf8',
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
+      env: { ...process.env, ...modelEnvironment(modelSelection), PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1' },
     }, (error, stdout) => {
       let output;
       try { output = JSON.parse(stdout); } catch {
@@ -230,8 +237,8 @@ function runMeteredRepair(messages, info = false) {
   });
 }
 
-async function getRepairModelIdentity() {
-  return runMeteredRepair(null, true);
+async function getRepairModelIdentity(modelSelection) {
+  return runMeteredRepair(null, true, modelSelection);
 }
 
 function repairResponse(request, answer, config, usage) {
@@ -249,12 +256,12 @@ function repairResponse(request, answer, config, usage) {
   };
 }
 
-async function proposeRepair(request, { fetchImpl } = {}) {
+async function proposeRepair(request, { fetchImpl, modelSelection } = {}) {
   if (!fetchImpl) {
-    const output = await runMeteredRepair(buildMessages(request));
+    const output = await runMeteredRepair(buildMessages(request), false, modelSelection);
     return repairResponse(request, validateModelAnswer(output.answer, request), output, output.usage);
   }
-  const config = modelConfig();
+  const config = modelConfig(modelSelection);
   const controller = new AbortController();
   let timeout;
   let payload;
@@ -271,7 +278,8 @@ async function proposeRepair(request, { fetchImpl } = {}) {
       fetchImpl(`${config.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
-        body: JSON.stringify({ model: config.model, temperature: 0.1, messages: buildMessages(request) }),
+        body: JSON.stringify({ model: config.model, temperature: 0.1, messages: buildMessages(request),
+          ...(modelSelection?.provider === 'external' ? { chat_template_kwargs: { thinking: false } } : {}) }),
         signal: controller.signal,
       }).then(async (response) => {
         if (!response.ok) throw problem(response.status >= 500 ? 502 : 424, `修复建议模型请求失败（HTTP ${response.status}）`);

@@ -3,6 +3,8 @@ const express = require('express');
 const { requireAuth } = require('../auth/authMiddleware');
 const service = require('./paperLintRepairSuggestionService');
 const { PROMPT_VERSION, proposeRepair, getRepairModelIdentity } = require('./repairModelProposalService');
+const { resolveModelSelection } = require('./paperLintModelProfiles');
+const reportRepository = require('./paperLintReportRepository');
 
 const ALLOWED_ROLES = ['STUDENT', 'SUPERVISOR', 'SCHOOL_ADMIN', 'COLLEGE_ADMIN'];
 
@@ -80,11 +82,13 @@ function createPaperLintRepairSuggestionRouter({ modelIdentity = getRepairModelI
     const request = await service.buildPaperLintReportRepairRequestWithPdfContext({
       reportId: req.params.reportId, userId: req.user.id, ruleId, findingId,
     });
-    const { model, modelVersion } = await modelIdentity();
-    const result = await shareRepairGeneration(JSON.stringify(['report', req.user.id, request.context_sha256, model, modelVersion, PROMPT_VERSION, force]), async () => {
+    const report = await reportRepository.findPaperLintReportByIdForUser(req.params.reportId, req.user.id);
+    const modelSelection = resolveModelSelection(report.result.model_selection);
+    const { model, modelVersion } = await modelIdentity(modelSelection);
+    const result = await shareRepairGeneration(JSON.stringify(['report', req.user.id, request.context_sha256, modelSelection.provider, model, modelVersion, PROMPT_VERSION, force]), async () => {
       const cached = !force && model ? await service.findPaperLintRepairSuggestion(request, {model, modelVersion, promptVersion: PROMPT_VERSION}) : null;
       if (cached) return {response: cached, cached: true};
-      const response = await proposeRepair(request);
+      const response = await proposeRepair(request, { modelSelection });
       return { ...(await service.savePaperLintRepairSuggestion(request, req.user.id, response)), cached: false };
     });
     res.status(result.cached ? 200 : 201).json(result);

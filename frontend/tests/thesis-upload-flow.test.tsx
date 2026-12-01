@@ -124,6 +124,44 @@ it('starts with all available rules selected and collapsed below the two-line up
   expect(screen.getByRole('checkbox', { name: /暂不可用规则/ })).not.toBeChecked();
 });
 
+it('defaults to campus and sends the chosen external model with the upload', async () => {
+  vi.mocked(fetchReviewPilotPaperLintRules).mockResolvedValue({ ...catalog, model_options: [
+    { provider: 'campus', label: '校内', available: true }, { provider: 'external', label: '校外', available: true },
+  ] } as never);
+  const user = userEvent.setup(); showUpload(); await choosePdf();
+  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeChecked();
+  await user.click(screen.getByRole('radio', { name: '校外', exact: true }));
+  await user.click(screen.getByRole('button', { name: '开始检测' }));
+  await waitFor(() => expect(vi.mocked(runReviewPilotPaperLint).mock.calls[0]?.[5]).toBe('external'));
+  expect(screen.getByRole('radio', { name: '校外', exact: true })).toBeChecked();
+  expect(screen.getByRole('radio', { name: '校外', exact: true })).toBeDisabled();
+  expect(screen.queryByText(/华为云/)).not.toBeInTheDocument();
+});
+
+it('does not offer an unconfigured external service as a selectable live model', async () => {
+  showUpload(); await screen.findByText('已选择全部可用检测规则');
+  expect(screen.getByRole('radio', { name: '校外', exact: true })).toBeDisabled();
+  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeChecked();
+});
+
+it('allows choosing campus after an external unavailable response and after abandoning an uncertain upload', async () => {
+  vi.mocked(fetchReviewPilotPaperLintRules).mockResolvedValue({ ...catalog, model_options: [
+    { provider: 'campus', label: '校内', available: true }, { provider: 'external', label: '校外', available: true },
+  ] } as never);
+  vi.mocked(runReviewPilotPaperLint).mockRejectedValueOnce({ isAxiosError: true, response: { status: 503,
+    data: { error_code: 'MODEL_PROVIDER_UNAVAILABLE', message: '校外模型暂不可用，请选择校内模型' } } });
+  const user = userEvent.setup(); showUpload(); await choosePdf();
+  await user.click(screen.getByRole('radio', { name: '校外', exact: true }));
+  await user.click(screen.getByRole('button', { name: '开始检测' }));
+  await screen.findByText('校外模型暂不可用，请选择校内模型');
+  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeEnabled();
+  vi.mocked(runReviewPilotPaperLint).mockRejectedValueOnce({ isAxiosError: true, message: 'Network Error' });
+  await user.click(screen.getByRole('button', { name: '开始检测' }));
+  await screen.findByText('连接异常，正在确认任务状态');
+  await user.click(screen.getByRole('button', { name: '移除文件' }));
+  expect(screen.getByRole('radio', { name: '校内', exact: true })).toBeEnabled();
+});
+
 it('supports global and group selection, warns after clear, and retains the subset while collapsed', async () => {
   const user = userEvent.setup();
   showUpload();
@@ -149,6 +187,7 @@ it('supports global and group selection, warns after clear, and retains the subs
       false,
       expect.any(String),
       expect.any(Function),
+      'campus',
     ),
   );
 });
@@ -165,6 +204,7 @@ it('submits default rules without expanding and redirects completed jobs to the 
     false,
     expect.any(String),
     expect.any(Function),
+    'campus',
   );
   expect(fetchPaperLintReport).toHaveBeenCalledWith(fixture.id);
   expect(localStorage.getItem('paper-lint-active-job:upload-student')).toBeNull();
@@ -331,6 +371,7 @@ it('runs campus semantic rules without a separate processing checkbox', async ()
       true,
       expect.any(String),
       expect.any(Function),
+      'campus',
     ),
   );
 });

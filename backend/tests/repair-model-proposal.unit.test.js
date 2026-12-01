@@ -5,7 +5,7 @@ const { buildMessages, proposeRepair, validateModelAnswer } = require('../src/no
 
 const saved = { ...process.env };
 afterEach(() => {
-  for (const key of ['SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL', 'SJTU_API_MODEL_VERSION']) {
+  for (const key of ['SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL', 'SJTU_API_MODEL_VERSION', 'HUAWEI_MAAS_API_KEY', 'HUAWEI_MAAS_ENABLED']) {
     if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   }
 });
@@ -19,6 +19,22 @@ const request = {
 };
 
 describe('repair model proposal', () => {
+  it('uses the report external profile without inheriting the campus endpoint or enabling thinking', async () => {
+    process.env.SJTU_API_KEY = 'campus-test-key'; process.env.SJTU_API_BASE_URL = 'https://models.sjtu.edu.cn/api/v1';
+    process.env.SJTU_API_MODEL = 'deepseek-chat'; process.env.HUAWEI_MAAS_API_KEY = 'external-test-key'; process.env.HUAWEI_MAAS_ENABLED = '1';
+    const response = await proposeRepair(request, {
+      modelSelection: { provider: 'external', model: 'deepseek-v4.1-flash-1017', model_version: '20261017' },
+      fetchImpl: async (url, options) => {
+        expect(url).toBe('https://api.modelarts-maas.com/openai/v1/chat/completions');
+        expect(options.headers.Authorization).toBe('Bearer external-test-key');
+        expect(JSON.parse(options.body).chat_template_kwargs).toEqual({ thinking: false });
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+          status: 'suggested', actions: [{ instruction: '在正文加入引用。', evidence_ids: ['e1'] }],
+        }) } }], usage: { prompt_tokens: 20, completion_tokens: 10 } }));
+      },
+    });
+    expect(response.provenance.model).toBe('deepseek-v4.1-flash-1017');
+  });
   it('retains a reference usage audit when nearby pages fill the evidence slots', () => {
     const audit = {evidence_id:'reference-usage-audit',source_kind:'retrieval',
       text:'本地全文引注核查：'+JSON.stringify({reference_number:157,status:'verified_uncited',entry_text:'[157] BRYANT R E. Data-Intensive Supercomputing.',scope_pages:[1,2,3]}),

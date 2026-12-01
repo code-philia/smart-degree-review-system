@@ -48,9 +48,10 @@ def test_reference_rates_and_cache_are_exact_integer_nanoyuan():
 def test_invalid_or_missing_usage_is_never_invented(usage):
     with pytest.raises(ValueError):usage_nano(usage)
 
-def test_reserve_settle_once_and_isolate_accounts(account):
+@pytest.mark.parametrize('model', ['deepseek-chat', 'deepseek-v4.1-flash-1017'])
+def test_reserve_settle_once_and_isolate_accounts(account, model):
     client,path=account
-    call=client.reserve(RULE,PAYLOAD,call_id='one')
+    call=client.reserve(RULE,{**PAYLOAD, 'model': model},call_id='one')
     assert row(path,"SELECT reserved_nano FROM paper_lint_credit_accounts WHERE user_id='alice'")['reserved_nano']>0
     assert client.settle(call,response())==180_000
     assert client.settle(call,response())==180_000

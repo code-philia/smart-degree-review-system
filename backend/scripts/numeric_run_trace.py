@@ -12,6 +12,7 @@ import uuid
 
 class NumericRunTrace:
     def __init__(self, ir, task_id=None, root=None):
+        self.metadata_only = os.environ.get('PAPER_LINT_MODEL_PROVIDER') == 'external'
         self.run_id = str(uuid.uuid4())
         configured = root or os.environ.get('PAPER_NUMERIC_RUNS_DIR')
         if not configured:
@@ -52,7 +53,19 @@ class NumericRunTrace:
         return value
 
     def write(self, filename, data):
-        raw = json.dumps(self.clean(data), ensure_ascii=True, allow_nan=False, indent=2).encode('utf-8')
+        cleaned = self.clean(data)
+        if self.metadata_only:
+            if filename in {'running.json', 'manifest.json'}:
+                cleaned = {key: cleaned[key] for key in ('schema_version', 'run_id', 'task_id', 'code_commit',
+                    'working_tree_dirty', 'started_at', 'elapsed_seconds', 'status', 'model_version',
+                    'pdf_sha256', 'artifacts', 'implementation_sha256') if key in cleaned}
+                cleaned['metadata_only'] = True
+            else:
+                original = json.dumps(cleaned, ensure_ascii=True, allow_nan=False, sort_keys=True).encode()
+                cleaned = {'redacted': True, 'sha256': hashlib.sha256(original).hexdigest(), 'size_bytes': len(original),
+                    'usage': {key: value for key, value in (data['usage'] if isinstance(data, dict) and isinstance(data.get('usage'), dict) else {}).items()
+                              if type(value) is int and value >= 0}}
+        raw = json.dumps(cleaned, ensure_ascii=True, allow_nan=False, indent=2).encode('utf-8')
         target = self.path / filename
         fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, 'wb') as stream:

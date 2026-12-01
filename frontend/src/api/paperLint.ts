@@ -20,6 +20,9 @@ export async function fetchPaperLintDailyQuota(): Promise<PaperLintDailyQuota> {
 }
 
 export type PaperLintSeverity = 'error' | 'warning' | 'info';
+export type PaperLintModelProvider = 'campus' | 'external';
+export type PaperLintModelSelection = { provider: PaperLintModelProvider; model: string; model_version: string };
+export type PaperLintModelOption = { provider: PaperLintModelProvider; label: string; available: boolean };
 export type PaperLintExecutionStatus = 'completed' | 'unsupported' | 'error';
 export type PaperLintOutcome = 'passed' | 'issues_found' | 'inconclusive' | 'not_applicable';
 
@@ -39,6 +42,7 @@ export type PaperLintRule = {
 };
 
 export type PaperLintCatalogResponse = {
+  model_options?: PaperLintModelOption[];
   engine: 'review-pilot' | 'sjtu-local';
   mode: 'pdf_lint';
   semantic_model: 'deepseek-v4-flash';
@@ -160,6 +164,7 @@ export type PaperLintSummary = {
 };
 
 export type PaperLintResult = {
+  model_selection?: PaperLintModelSelection;
   finding_reviews?: Array<{
     rule_id: string;
     finding_id: string;
@@ -192,6 +197,7 @@ export type PaperLintRunResponse = {
 
 export type PaperLintEta = {status:'available'|'estimating';remaining_seconds?:number;min_seconds?:number;max_seconds?:number;sample_count:number};
 export type PaperLintJobResponse = {
+  model_selection?: PaperLintModelSelection;
   eta?: PaperLintEta|null;
   job_id: string;
   user_id?: string;
@@ -272,6 +278,7 @@ export async function runReviewPilotPaperLint(
   externalProcessingConsent = false,
   requestId?: string,
   onUploadProgress?: (percent: number) => void,
+  modelProvider: PaperLintModelProvider = 'campus',
 ): Promise<PaperLintRunResponse | PaperLintJobResponse> {
   const notificationLocale = getLocale();
   let body: Blob = file;
@@ -288,6 +295,7 @@ export async function runReviewPilotPaperLint(
         'Content-Type': 'application/pdf',
         ...(body !== file ? { 'Content-Encoding': 'gzip' } : {}),
         'X-Paper-Lint-Rule-Ids': selectedRuleIds.join(','),
+        'X-Paper-Lint-Model-Provider': modelProvider,
         'X-Paper-Lint-Notification-Locale': notificationLocale,
         ...(requestId ? { 'X-Paper-Lint-Request-Id': requestId } : {}),
         ...(externalProcessingConsent ? { 'X-Paper-Lint-External-Processing-Consent': 'confirmed' } : {}),

@@ -336,6 +336,9 @@ async function initializeDatabase(options = {}) {
     );`);
     const paperLintJobColumns = await new Promise((resolve, reject) =>
       database.all('PRAGMA table_info(paper_lint_jobs)', (error, rows) => error ? reject(error) : resolve(rows)));
+    if (!paperLintJobColumns.some((column) => column.name === 'model_selection_json')) {
+      await runStatement(database, 'ALTER TABLE paper_lint_jobs ADD COLUMN model_selection_json TEXT;');
+    }
     if (!paperLintJobColumns.some((column) => column.name === 'cancelled_at')) {
       await runStatement(database, 'ALTER TABLE paper_lint_jobs ADD COLUMN cancelled_at TEXT;');
     }

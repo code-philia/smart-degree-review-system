@@ -28,6 +28,8 @@ import { Card, ErrorState, LoadingState, StatusBadge } from '../components/ui';
 import { formatChinaDateTime } from '../utils/dateTime';
 import { ReportExportDialog } from '../components/paperLint/ReportExportDialog';
 import { IncrementalRerunDialog } from '../components/paperLint/IncrementalRerunDialog';
+import { modelAwareRules } from '../utils/paperLintModelRules';
+import type { PaperLintModelOption } from '../api/paperLint';
 import { DetectionScope } from '../components/paperLint/DetectionScope';
 import { REPORT_DOCUMENT_TEXT } from '../components/paperLint/documentTypography';
 import {useRepairFeedback} from '../hooks/useRepairFeedback';
@@ -40,6 +42,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
   const [searchParams] = useSearchParams();
   const [report, setReport] = useState<PaperLintRunResponse | null>(null);
   const [rules, setRules] = useState<PaperLintRule[]>([]);
+  const [modelOptions, setModelOptions] = useState<PaperLintModelOption[]>([]);
   const [error, setError] = useState<{ message: string; reportNotFound: boolean } | null>(null);
   const [metrics, setMetrics] = useState<PaperLintDocumentMetrics | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(true);
@@ -71,7 +74,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
       });
     void fetchReviewPilotPaperLintRules()
       .then((catalog) => {
-        if (!cancelled) setRules(catalog.rules);
+        if (!cancelled) { setRules(catalog.rules); setModelOptions(catalog.model_options || []); }
       })
       .catch(() => {});
     return () => {
@@ -152,10 +155,13 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
               <time dateTime={report.created_at} className="whitespace-nowrap text-xs text-slate-500">
                 {formatChinaDateTime(report.created_at, { includeSeconds: true })}
               </time>
+                <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-500">
+                  {report.result.model_selection?.provider === 'external' ? '校外' : '校内'}
+                </span>
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-3">
-            {!documentBlocked && <IncrementalRerunDialog key={report.id} report={report} rules={rules} initiallyOpen={searchParams.get('rerun') === '1'} />}
+            {!documentBlocked && <IncrementalRerunDialog key={report.id} report={report} rules={modelAwareRules(rules, report.result.model_selection?.provider || 'campus', modelOptions)} initiallyOpen={searchParams.get('rerun') === '1'} />}
             <ReportExportDialog report={report} rules={rules} metrics={metrics} repairs={repairSuggestions.repairSuggestionByFindingKey} />
 
           </div>

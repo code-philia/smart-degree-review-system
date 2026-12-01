@@ -58,6 +58,7 @@ class RepairMeteringTests(unittest.TestCase):
         import sqlite3
         with sqlite3.connect(self.root / 'test.sqlite3') as conn:
             self.assertEqual(conn.execute("SELECT limit_micro FROM phases WHERE name='website'").fetchone()[0], 20000000)
+        conn.close()
     def test_invalid_model_json_is_still_charged(self):
         self.transport.return_value['choices'][0]['message']['content']='bad json'
         with self.assertRaises(ModelError):self.execute()

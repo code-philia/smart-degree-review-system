@@ -7,6 +7,7 @@ const { CORE_RULE_ID, mergeCoreRuns, dedupeCorePrerequisites } = require('./pape
 const { jobConcurrency } = require('./paperLintConcurrency');
 const {BILLABLE_RULE_IDS,beginCreditOperation,finishCreditOperation,recoverCreditOperations}=require('./paperLintCredit');
 const { requireReferenceRuleAccess } = require('../auth/referencePersonalAccess');
+const { jobModelSelection, resolveModelSelection } = require('./paperLintModelProfiles');
 
 function createPaperLintJobService(paperLintService = defaultPaperLintService) {
   const queue = [];
@@ -41,6 +42,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
       } else {
         const pdfBuffer = await fs.promises.readFile(job.source_pdf_path);
         const selectedRuleIds = JSON.parse(job.selected_rule_ids_json);
+        const modelSelection = jobModelSelection(job);
         const envelope = job.reuse_json ? JSON.parse(job.reuse_json) : null;
         // Operator-only metadata must never become incremental report input.
         const reuse = envelope?.result ? envelope : null;
@@ -80,6 +82,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
           userId: job.user_id,
           pdfBuffer, selectedRuleIds: pendingRuleIds, externalProcessingConsent: Boolean(job.external_consent),
           background: true,
+          modelSelection,
           creditContext,
           maxPdfBytes,
           trustedBatchProgress: envelope?.operator_options?.start_requested === true
@@ -108,7 +111,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
           : checked.result;
         await reportRepository.createPaperLintReport({
           userId: job.user_id, sourceFilename: job.source_filename, pdfBuffer,
-          selectedRuleIds, result, reportId: id,
+          selectedRuleIds, result: { ...result, model_selection: modelSelection }, reportId: id,
         });
         if (!(await repository.completeJob(id, id))) {
           await reportRepository.deletePaperLintReportForUser(id, job.user_id);
@@ -167,15 +170,19 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
   }
 
   async function enqueue({ userId, sourceFilename, pdfBuffer, selectedRuleIds,
-                           externalProcessingConsent, requestId, reuse = null, notificationLocale, uploadToken }) {
+                           externalProcessingConsent, requestId, reuse = null, notificationLocale, uploadToken, modelSelection }) {
     const id = await repository.createJob({
-      userId, sourceFilename, pdfBuffer, selectedRuleIds, externalProcessingConsent, requestId, reuse, notificationLocale, uploadToken,
+      userId, sourceFilename, pdfBuffer, selectedRuleIds, externalProcessingConsent, requestId, reuse, notificationLocale, uploadToken, modelSelection,
     });
     add(id);
     return repository.getJobForUser(id, userId);
   }
 
   async function enqueueIncremental({ userId, reportId, selectedRuleIds = [], externalProcessingConsent, requestId, notificationLocale }) {
+    if (requestId) {
+      const existing = await repository.getJobIdForRequest(userId, requestId);
+      if (existing) return repository.getJobForUser(existing, userId);
+    }
     const source = await reportRepository.findPaperLintReportByIdForUser(reportId, userId);
     if (!source) throw Object.assign(new Error('未找到该审查报告'), { status: 404 });
     const allIds = [...new Set([...source.selected_rule_ids, ...selectedRuleIds])];
@@ -185,7 +192,8 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
     const toRun = allIds.filter(id => !reusedRuns.some(run => run.rule_id === id));
     if (!toRun.length) throw Object.assign(new Error('所选规则均已完成，请选择新增规则后再补跑'), { status: 400 });
     await requireReferenceRuleAccess(userId, toRun);
-    await paperLintService.normalizeSelectedRuleIds(toRun, externalProcessingConsent);
+    const modelSelection = resolveModelSelection(source.result.model_selection);
+    await paperLintService.normalizeSelectedRuleIds(toRun, externalProcessingConsent, modelSelection);
     const pdf = await reportRepository.getPaperLintReportPdfFile(reportId, userId);
     if (!pdf?.path) throw Object.assign(new Error('原 PDF 已不可用，无法增量补跑，请重新上传'), { status: 410 });
     let pdfBuffer;
@@ -197,6 +205,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
     paperLintService.validatePdf(pdfBuffer);
     return enqueue({ userId, sourceFilename: source.source_filename, pdfBuffer,
       selectedRuleIds: allIds, externalProcessingConsent, requestId, notificationLocale,
+      modelSelection,
       reuse: { source_report_id: reportId, result: { ...source.result, rule_runs: reusedRuns } },
     });
   }

@@ -1,12 +1,13 @@
 const { randomUUID } = require('crypto');
 const { get, run, withTransaction } = require('../database/db_runtime');
 const { TRIAL_ACCOUNTS, trialUserAllowed } = require('../auth/trialLoginPolicy');
+const { jobModelSelection } = require('./paperLintModelProfiles');
 const UPLOAD_LEASE_MS = 330000;
 const ACTIVE = "status IN ('pending','running') AND cancelled_at IS NULL";
 
 function publicActiveJob(row) {
   return row ? { job_id: row.id, user_id: row.user_id, source_filename: row.source_filename,
-    status: row.status, request_id: row.request_id, selected_rule_ids: JSON.parse(row.selected_rule_ids_json),
+    status: row.status, request_id: row.request_id, selected_rule_ids: JSON.parse(row.selected_rule_ids_json), model_selection: jobModelSelection(row),
     created_at: row.created_at, updated_at: row.updated_at, report_id: null, error_message: null } : null;
 }
 

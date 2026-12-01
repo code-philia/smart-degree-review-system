@@ -1,5 +1,7 @@
 // Real workflow labels and errors absent from the offline review fixture.
 export const SUPPLEMENTAL_COPY={
+ '检测模型':'Detection model','选择检测模型':'Choose detection model','校内':'On-campus','校外':'Off-campus','暂不可用':'Unavailable',
+ '本次检测及后续修复建议使用所选模型':'The selected model is used for this check and its repair suggestions',
  '删除报告？':'Delete report?','删除选中的报告？':'Delete selected reports?',
  '报告及上传论文将被永久删除，此操作无法撤销。':'The report and the uploaded thesis will be permanently deleted. This cannot be undone.',
  '选中的报告及上传论文将被永久删除，此操作无法撤销。':'The selected reports and their uploaded theses will be permanently deleted. This cannot be undone.',
