@@ -29,9 +29,9 @@ def campus_requests_per_minute():
 
     Legacy SJTU_API_REQUESTS_PER_MINUTE values (such as20/80) must not keep
     upgraded deployments on the old allocation. Operators can deliberately
-    select a different1..100 limit through the explicitly named override.
+    select a different 1..200 limit through the explicitly named override.
     """
-    return _setting('SJTU_API_REQUESTS_PER_MINUTE_OVERRIDE', 100, 100)
+    return _setting('SJTU_API_REQUESTS_PER_MINUTE_OVERRIDE', 100, 200)
 
 
 def estimate_request_tokens(payload):
@@ -87,9 +87,9 @@ def _actual_tokens(response):
 
 class CampusRequestCoordinator:
     def __init__(self, path, *, max_concurrent=16, requests_per_minute=100, tokens_per_minute=300000):
-        if not 1 <= max_concurrent <= 32 or not 1 <= requests_per_minute <= 100:
+        if not 1 <= max_concurrent <= 32 or not 1 <= requests_per_minute <= 200:
             raise ValueError('invalid campus request concurrency or rate')
-        if type(tokens_per_minute) is not int or not 1 <= tokens_per_minute <= 300000:
+        if type(tokens_per_minute) is not int or not 1 <= tokens_per_minute <= 900000:
             raise ValueError('invalid campus token budget')
         self.path = Path(path)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -500,7 +500,7 @@ def campus_request_slot(url, headers, timeout, *, wait_for_capacity=False, remai
     authorization = headers.get('Authorization', headers.get('authorization', ''))
     account = hashlib.sha256((target.netloc + '\0' + authorization).encode()).hexdigest()
     gate = _coordinator(path, _setting('SJTU_API_MAX_CONCURRENCY', 16, 32),
-                        campus_requests_per_minute(), _setting('SJTU_API_TOKENS_PER_MINUTE', 300000, 300000))
+                        campus_requests_per_minute(), _setting('SJTU_API_TOKENS_PER_MINUTE', 300000, 900000))
     with gate.slot(account, timeout=timeout, wait_for_capacity=wait_for_capacity,
                    remaining_time=remaining_time, token_budget=token_budget) as remaining:
         yield remaining

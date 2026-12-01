@@ -59,7 +59,7 @@ def test_deployed_policy_uses_one_hundred_despite_legacy_site_allocations(tmp_pa
     assert os.environ.get('SJTU_API_REQUESTS_PER_MINUTE') == legacy_rate
 
 
-@pytest.mark.parametrize('rate', ['5', '37', '100'])
+@pytest.mark.parametrize('rate', ['5', '37', '100', '200'])
 def test_new_explicit_rate_override_retains_operational_control(tmp_path, monkeypatch, rate):
     api, clock = fake_clock(monkeypatch)
     monkeypatch.setenv('SJTU_API_COORDINATOR_DB', str(tmp_path / 'explicit-rate.sqlite'))
@@ -72,7 +72,7 @@ def test_new_explicit_rate_override_retains_operational_control(tmp_path, monkey
     assert starts == pytest.approx([1000.0, 1000.0 + 60 / int(rate)])
 
 
-@pytest.mark.parametrize('rate', ['0', '101', '-1', 'invalid', '1.5'])
+@pytest.mark.parametrize('rate', ['0', '201', '-1', 'invalid', '1.5'])
 def test_invalid_explicit_rate_override_uses_bounded_default(tmp_path, monkeypatch, rate):
     api, clock = fake_clock(monkeypatch)
     monkeypatch.setenv('SJTU_API_COORDINATOR_DB', str(tmp_path / 'invalid-rate.sqlite'))
