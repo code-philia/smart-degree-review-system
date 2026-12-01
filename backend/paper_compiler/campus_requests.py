@@ -12,6 +12,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 import uuid
+from .sqlite_recovery import NATIVE_BUSY_TIMEOUT, retry_busy
 
 _RESERVATION_HEARTBEAT_SECONDS = 5.0
 
@@ -96,8 +97,7 @@ class CampusRequestCoordinator:
         self.max_concurrent = max_concurrent
         self.requests_per_minute = requests_per_minute
         self.tokens_per_minute = tokens_per_minute
-        with self._connection() as db:
-            db.execute('BEGIN IMMEDIATE')
+        with self._maintenance_transaction('initialize') as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             legacy = 'accounts' in tables and 'quota_meta' not in tables
             schema = '''
@@ -149,8 +149,20 @@ class CampusRequestCoordinator:
                 ticket = self._next_waiter_ticket(db)
                 for offset, (_, identity, table) in enumerate(rows):
                     db.execute('UPDATE '+table+' SET ticket=? WHERE id=?', (ticket+offset, identity))
-            db.commit()
         os.chmod(self.path, 0o600)
+
+    @contextmanager
+    def _maintenance_transaction(self, stage):
+        # Post-response cleanup must not discard a valid model answer on BUSY.
+        # Admission loops keep their separate, caller-controlled deadlines.
+        with self._connection(timeout=NATIVE_BUSY_TIMEOUT) as db:
+            try:
+                retry_busy(lambda: db.execute('BEGIN IMMEDIATE'), stage=f'campus.{stage}.begin')
+                yield db
+                retry_busy(db.commit, stage=f'campus.{stage}.commit')
+            except BaseException:
+                db.rollback()
+                raise
 
     @contextmanager
     def _connection(self, timeout=30):
@@ -290,8 +302,7 @@ class CampusRequestCoordinator:
             with self._keep_reservation_alive(identity, lifetime):
                 yield identity
         finally:
-            with self._connection() as db:
-                db.execute('BEGIN IMMEDIATE')
+            with self._maintenance_transaction('token_cleanup') as db:
                 db.execute('DELETE FROM token_waiters WHERE id=?', (identity,))
                 row = db.execute('SELECT state FROM token_reservations WHERE id=?', (identity,)).fetchone()
                 if row:
@@ -304,7 +315,6 @@ class CampusRequestCoordinator:
                         if type(actual) is int and 0 <= actual <= 2**63 - 1:
                             db.execute('UPDATE token_reservations SET tokens=? WHERE id=?', (min(max(tokens,actual), self.tokens_per_minute), identity))
                         db.execute('UPDATE token_reservations SET state=2,expires_at=? WHERE id=?', (time.time() + 60, identity))
-                db.commit()
 
     @contextmanager
     def slot(self, account, *, timeout, wait_for_capacity=False, remaining_time=None,
@@ -452,13 +462,12 @@ class CampusRequestCoordinator:
                         retry = min(60.0, max(1.0, retry)) if math.isfinite(retry) else 2.0
                     except (TypeError, ValueError):
                         retry = 2.0
-                    with self._connection() as db:
+                    with self._maintenance_transaction('cooldown') as db:
                         db.execute('UPDATE accounts SET blocked_until=max(blocked_until,?) WHERE id=?', (time.time() + retry, account))
                 raise
         finally:
             # Also release a queued ticket on timeout, exception or cancellation.
-            with self._connection() as db:
-                db.execute('BEGIN IMMEDIATE')
+            with self._maintenance_transaction('request_cleanup') as db:
                 db.execute('DELETE FROM waiters WHERE id=?', (identity,))
                 db.execute('DELETE FROM token_waiters WHERE id=?', (identity,))
                 db.execute('DELETE FROM leases WHERE id=?', (identity,))
@@ -477,7 +486,6 @@ class CampusRequestCoordinator:
                             if type(actual) is int and 0 <= actual <= 2**63 - 1:
                                 db.execute('UPDATE token_reservations SET tokens=? WHERE id=?', (min(max(tokens,actual), self.tokens_per_minute), identity))
                             db.execute('UPDATE token_reservations SET state=2,expires_at=? WHERE id=?', (time.time()+60, identity))
-                db.commit()
 
 
 @lru_cache(maxsize=8)

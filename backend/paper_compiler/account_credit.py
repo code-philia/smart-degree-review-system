@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
+from .sqlite_recovery import NATIVE_BUSY_TIMEOUT, retry_busy
 
 POLICY = json.loads((Path(__file__).resolve().parents[2] / 'shared/paper-lint-credit-policy.json').read_text())
 _RULE = ContextVar('paper_lint_credit_rule', default=None)
@@ -75,14 +76,14 @@ class AccountCredit:
         self.operation_id = operation_id
 
     @contextmanager
-    def _transaction(self):
-        db = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=15, isolation_level=None)
+    def _transaction(self, stage):
+        db = sqlite3.connect(self.path.as_uri() + '?mode=rw', uri=True, timeout=NATIVE_BUSY_TIMEOUT, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute('PRAGMA foreign_keys=ON')
-            db.execute('BEGIN IMMEDIATE')
+            retry_busy(lambda: db.execute('BEGIN IMMEDIATE'), stage=f'account_credit.{stage}.begin')
             yield db
-            db.commit()
+            retry_busy(db.commit, stage=f'account_credit.{stage}.commit')
         except BaseException:
             db.rollback()
             raise
@@ -99,7 +100,7 @@ class AccountCredit:
         input_bound = len(json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode()) + 1024
         reserved = input_bound*POLICY['ordinary_input_nano_per_token'] + output*POLICY['output_nano_per_token']
         call_id = call_id or uuid4().hex
-        with self._transaction() as db:
+        with self._transaction('reserve') as db:
             op = db.execute('''SELECT o.*,j.status AS job_status,j.attempts,j.cancelled_at,j.selected_rule_ids_json,u.username,u.role
                 FROM paper_lint_credit_operations o JOIN paper_lint_jobs j ON j.id=o.job_id
                 JOIN auth_users u ON u.id=o.user_id
@@ -129,7 +130,7 @@ class AccountCredit:
 
     def settle(self, call_id, response):
         usage = response.get('usage') if isinstance(response, dict) else None
-        with self._transaction() as db:
+        with self._transaction('settle') as db:
             call = db.execute('''SELECT c.*,o.user_id FROM paper_lint_credit_calls c
                 JOIN paper_lint_credit_operations o ON o.id=c.operation_id WHERE c.id=? AND c.operation_id=?''',
                 [call_id,self.operation_id]).fetchone()
@@ -156,7 +157,7 @@ class AccountCredit:
     def failed(self, call_id, error):
         status_code = getattr(error,'code',getattr(error,'status',None))
         known_rejected = isinstance(status_code,int) and 400 <= status_code < 500
-        with self._transaction() as db:
+        with self._transaction('release') as db:
             call = db.execute('''SELECT c.*,o.user_id FROM paper_lint_credit_calls c JOIN paper_lint_credit_operations o
                 ON o.id=c.operation_id WHERE c.id=? AND c.operation_id=? AND c.status='reserved' ''',[call_id,self.operation_id]).fetchone()
             if not call:
