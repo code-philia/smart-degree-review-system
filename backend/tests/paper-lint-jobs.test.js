@@ -110,8 +110,8 @@ afterAll(async () => {
   });
 
   it('persists the first selected model through recovery and an idempotent resubmission', async () => {
-    const previous = { key: process.env.HUAWEI_MAAS_API_KEY, enabled: process.env.HUAWEI_MAAS_ENABLED };
-    process.env.HUAWEI_MAAS_API_KEY = 'external-test-key'; process.env.HUAWEI_MAAS_ENABLED = '1';
+    const previous = { key: process.env.SILICONFLOW_API_KEY, enabled: process.env.SILICONFLOW_ENABLED };
+    process.env.SILICONFLOW_API_KEY = 'external-test-key'; process.env.SILICONFLOW_ENABLED = '1';
     try {
       const submit = provider => request(app).post('/api/normative/paper-lint/run?filename=model.pdf')
         .set('Cookie', cookies.student01).set('Content-Type', 'application/pdf')
@@ -120,35 +120,35 @@ afterAll(async () => {
       const first = await submit('external').expect(202);
       const again = await submit('campus').expect(202);
       expect(again.body.job_id).toBe(first.body.job_id);
-      expect(again.body.model_selection).toEqual({ provider: 'external', model: 'deepseek-v4.1-flash-1017', model_version: '20261017' });
+      expect(again.body.model_selection).toEqual({ provider: 'external', model: 'deepseek-ai/DeepSeek-V4.1-Flash', model_version: '20261017' });
       const stored = await jobRepository.getJob(first.body.job_id);
       expect(JSON.parse(stored.model_selection_json).provider).toBe('external');
     } finally {
-      for (const [name, value] of [['HUAWEI_MAAS_API_KEY', previous.key], ['HUAWEI_MAAS_ENABLED', previous.enabled]]) {
+      for (const [name, value] of [['SILICONFLOW_API_KEY', previous.key], ['SILICONFLOW_ENABLED', previous.enabled]]) {
         if (value === undefined) delete process.env[name]; else process.env[name] = value;
       }
     }
   });
 
   it('recovers an accepted external rerun even if the external service is later disabled', async () => {
-    const previous = { key: process.env.HUAWEI_MAAS_API_KEY, enabled: process.env.HUAWEI_MAAS_ENABLED };
-    process.env.HUAWEI_MAAS_API_KEY = 'external-test-key'; process.env.HUAWEI_MAAS_ENABLED = '1';
+    const previous = { key: process.env.SILICONFLOW_API_KEY, enabled: process.env.SILICONFLOW_ENABLED };
+    process.env.SILICONFLOW_API_KEY = 'external-test-key'; process.env.SILICONFLOW_ENABLED = '1';
     try {
       const reports = require('../src/normative/paperLintReportRepository');
       const source = await reports.createPaperLintReport({ userId: 'student01', sourceFilename: 'external-source.pdf', pdfBuffer: pdf,
         selectedRuleIds: ['sjtu_rule_18'], result: { ...result,
-          model_selection: { provider: 'external', model: 'deepseek-v4.1-flash-1017', model_version: '20261017' },
+          model_selection: { provider: 'external', model: 'deepseek-ai/DeepSeek-V4.1-Flash', model_version: '20261017' },
           rule_runs: [{ rule_id: 'sjtu_rule_18', execution_status: 'completed', outcome: 'passed', findings: [] }] } });
       const values = { userId: 'student01', reportId: source.id, selectedRuleIds: ['bilingual_keywords_correspondence_check'],
         externalProcessingConsent: true, requestId: 'external-rerun-first-identity' };
       const first = await jobs.enqueueIncremental(values);
       await jobs.waitForIdle();
-      delete process.env.HUAWEI_MAAS_ENABLED;
+      delete process.env.SILICONFLOW_ENABLED;
       const repeated = await jobs.enqueueIncremental(values);
       expect(repeated.job_id).toBe(first.job_id);
       expect(repeated.model_selection.provider).toBe('external');
     } finally {
-      for (const [name, value] of [['HUAWEI_MAAS_API_KEY', previous.key], ['HUAWEI_MAAS_ENABLED', previous.enabled]]) {
+      for (const [name, value] of [['SILICONFLOW_API_KEY', previous.key], ['SILICONFLOW_ENABLED', previous.enabled]]) {
         if (value === undefined) delete process.env[name]; else process.env[name] = value;
       }
     }

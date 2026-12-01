@@ -5,23 +5,25 @@ import math
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
-EXTERNAL_BASE = 'https://api.modelarts-maas.com/openai/v1'
-EXTERNAL_MODEL = 'deepseek-v4.1-flash-1017'
+EXTERNAL_BASE = 'https://api.siliconflow.cn/v1'
+EXTERNAL_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash'
 EXTERNAL_VERSION = '20261017'
+LEGACY_EXTERNAL_MODEL = 'deepseek-v4.1-flash-1017'
 
 
 def external_model_config():
     if os.environ.get('PAPER_LINT_MODEL_PROVIDER') != 'external':
         return None
-    if (os.environ.get('HUAWEI_MAAS_ENABLED') != '1'
-            or not os.environ.get('HUAWEI_MAAS_API_KEY', '').strip()
-            or os.environ.get('HUAWEI_MAAS_BASE_URL', EXTERNAL_BASE).rstrip('/') != EXTERNAL_BASE
-            or os.environ.get('PAPER_LINT_MODEL_ID') != EXTERNAL_MODEL
+    if (os.environ.get('SILICONFLOW_ENABLED') != '1'
+            or not os.environ.get('SILICONFLOW_API_KEY', '').strip()
+            or os.environ.get('SILICONFLOW_BASE_URL', EXTERNAL_BASE).rstrip('/') != EXTERNAL_BASE
+            or os.environ.get('SILICONFLOW_MODEL', EXTERNAL_MODEL) != EXTERNAL_MODEL
+            or os.environ.get('PAPER_LINT_MODEL_ID') not in {EXTERNAL_MODEL, LEGACY_EXTERNAL_MODEL}
             or os.environ.get('PAPER_LINT_MODEL_VERSION') != EXTERNAL_VERSION):
         raise ValueError('校外模型配置不可用')
-    return {'MAAS_API_KEY': os.environ['HUAWEI_MAAS_API_KEY'].strip(), 'MAAS_BASE_URL': EXTERNAL_BASE,
+    return {'MAAS_API_KEY': os.environ['SILICONFLOW_API_KEY'].strip(), 'MAAS_BASE_URL': EXTERNAL_BASE,
             'MAAS_MODEL': EXTERNAL_MODEL, 'MAAS_MODEL_VERSION': EXTERNAL_VERSION,
-            'MODEL_PROVIDER': 'huawei_maas', 'PAPER_LINT_MODEL_PROVIDER': 'external'}
+            'MODEL_PROVIDER': 'siliconflow', 'PAPER_LINT_MODEL_PROVIDER': 'external'}
 
 
 def wait_for_external_retry(error, remaining_time=None):

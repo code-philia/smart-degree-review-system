@@ -14,9 +14,9 @@ from paper_compiler import llm
 @pytest.fixture
 def external(monkeypatch):
     for name, value in {
-        'PAPER_LINT_MODEL_PROVIDER': 'external', 'PAPER_LINT_MODEL_ID': 'deepseek-v4.1-flash-1017',
-        'PAPER_LINT_MODEL_VERSION': '20261017', 'HUAWEI_MAAS_ENABLED': '1',
-        'HUAWEI_MAAS_API_KEY': 'external-test-key', 'SJTU_API_KEY': 'campus-test-key',
+        'PAPER_LINT_MODEL_PROVIDER': 'external', 'PAPER_LINT_MODEL_ID': 'deepseek-ai/DeepSeek-V4.1-Flash',
+        'PAPER_LINT_MODEL_VERSION': '20261017', 'SILICONFLOW_ENABLED': '1',
+        'SILICONFLOW_API_KEY': 'external-test-key', 'SJTU_API_KEY': 'campus-test-key',
         'SJTU_API_BASE_URL': 'https://models.sjtu.edu.cn/api/v1', 'SJTU_API_MODEL': 'deepseek-chat',
     }.items():
         monkeypatch.setenv(name, value)
@@ -28,8 +28,8 @@ def test_explicit_external_profile_wins_over_inherited_campus_and_legacy_file(ex
     config_file.write_text('MAAS_API_KEY=old-key\nMAAS_BASE_URL=https://models.sjtu.edu.cn/api/v1\nMAAS_MODEL=deepseek-chat\n')
     config = load_config(config_file)
     assert config['MAAS_API_KEY'] == 'external-test-key'
-    assert config['MAAS_BASE_URL'] == 'https://api.modelarts-maas.com/openai/v1'
-    assert config['MAAS_MODEL'] == 'deepseek-v4.1-flash-1017'
+    assert config['MAAS_BASE_URL'] == 'https://api.siliconflow.cn/v1'
+    assert config['MAAS_MODEL'] == 'deepseek-ai/DeepSeek-V4.1-Flash'
 
 
 def test_external_detection_sends_without_thinking_spacing_or_campus_admission(external):
@@ -45,7 +45,7 @@ def test_external_detection_sends_without_thinking_spacing_or_campus_admission(e
                                'usage': {'prompt_tokens': 12, 'completion_tokens': 7}}).encode()
     class Opener:
         def open(self, request, *, timeout):
-            assert request.full_url == 'https://api.modelarts-maas.com/openai/v1/chat/completions'
+            assert request.full_url == 'https://api.siliconflow.cn/v1/chat/completions'
             calls.append(json.loads(request.data))
             return Response()
     external.setattr(module.urllib.request, 'build_opener', lambda *args: Opener())
@@ -55,7 +55,8 @@ def test_external_detection_sends_without_thinking_spacing_or_campus_admission(e
         answer, usage = module.request_json([{'role': 'user', 'content': 'Return JSON'}])
         assert answer == {'findings': []}
     assert len(calls) == 2
-    assert calls[0]['chat_template_kwargs'] == {'thinking': False}
+    assert calls[0]['enable_thinking'] is False
+    assert 'chat_template_kwargs' not in calls[0]
     assert 'response_format' not in calls[0]
 
 
@@ -68,13 +69,16 @@ def test_external_repair_payload_disables_thinking_and_unsupported_format(extern
     client = MaasClient(':env:', BudgetLedger(tmp_path / 'budget.db', '10'), tmp_path / 'cache', 'website', '10',
                         transport=transport, json_output=True)
     assert client.complete_json('repair-suggestion/1.0', 'Return JSON', {'text': '原文'}, 1024)['status'] == 'suggested'
-    assert captured[0]['model'] == 'deepseek-v4.1-flash-1017'
-    assert captured[0]['chat_template_kwargs'] == {'thinking': False}
+    assert captured[0]['model'] == 'deepseek-ai/DeepSeek-V4.1-Flash'
+    assert captured[0]['max_tokens'] == 1024
+    assert 'max_completion_tokens' not in captured[0]
+    assert captured[0]['enable_thinking'] is False
+    assert 'chat_template_kwargs' not in captured[0]
     assert 'response_format' not in captured[0]
 
 
 def test_new_external_model_can_be_metered_at_unchanged_website_rates():
-    assert 'deepseek-v4.1-flash-1017' in POLICY['models']
+    assert 'deepseek-ai/DeepSeek-V4.1-Flash' in POLICY['models']
     assert usage_nano({'prompt_tokens': 100, 'completion_tokens': 50})[0] == 300000
 
 
@@ -127,3 +131,17 @@ def test_external_429_retries_once_without_entering_campus_queue(external):
     external.setattr(campus_requests, '_coordinator', lambda *args: pytest.fail('external entered campus queue'))
     assert module.request_json([{'role': 'user', 'content': 'Return JSON'}])[0] == {'ok': True}
     assert len(calls) == 2 and waits == [0]
+
+
+def test_previous_external1017profile_explicitly_uses_siliconflow(external):
+    external.setenv('PAPER_LINT_MODEL_ID','deepseek-v4.1-flash-1017')
+    config=load_config(':env:')
+    assert config['MODEL_PROVIDER']=='siliconflow'
+    assert config['MAAS_MODEL']=='deepseek-ai/DeepSeek-V4.1-Flash'
+
+
+def test_missing_siliconflow_key_never_falls_back_to_inherited_credentials(external):
+    external.delenv('SILICONFLOW_API_KEY')
+    external.setenv('HUAWEI_MAAS_ENABLED','1')
+    external.setenv('HUAWEI_MAAS_API_KEY','old-key')
+    with pytest.raises(ValueError,match='校外模型配置不可用'):load_config(':env:')

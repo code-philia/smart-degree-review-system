@@ -14,8 +14,8 @@ function modelConfig(modelSelection) {
   if (modelSelection?.provider === 'external') {
     const profile = resolveModelSelection(modelSelection);
     const env = modelEnvironment(profile);
-    return { apiKey: env.HUAWEI_MAAS_API_KEY, baseUrl: env.HUAWEI_MAAS_BASE_URL,
-      model: profile.model, modelVersion: profile.model_version, provider: 'huawei_maas' };
+    return { apiKey: env.SILICONFLOW_API_KEY, baseUrl: env.SILICONFLOW_BASE_URL,
+      model: profile.model, modelVersion: profile.model_version, provider: 'siliconflow' };
   }
   const apiKey = process.env.SJTU_API_KEY;
   const baseUrl = process.env.SJTU_API_BASE_URL;
@@ -279,7 +279,7 @@ async function proposeRepair(request, { fetchImpl, modelSelection } = {}) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
         body: JSON.stringify({ model: config.model, temperature: 0.1, messages: buildMessages(request),
-          ...(modelSelection?.provider === 'external' ? { chat_template_kwargs: { thinking: false } } : {}) }),
+          ...(modelSelection?.provider === 'external' ? { enable_thinking: false } : {}) }),
         signal: controller.signal,
       }).then(async (response) => {
         if (!response.ok) throw problem(response.status >= 500 ? 502 : 424, `修复建议模型请求失败（HTTP ${response.status}）`);

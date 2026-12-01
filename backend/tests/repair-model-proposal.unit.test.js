@@ -5,7 +5,7 @@ const { buildMessages, proposeRepair, validateModelAnswer } = require('../src/no
 
 const saved = { ...process.env };
 afterEach(() => {
-  for (const key of ['SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL', 'SJTU_API_MODEL_VERSION', 'HUAWEI_MAAS_API_KEY', 'HUAWEI_MAAS_ENABLED']) {
+  for (const key of ['SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL', 'SJTU_API_MODEL_VERSION', 'SILICONFLOW_API_KEY', 'SILICONFLOW_ENABLED']) {
     if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
   }
 });
@@ -21,19 +21,20 @@ const request = {
 describe('repair model proposal', () => {
   it('uses the report external profile without inheriting the campus endpoint or enabling thinking', async () => {
     process.env.SJTU_API_KEY = 'campus-test-key'; process.env.SJTU_API_BASE_URL = 'https://models.sjtu.edu.cn/api/v1';
-    process.env.SJTU_API_MODEL = 'deepseek-chat'; process.env.HUAWEI_MAAS_API_KEY = 'external-test-key'; process.env.HUAWEI_MAAS_ENABLED = '1';
+    process.env.SJTU_API_MODEL = 'deepseek-chat'; process.env.SILICONFLOW_API_KEY = 'external-test-key'; process.env.SILICONFLOW_ENABLED = '1';
     const response = await proposeRepair(request, {
-      modelSelection: { provider: 'external', model: 'deepseek-v4.1-flash-1017', model_version: '20261017' },
+      modelSelection: { provider: 'external', model: 'deepseek-ai/DeepSeek-V4.1-Flash', model_version: '20261017' },
       fetchImpl: async (url, options) => {
-        expect(url).toBe('https://api.modelarts-maas.com/openai/v1/chat/completions');
+        expect(url).toBe('https://api.siliconflow.cn/v1/chat/completions');
         expect(options.headers.Authorization).toBe('Bearer external-test-key');
-        expect(JSON.parse(options.body).chat_template_kwargs).toEqual({ thinking: false });
+        expect(JSON.parse(options.body).enable_thinking).toBe(false);
+        expect(JSON.parse(options.body).chat_template_kwargs).toBeUndefined();
         return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
           status: 'suggested', actions: [{ instruction: '在正文加入引用。', evidence_ids: ['e1'] }],
         }) } }], usage: { prompt_tokens: 20, completion_tokens: 10 } }));
       },
     });
-    expect(response.provenance.model).toBe('deepseek-v4.1-flash-1017');
+    expect(response.provenance.model).toBe('deepseek-ai/DeepSeek-V4.1-Flash');
   });
   it('retains a reference usage audit when nearby pages fill the evidence slots', () => {
     const audit = {evidence_id:'reference-usage-audit',source_kind:'retrieval',

@@ -269,7 +269,9 @@ class MaasClient:
                 'publication-evidence-review', 'positive-conflict-review', 'repair-suggestion'}:
             payload['response_format'] = {'type': 'json_object'}
         if self.config.get('PAPER_LINT_MODEL_PROVIDER') == 'external':
-            payload['chat_template_kwargs'] = {'thinking': False}
+            payload.pop('chat_template_kwargs', None)
+            payload['enable_thinking'] = False
+            payload['max_tokens'] = payload.pop('max_completion_tokens')
         fingerprint = {'task': task, 'model_version': self.config.get('MAAS_MODEL_VERSION'),
                        'endpoint': self.config.get('MAAS_BASE_URL', ALLOWED_BASE).rstrip('/'), 'provider': self.config.get('MODEL_PROVIDER'), 'adapter_version': 2, 'payload': payload}
         if self.input_serialization != LEGACY_INPUT_SERIALIZATION:
@@ -317,7 +319,7 @@ class MaasClient:
                     record['input_serialization'] = self.input_serialization
                 if 'response_format' in payload:
                     record['response_format'] = payload['response_format']
-                if payload['chat_template_kwargs']['thinking']:
+                if payload.get('chat_template_kwargs', {}).get('thinking'):
                     label = 'program_synthesis_thinking' if task.split('/', 1)[0] == 'paper-program-synthesis' else 'semantic_thinking'
                     record[label] = True
                 try:

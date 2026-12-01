@@ -77,7 +77,7 @@ def api_config() -> tuple[str, str, str, str]:
     from paper_compiler.model_selection import external_model_config
     external = external_model_config()
     if external:
-        return external['MAAS_API_KEY'], external['MAAS_BASE_URL'], external['MAAS_MODEL'], 'huawei_maas'
+        return external['MAAS_API_KEY'], external['MAAS_BASE_URL'], external['MAAS_MODEL'], external['MODEL_PROVIDER']
     campus = (
         os.environ.get("SJTU_API_KEY", "").strip()
         and os.environ.get("SJTU_API_BASE_URL", "").strip()
@@ -159,16 +159,16 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
         "max_tokens": output_limit,
         "response_format": {"type": "json_object"},
     }
-    if _provider == 'huawei_maas':
+    if _provider == 'siliconflow':
         payload.pop('response_format', None)
-        payload['chat_template_kwargs'] = {'thinking': False}
+        payload['enable_thinking'] = False
     elif _provider == 'sjtu' and observer is None:
         # Match the campus compiler's extraction mode; numeric audits retain
         # their existing request contract and trace.
         payload['chat_template_kwargs'] = {'thinking': False}
     cache = None
     cache_root = os.environ.get('SJTU_API_RESPONSE_CACHE_DIR', '').strip()
-    if _provider in {'sjtu', 'huawei_maas'} and observer is None and cache_root:
+    if _provider in {'sjtu', 'siliconflow'} and observer is None and cache_root:
         cache = SemanticResponseCache(cache_root, base_url, key, payload, response_contract=response_contract)
         cached = cache.read()
         if cached is not None:
@@ -229,7 +229,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
                 try:
                     return campus_request(request.full_url,dict(request.header_items()),request_timeout,send,**options)
                 except urllib.error.HTTPError as error:
-                    if _provider != 'huawei_maas' or error.code != 429 or retry:
+                    if _provider != 'siliconflow' or error.code != 429 or retry:
                         raise
                     from paper_compiler.model_selection import wait_for_external_retry
                     wait_for_external_retry(error, remaining_time)
@@ -237,7 +237,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
                                  state=timeout_state,remaining_time=remaining_time,observer=observer)
     except urllib.error.HTTPError as error:
         detail = error.read(2000).decode("utf-8", "replace")
-        label = '校外' if _provider == 'huawei_maas' else '校内'
+        label = '校外' if _provider == 'siliconflow' else '校内'
         raise RuntimeError(f"{label} DeepSeek 请求失败（HTTP {error.code}）：{detail[:500]}") from error
     if observer:
         observer('raw_response', {'body': raw.decode('utf-8', 'replace')})
