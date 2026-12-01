@@ -1,4 +1,5 @@
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { FindingsPane } from '../src/components/paperLint/FindingsPane';
 import { usePaperLintRepairSuggestions } from '../src/hooks/usePaperLintRepairSuggestions';
@@ -8,12 +9,22 @@ vi.mock('../src/api/repairSuggestions',()=>({PAPER_LINT_REPAIR_RULE_IDS:new Set(
 const item=(id:string)=>({key:id,ruleRun:{rule_id:'sjtu_rule_31',severity:'warning'},finding:{finding_id:id,message:id,anchors:[]}} as PaperLintFindingItem);
 const suggestion=(id:string)=>({schema_version:'repair-response-v2',rule_id:'sjtu_rule_31',finding_id:id,status:'suggested',actions:[{instruction:'补全文献类型标识 '+id,evidence_ids:[]}],provenance:{model:'model',prompt_version:'v2'}} as any);
 beforeEach(()=>vi.resetAllMocks());
-it('shows saved advice on inactive cards and loads every finding without a click',()=>{
- const items=[item('a'),item('b')];const load=vi.fn();
- render(<FindingsPane findings={items} rules={[]} activeFindingKey="a" activeAnchorId={null} onFindingClick={vi.fn()} onAnchorClick={vi.fn()} onLoadRepairSuggestion={load} onGenerateRepairSuggestion={vi.fn()} repairSuggestionByFindingKey={{a:suggestion('a'),b:suggestion('b')}} />);
+it('shows saved advice on inactive cards without reloading and regenerates only on request',async()=>{
+ const items=[item('a'),item('b')];const load=vi.fn(),generate=vi.fn();
+ render(<FindingsPane findings={items} rules={[]} activeFindingKey="a" activeAnchorId={null} onFindingClick={vi.fn()} onAnchorClick={vi.fn()} onLoadRepairSuggestion={load} onGenerateRepairSuggestion={generate} repairSuggestionByFindingKey={{a:suggestion('a'),b:suggestion('b')}} />);
  expect(screen.getByText('补全文献类型标识 b')).toBeInTheDocument();
- expect(load.mock.calls.map(([x])=>x.key)).toEqual(['a','b']);
- expect(screen.getAllByRole('button',{name:'重新生成修复建议'})).toHaveLength(2);
+ expect(load).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+ const buttons=screen.getAllByRole('button',{name:'重新生成修复建议'});expect(buttons).toHaveLength(2);
+ await userEvent.click(buttons[1]);
+ expect(generate).toHaveBeenCalledExactlyOnceWith(items[1]);expect(load).not.toHaveBeenCalled();
+});
+it('defers missing advice on active and inactive cards until an explicit request',async()=>{
+ const items=[item('a'),item('b')];const load=vi.fn(),generate=vi.fn();
+ render(<FindingsPane findings={items} rules={[]} activeFindingKey="a" activeAnchorId={null} onFindingClick={vi.fn()} onAnchorClick={vi.fn()} onLoadRepairSuggestion={load} onGenerateRepairSuggestion={generate} />);
+ expect(screen.getAllByText('尚未生成建议。')).toHaveLength(2);
+ expect(load).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
+ await userEvent.click(screen.getAllByRole('button',{name:'获取修复建议'})[1]);
+ expect(generate).toHaveBeenCalledExactlyOnceWith(items[1]);expect(load).not.toHaveBeenCalled();
 });
 it('generates missing advice automatically and keeps explicit regeneration available',async()=>{
  vi.mocked(fetchPaperLintFindingRepairSuggestion).mockResolvedValueOnce(null).mockResolvedValueOnce(suggestion('b'));

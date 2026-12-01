@@ -13,7 +13,7 @@ from typing import Any
 RULE = 'abstract_numeric_consistency_check'
 CONTEXT_VERSION = 'numeric-context/4.4'
 CONTRACT_VERSION = 'numeric-contract/3.2'
-RETRIEVAL_VERSION = 'numeric-lexical/1.7'
+RETRIEVAL_VERSION = 'numeric-lexical/1.8'
 TABLE_RECOVERY_VERSION = 'native-table-recovery/1.1'
 CONDITIONS = {'abstract_numeric', 'contribution_mapping', 'experiment_subsection'}
 FIXED_PRECONDITION_SUGGESTIONS = {
@@ -1257,7 +1257,7 @@ def retrieval_signals(declaration, block):
 
 
 def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars=8000):
-    """Bound native sibling evidence by chapter, experimental title, method and metric.
+    """Bound sibling results by native experiment scope and method/dataset anchors.
 
     Matching a number is never sufficient or required. This also recalls rival
     values and equivalent units; the verifier still decides the full conditions.
@@ -1277,6 +1277,12 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
     terms = [term for term in terms if lexical(term) not in generic]
     if not terms:
         return [], audit
+    dataset = declaration.get('dataset')
+    dataset = normalized(dataset) if isinstance(dataset, str) else ''
+    if len(lexical(dataset)) < 3 or lexical(dataset) in {'dataset', 'benchmark', '数据集', '真实世界数据集', 'realworlddataset', 'real-worlddataset'}:
+        dataset = ''
+    self_reference = re.compile(r'本文|本研究|本系统|本方法|该系统|该方法|系统|'
+                                r'\b(?:our|this|the(?:\s+proposed)?)\s+(?:system|method|model|framework|approach)\b', re.I)
     experimental = re.compile(r'实验|评估|评测|性能|结果|experiment|evaluat|performance|results|findings', re.I)
     background = re.compile(r'引言|绪论|相关工作|综述|结论|小结|参考文献|\bintroduction\b|\bbackground\b|related work|literature review|\bconclusions?\b|\breferences\b|\bbibliography\b', re.I)
     def anchored(text, term):
@@ -1297,11 +1303,19 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
             current = sections[current].get('parent_id')
         if current != chapter or any(background.search(title) for title in path) or not any(experimental.search(title) for title in path):
             continue
-        if not any(anchored(block['text'], term) for term in terms):
-            continue
         native_paths[sid] = [{'section_id': chapter, 'title': sections[chapter].get('title', '')}] + list(reversed(source_path))
         score, signals = retrieval_signals(declaration, block)
         if not any(s['kind'] == 'metric' for s in signals):
+            continue
+        method_match = any(anchored(block['text'], term) for term in terms)
+        # A result paragraph may call the abstract's long method name "系统".
+        # Recall it only with the explicit dataset AND complete target metric in
+        # that same native paragraph. Equal numbers never establish this link.
+        text_key = lexical(block['text'])
+        metric_key = lexical(declaration.get('metric', ''))
+        dataset_match = bool(dataset and anchored(normalized(block['text']), dataset) and metric_key and metric_key in text_key
+                             and self_reference.search(block['text']))
+        if not method_match and not dataset_match:
             continue
         ranked.append((score, index, signals))
     ranked.sort(key=lambda item: (-item[0], item[1]))
@@ -1375,12 +1389,15 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
             if previous_caption is not None and scoped[previous_caption]['section_id'] == scoped[index]['section_id']:
                 chosen.add(previous_caption)
         selected_ids = []
+        recalled, chapter_recall = chapter_recall_blocks(d, mapping, model, experiment_ids)
+        recalled_sections = {b['section_id'] for b in recalled if b['is_primary']}
         structured_tables = [
             table for table in model.get('tables', [])
             if table.get('section_id') and any(
                 table['section_id'] == sid or descendant(model, table['section_id'], sid)
                 for sid in experiment_ids
-            ) or table['table_id'] in {ref['table_id'] for ref in mapping.get('table_reference_scope') or []}
+            ) or table.get('section_id') in recalled_sections
+            or table['table_id'] in {ref['table_id'] for ref in mapping.get('table_reference_scope') or []}
         ]
         structured_ranked = []
         from numeric_native_tables import preferred_table_alternatives, native_caption_context
@@ -1440,7 +1457,6 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
                 'declaration_id': d['id'], 'block_type': 'ExperimentalContext', 'evidence_role': 'experiment_context',
                 'is_primary': False, 'retrieval_rank': None, 'retrieval_score': 0, 'context': []})
             selected_ids.append(setup['block_id'])
-        recalled, chapter_recall = chapter_recall_blocks(d, mapping, model, experiment_ids)
         for recall_index, block in enumerate(recalled, 1):
             candidates.append({**block, 'candidate_id': d['id'] + ':r' + str(recall_index),
                                'declaration_id': d['id'], 'retrieval_rank': recall_index})

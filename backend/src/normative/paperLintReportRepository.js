@@ -1,7 +1,7 @@
 const { randomUUID } = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { all, get, run } = require('../database');
+const { all, get } = require('../database');
 const { withTransaction } = require('../database/db_runtime');
 const { removeBrowserPdf } = require('./browserPdf');
 const { hydratePaperLintEvidenceLocations } = require('./paperLintEvidenceLocations');
@@ -84,12 +84,12 @@ async function createPaperLintReport({ userId, sourceFilename, pdfBuffer, select
   await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
   await fs.promises.writeFile(pdfPath, pdfBuffer, { flag: reportId ? 'w' : 'wx', mode: 0o600 });
   try {
-    await run(
+    await withTransaction(tx => tx.run(
       `INSERT OR IGNORE INTO paper_lint_reports (
         id, user_id, source_filename, source_pdf_path, selected_rule_ids_json, result_json, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?);`,
       [id, userId, sourceFilename, pdfPath, JSON.stringify(selectedRuleIds), JSON.stringify(result), new Date().toISOString()],
-    );
+    ));
   } catch (error) {
     await fs.promises.rm(pdfPath, { force: true });
     throw error;

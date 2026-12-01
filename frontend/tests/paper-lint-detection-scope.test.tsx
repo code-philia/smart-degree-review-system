@@ -77,8 +77,24 @@ it('shows document rejection without experimental statistics, claimed checks or 
   show();
   expect(await screen.findByText('论文编译校验未通过，所选 2 条论文规则全部未执行。')).toBeInTheDocument();
   expect(screen.queryByText('检测异常提醒数')).not.toBeInTheDocument();
+  expect(screen.getByText('错误总数').parentElement).toHaveTextContent('1');
+  expect(screen.getByText('严重错误数').parentElement).toHaveTextContent('1');
   expect(screen.queryByText('本次检测范围')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: '增量补跑' })).not.toBeInTheDocument();
+});
+
+it.each([false, true])('keeps actual execution warnings visible when documentBlocked=%s', async (documentBlocked) => {
+  vi.mocked(fetchPaperLintReport).mockResolvedValue({ ...fixture,
+    result: { ...fixture.result, rule_runs: [
+      ...fixture.result.rule_runs,
+      { rule_id: 'bilingual_keywords_correspondence_check', rule_run_id: 'failed', severity: 'warning',
+        execution_status: 'error', outcome: 'inconclusive', message: '模型请求失败', findings: [] },
+      ...(documentBlocked ? [{ rule_id: 'document_type_check', rule_run_id: 'admission', severity: 'error' as const,
+        execution_status: 'completed' as const, outcome: 'issues_found' as const,
+        findings: [{ finding_id: 'not-paper', rule_id: 'document_type_check', message: '不是论文' }] }] : []),
+    ] } });
+  show();
+  expect((await screen.findByText('检测异常提醒数')).parentElement).toHaveTextContent('1');
 });
 
 it.each([{ name: 'empty', ids: [] }, { name: 'absent', ids: undefined }])(

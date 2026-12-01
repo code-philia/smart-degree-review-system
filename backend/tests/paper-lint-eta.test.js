@@ -64,13 +64,20 @@ it('does not treat duplicate or unrelated progress IDs as completed selected wor
 it('returns no remaining-time estimate for a completed task',async()=>{
   await history();expect((await jobs.getJobForUser('history-0','student01')).eta).toBeNull();
 });
-it('clears progress from a previous attempt before estimating a recovered task',async()=>{
-  await history();await row('restart','running',new Date(time-100_000).toISOString());
-  await jobs.updateProgress('restart',{completed_rule_ids:['sjtu_rule_18'],total_rule_ids:['sjtu_rule_18']});
+it('preserves durable completed rules and recalculates ETA after recovering a task',async()=>{
+  const ids=['sjtu_rule_18','sjtu_rule_22'];
+  const progress={completed_rule_ids:[ids[0]],total_rule_ids:ids,
+    rule_runs:[{rule_id:ids[0],execution_status:'completed',findings:[]}]};
+  await history();await row('restart','running',new Date(time-100_000).toISOString(),ids);
+  await jobs.updateProgress('restart',progress);
   await jobs.recoverJobs();await jobs.claimJob('restart');
   const state=await jobs.getJobForUser('restart','student01');
-  expect(state.progress).toBeNull();
+  expect(state.progress).toEqual(progress);
   expect(state.eta).toMatchObject({status:'available',remaining_seconds:120});
+  vi.setSystemTime(time+30_000);
+  const later=await jobs.getJobForUser('restart','student01');
+  expect(later.progress).toEqual(progress);
+  expect(later.eta).toMatchObject({status:'available',remaining_seconds:90});
 });
 it('estimates an eight-worker waiting job by available lanes instead of adding eight serial durations',async()=>{
   process.env.REVIEW_PILOT_MAX_CONCURRENT_RUNS='8';process.env.PAPER_LINT_JOB_CONCURRENCY='8';

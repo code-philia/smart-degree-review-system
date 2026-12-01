@@ -1,7 +1,7 @@
 const { randomUUID } = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { all, get, run, withTransaction } = require('../database/db_runtime');
+const { get, withTransaction } = require('../database/db_runtime');
 const { estimateJobEta } = require('./paperLintEta');
 const { notifyReportEmailReady } = require('../notifications/reportEmailWakeup');
 const { quotaAdmission, quotaExceeded } = require('./paperLintQuota');
@@ -91,8 +91,8 @@ async function createJob({ userId, sourceFilename, pdfBuffer, selectedRuleIds, e
 async function markTrustedBatchStarted(id, userId, envelope) {
   // Compare the validated envelope so concurrent starts cannot overwrite metadata.
   const started = { ...envelope, operator_options: { ...envelope.operator_options, start_requested: true } };
-  const changed = await run("UPDATE paper_lint_jobs SET reuse_json = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND cancelled_at IS NULL AND reuse_json = ?",
-    [JSON.stringify(started), new Date().toISOString(), id, userId, JSON.stringify(envelope)]);
+  const changed = await withTransaction(tx => tx.run("UPDATE paper_lint_jobs SET reuse_json = ?, updated_at = ? WHERE id = ? AND user_id = ? AND status = 'pending' AND cancelled_at IS NULL AND reuse_json = ?",
+    [JSON.stringify(started), new Date().toISOString(), id, userId, JSON.stringify(envelope)]));
   return changed.changes > 0;
 }
 
@@ -112,21 +112,24 @@ async function getJobForUser(id, userId) {
 }
 
 async function recoverJobs() {
-  await run("UPDATE paper_lint_jobs SET status = 'pending', updated_at = ? WHERE status = 'running'",
-    [new Date().toISOString()]);
-  return all("SELECT id FROM paper_lint_jobs WHERE status = 'pending' ORDER BY rowid");
+  return withTransaction(async tx => {
+    await tx.run("UPDATE paper_lint_jobs SET status = 'pending', updated_at = ? WHERE status = 'running'",
+      [new Date().toISOString()]);
+    return tx.all("SELECT id FROM paper_lint_jobs WHERE status = 'pending' ORDER BY rowid");
+  });
 }
 
 async function claimJob(id) {
   const now=new Date().toISOString();
-  const changed = await run("UPDATE paper_lint_jobs SET status = 'running', attempts = attempts + 1, updated_at = ?, started_at = ? WHERE id = ? AND status = 'pending'",
-    [now,now,id]);
+  const changed = await withTransaction(tx => tx.run("UPDATE paper_lint_jobs SET status = 'running', attempts = attempts + 1, updated_at = ?, started_at = ? WHERE id = ? AND status = 'pending'",
+    [now,now,id]));
   return changed.changes > 0;
 }
 
 async function updateProgress(id, progress) {
-  await run("UPDATE paper_lint_jobs SET progress_json = ?, updated_at = ? WHERE id = ? AND status = 'running'",
-    [JSON.stringify(progress || null), new Date().toISOString(), id]);
+  const progressJson = JSON.stringify(progress || null);
+  await withTransaction(tx => tx.run("UPDATE paper_lint_jobs SET progress_json = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+    [progressJson, new Date().toISOString(), id]));
 }
 
 async function completeJob(id, reportId) {
@@ -147,16 +150,20 @@ async function completeJob(id, reportId) {
 }
 
 async function cancelJobForUser(id, userId) {
-  const now = new Date().toISOString();
-  // Retain the existing terminal-state CHECK while recording cancellation explicitly.
-  await run("UPDATE paper_lint_jobs SET status = 'failed', cancelled_at = ?, error_message = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('pending','running')",
-    [now, now, id, userId]);
-  return get('SELECT * FROM paper_lint_jobs WHERE id = ? AND user_id = ?', [id, userId]);
+  // Serialize cancellation with other work on the shared connection so an
+  // unrelated transaction cannot roll back an acknowledged cancellation.
+  return withTransaction(async tx => {
+    const now = new Date().toISOString();
+    // Retain the existing terminal-state CHECK while recording cancellation explicitly.
+    await tx.run("UPDATE paper_lint_jobs SET status = 'failed', cancelled_at = ?, error_message = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND status IN ('pending','running')",
+      [now, now, id, userId]);
+    return tx.get('SELECT * FROM paper_lint_jobs WHERE id = ? AND user_id = ?', [id, userId]);
+  });
 }
 
 async function failJob(id, message) {
-  await run("UPDATE paper_lint_jobs SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ? AND status = 'running'",
-    [message, new Date().toISOString(), id]);
+  await withTransaction(tx => tx.run("UPDATE paper_lint_jobs SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ? AND status = 'running'",
+    [message, new Date().toISOString(), id]));
 }
 
 module.exports = { createJob, requireTrustedBatchOwner, markTrustedBatchStarted, getJob, getJobIdForRequest, getJobForUser, recoverJobs, claimJob, updateProgress, completeJob, cancelJobForUser, failJob, publicJob };
