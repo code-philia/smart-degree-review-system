@@ -204,7 +204,7 @@ def test_english_abstract_with_chinese_heading_reaches_semantic_rule(monkeypatch
     assert facts['chinese_abstract'] == chinese
     assert facts['english_abstract'] == english
     assert facts['locations']['english_abstract']['page_number'] == 2
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         assert chinese in messages[0]['content'] and english in messages[0]['content']
         return {'from_chinese': [{'source_id': 1, 'target_ids': [1], 'status': 'matched'}],
                 'from_english': [{'source_id': 1, 'target_ids': [1], 'status': 'matched'}]}, {'input_tokens': 1, 'output_tokens': 1}

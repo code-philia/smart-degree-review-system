@@ -47,6 +47,23 @@ export function referenceResourceMessage(run) {
   return `检索资源暂不可用：${cause}，部分参考文献未完成核验，请稍后重试。`;
 }
 
+/** Report coverage for these two rules, including results saved before automatic recovery. */
+export function semanticCoverageMessage(run) {
+  const typo = run.rule_id === 'typo_detection_check';
+  const abstract = run.rule_id === 'bilingual_abstract_consistency_check';
+  if (!typo && !abstract) return null;
+  const partial = abstract && run.execution_status === 'completed' && run.params?.validation_incomplete === true;
+  if (!partial && run.execution_status !== 'error') return null;
+  const message = run.message || '';
+  if (!partial && !/API 调用暂时繁忙|当前规则暂时无法完成|API 响应超时|尚未核实|^正文错别字检测尚未完成。/.test(message)) return null;
+  if (abstract) return '中英文摘要有尚未核实的内容。报告仅列出已核实的结果。';
+  const { chunk_count: total, completed_chunk_count: done } = run.params || {};
+  if (Number.isInteger(total) && Number.isInteger(done) && done >= 0 && done < total) {
+    return `正文共 ${total} 个分块，已核查 ${done} 个。其余分块尚未核实。`;
+  }
+  return '正文错别字检测尚未完成。报告仅列出已核实的结果。';
+}
+
 export function isGenericExecutionWarning(run) {
   if (run.rule_id === 'reference_verification_check' && run.execution_status === 'completed'
       && run.params?.reference_verification) return false;
@@ -165,18 +182,23 @@ export function displayedReportSummary(result) {
   };
 }
 
-/** Response-only retirement projection; canonical result data is never changed. */
+/** Project the stored result for display without editing the canonical record. */
 export function visiblePaperLintResult(result) {
   if (!result) return result;
   const originalRuns = array(result.rule_runs);
-  const runs = originalRuns.filter(run => !isRetiredPaperLintRule(run.rule_id));
+  const runs = originalRuns.filter(run => !isRetiredPaperLintRule(run.rule_id)).map(run => {
+    const message = semanticCoverageMessage(run);
+    return message && message !== run.message ? { ...run, message } : run;
+  });
   const metadataIds = [
     ...array(result.finding_reviews).map(item => item.rule_id),
     ...array(result.completed_rule_ids), ...array(result.total_rule_ids),
     ...array(result.document_validation?.skipped_rule_ids),
     ...Object.entries(result.incremental || {}).flatMap(([key, value]) => key.endsWith('_rule_ids') ? array(value) : []),
   ];
-  if (runs.length === originalRuns.length && !metadataIds.some(isRetiredPaperLintRule)) return result;
+  if (runs.length === originalRuns.length && !metadataIds.some(isRetiredPaperLintRule)) {
+    return runs.some((run, i) => run !== originalRuns[i]) ? { ...result, rule_runs: runs } : result;
+  }
   const next = { ...result, rule_runs: runs };
   const summary = { ...result.summary,
     rule_count: runs.length,

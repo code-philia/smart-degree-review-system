@@ -8,6 +8,7 @@ from contextvars import copy_context
 import json
 import os
 import re
+import sqlite3
 import unicodedata
 import urllib.request
 import urllib.error
@@ -23,8 +24,10 @@ from pdf_evidence_locations import quote_rects as _quote_rects, quote_location, 
 from paper_compiler.frontend import build_paper
 from paper_compiler.campus_requests import campus_request
 from paper_compiler.semantic_cache import SemanticResponseCache
+from paper_compiler.semantic_schemas import campus_response_format
 from paper_compiler.abstract_metric_evidence import generic_metric_context, metric_evidence
 from paper_compiler.typo_spelling import manuscript_contrasts, discovery_hint
+from semantic_recovery import is_transient_failure, retry_transient_operation
 from paper_compiler.storage import json_bytes
 from paper_compiler.account_credit import bill_model_request, billing_rule
 from paper_compiler.timeout_recovery import (new_retry_state, read_timeout_retry, recover_typo_chunk,
@@ -129,7 +132,7 @@ def _typo_json(content,contract):
 
 def request_json(messages: list[dict[str, str]], *, observer=None, response_contract=None,
                  _format_retry=False, _timeout_state=None, remaining_time=None,
-                 _output_limit=None) -> tuple[dict[str, Any], dict[str, int]]:
+                 _output_limit=None, alignment_counts=None, _object_only=False) -> tuple[dict[str, Any], dict[str, int]]:
     global _LAST_REQUEST_AT
     timeout_state=_timeout_state if _timeout_state is not None else new_retry_state()
     if remaining_time is not None:remaining_time()
@@ -169,6 +172,9 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
         # Match the campus compiler's extraction mode; numeric audits retain
         # their existing request contract and trace.
         payload['chat_template_kwargs'] = {'thinking': False}
+        if not _object_only:
+            contract = 'abstract-alignment' if alignment_counts is not None else response_contract
+            payload['response_format'] = campus_response_format(contract, alignment_counts=alignment_counts)
     cache = None
     cache_root = os.environ.get('SJTU_API_RESPONSE_CACHE_DIR', '').strip()
     if _provider in {'sjtu', 'siliconflow'} and observer is None and cache_root:
@@ -238,8 +244,22 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
                     wait_for_external_retry(error, remaining_time)
         raw = read_timeout_retry(dispatch,
                                  state=timeout_state,remaining_time=remaining_time,observer=observer)
+    except sqlite3.OperationalError as error:
+        # A lock after send may be in settlement or queue cleanup. Replaying a
+        # successful inference there would charge it twice.
+        error.request_not_sent = attempts == 0
+        raise
     except urllib.error.HTTPError as error:
         detail = error.read(2000).decode("utf-8", "replace")
+        if (error.code in (400, 422) and payload.get('response_format', {}).get('type') == 'json_schema'
+                and re.search(r'json.schema|response.format|guided.decoding', detail, re.I)
+                and re.search(r'not.supported|unsupported|invalid|not.allowed|not.permitted|not.implemented', detail, re.I)):
+            # A gateway that rejects this schema has not run inference. Keep local
+            # validation and recover just this call using its original JSON mode.
+            return request_json(messages, observer=observer, response_contract=response_contract,
+                                alignment_counts=alignment_counts, _object_only=True,
+                                _format_retry=_format_retry, _timeout_state=timeout_state,
+                                remaining_time=remaining_time, _output_limit=_output_limit)
         label = '校外' if _provider == 'siliconflow' else '校内'
         raise RuntimeError(f"{label} DeepSeek 请求失败（HTTP {error.code}）：{detail[:500]}") from error
     if observer:
@@ -275,7 +295,8 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
                 result, retried_usage = request_json(messages, observer=observer,
                     response_contract=response_contract, _format_retry=_format_retry if expand else True,
                     _output_limit=min(8192,output_limit*2) if expand else output_limit,
-                    _timeout_state=timeout_state,remaining_time=remaining_time)
+                    _timeout_state=timeout_state,remaining_time=remaining_time,
+                    alignment_counts=alignment_counts, _object_only=_object_only)
             except Exception as retried_error:
                 if response_contract=='typo-discovery' and getattr(error,'partial_typo_result',None):
                     retried_error.partial_typo_result=merge_typo_discoveries(
@@ -768,6 +789,29 @@ def _native_typo_input(ir):
     return filter_native_typo_ir(Path(source) if source else None, ir)
 
 
+def _request_typo_json(messages, *, response_contract):
+    partial = None
+
+    def request():
+        nonlocal partial
+        try:
+            result, usage = request_json(messages, response_contract=response_contract)
+        except Exception as error:
+            # A format-repair request can fail after its first answer supplied
+            # complete candidates. Keep them available to the source verifier.
+            previous = getattr(error, 'partial_typo_result', None)
+            if previous is not None:
+                partial = merge_typo_discoveries(partial, previous)
+            if partial is not None:
+                error.partial_typo_result = partial
+            raise
+        if partial is not None:
+            result = merge_typo_discoveries(partial, result)
+        return result, usage
+
+    return retry_transient_operation(request)
+
+
 def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_workers=None) -> dict[str, Any]:
     if max_workers is not None and (type(max_workers) is not int or not 1 <= max_workers <= 8):
         raise ValueError('typo workers must be an integer between 1 and 8')
@@ -794,7 +838,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
     completed_chunks = 0
     failed_chunks=[];split_chunks=[]
     def discover(chunk):
-        return recover_typo_chunk(chunk['model_text'],lambda text:request_json(
+        return recover_typo_chunk(chunk['model_text'],lambda text:_request_typo_json(
             [{'role':'user','content':typo_prompt(text, contrasts)}],response_contract='typo-discovery'))
     workers = max_workers if max_workers is not None else (8 if all(os.environ.get(name, '').strip() for name in
                        ('SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL')) else 4)
@@ -848,7 +892,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                     # separate constrained call may repair only those fields;
                     # it cannot create a candidate outside this exact context.
                     try:
-                        repaired, repaired_usage = request_json([{
+                        repaired, repaired_usage = _request_typo_json([{
                             "role": "user",
                             "content": typo_field_repair_prompt(
                                 original=raw_original,
@@ -923,7 +967,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                 # it can veto a plausible-looking but unsupported correction,
                 # while never manufacturing a new typo.
                 try:
-                    verification, verification_usage = request_json([{
+                    verification, verification_usage = _request_typo_json([{
                         "role": "user",
                         "content": typo_verification_prompt(
                             original=original,
@@ -1459,16 +1503,63 @@ def _alignment_full_context_review(alignment, chinese, english):
     return result, unresolved
 
 
-def _alignment_review_request(messages, audit, usage):
+class _AbstractResponseError(ValueError):
+    """The model response was received but could not be decoded."""
+
+
+def _request_abstract_json(messages, usage, **request_options):
+    """Count billed responses even when decoding or transport ultimately fails."""
     try:
-        return request_json(messages)
+        answer, used = retry_transient_operation(lambda: request_json(messages, **request_options))
     except Exception as error:
-        failed_usage = getattr(error, 'known_model_usage', {})
-        _alignment_audit_error(error, audit, {key: value + failed_usage.get(key,0) for key,value in usage.items()})
+        known = getattr(error, 'known_model_usage', None)
+        for key, value in (known or {}).items():
+            usage[key] = usage.get(key, 0) + value
+        if (isinstance(error, (json.JSONDecodeError, UnicodeDecodeError))
+                or isinstance(error, ValueError) and known is not None):
+            malformed = _AbstractResponseError(str(error))
+            malformed.known_model_usage = dict(usage)
+            raise malformed from error
+        error.known_model_usage = dict(usage)
         raise
+    for key, value in used.items():
+        usage[key] = usage.get(key, 0) + value
+    return answer
 
 
-def _recover_abstract_reviews(review, candidates, messages, chinese, english, audit, usage, wrap_aliases=None):
+def _abstract_review_problem(row, candidate, wrap_aliases, *, owned):
+    if not isinstance(row, dict) or row.get('verdict') not in (
+            'equivalent', 'detail_difference', 'uncertain', 'core_omission', 'partial_omission', 'contradiction'):
+        return 'invalid abstract review verdict'
+    verdict = row['verdict']
+    checks = row.get('fact_checks')
+    if checks is None and verdict != 'uncertain' and (owned or verdict in ('equivalent', 'detail_difference')):
+        return 'abstract equivalence or recovered review requires fact-level coverage evidence'
+    if checks is None:
+        return None
+    if not isinstance(checks, list) or not checks:
+        return 'invalid abstract fact coverage'
+    # Rows with mixed evidence still go through per-fact verification, which
+    # retains their independently supported findings and records invalid facts.
+    problem = 'invalid abstract fact check'
+    for check in checks:
+        if not isinstance(check, dict):
+            continue
+        quote = check.get('source_quote')
+        if not isinstance(quote, str) or not (_grounded_abstract_quote(quote, [candidate['source_sentence']], wrap_aliases)
+                or _expanded_abstract_quote(quote, candidate['source_sentence'])):
+            problem = 'abstract fact check has invalid source evidence'
+        elif check.get('relation') not in ('covered', 'contradiction', 'missing', 'uncertain', 'partial', 'partial_omission'):
+            problem = 'invalid abstract fact relation'
+        elif check.get('relation') == 'missing' and check.get('target_quote'):
+            problem = 'missing abstract fact cannot have target evidence'
+        else:
+            return None
+    return problem
+
+
+def _recover_abstract_reviews(review, candidates, messages, chinese, english, unresolved_scope, usage,
+                              wrap_aliases=None, batch_error=None):
     """Keep valid batch answers; verify missing jobs individually with owned IDs."""
     rows = review.get('reviews') if isinstance(review, dict) else None
     expected = {c['candidate_id'] for c in candidates}
@@ -1477,52 +1568,66 @@ def _recover_abstract_reviews(review, candidates, messages, chinese, english, au
         cid = row.get('candidate_id') if isinstance(row, dict) else None
         if isinstance(cid,str) and cid in expected:
             grouped.setdefault(cid, []).append(row)
-    if (isinstance(rows,list) and len(rows)==len(expected)
-            and len(grouped)==len(expected) and all(len(v)==1 for v in grouped.values())):
-        return rows, None
-    accepted = {cid:values[0] for cid,values in grouped.items() if len(values)==1}
+    accepted = {}
     recovery = dict(status='started',attempts=0,initial_record_count=len(rows) if isinstance(rows,list) else 0,
-                    recovered_candidate_ids=[],raw_responses=[])
+                    recovered_candidate_ids=[],failed_candidate_ids=[],raw_responses=[])
     prefix = messages[0]['content'].rsplit('\n候选：\n',1)[0]
     for candidate in candidates:
         cid = candidate['candidate_id']
-        if cid in accepted:
-            continue
         targets = english if candidate['direction']=='from_chinese' else chinese
+        entries = grouped.get(cid, [])
+        problem = 'missing or duplicate abstract review'
+        if len(entries) == 1:
+            row = entries[0]
+            problem = _abstract_review_problem(row, candidate, wrap_aliases, owned=cid in unresolved_scope)
+            tids = row.get('target_ids', candidate['target_ids'])
+            if cid not in unresolved_scope and (not isinstance(tids, list)
+                    or any(type(i) is not int or not 1 <= i <= len(targets) for i in tids)):
+                problem = 'invalid reviewed abstract target'
+            if not problem:
+                accepted[cid] = row
+                continue
+        initial_problem = problem if len(entries) == 1 else None
         scope = {**candidate,'target_ids':list(range(1,len(targets)+1)), 'target_sentences':targets}
         prompt = (prefix + '\n本请求只核验下面这一条实际源句，对照完整目标摘要逐项检查事实。'
                   '只返回一个review对象（verdict、missing_in、source_fact、target_fact、fact_checks、reason），'
-                  '不要reviews数组，不要candidate_id或target_ids；任务标识和比较范围由程序绑定。'
-                  '\n候选：\n' + json.dumps([scope],ensure_ascii=True))
-        recovery['attempts'] += 1
-        try:
-            answer, used = _alignment_review_request([{'role':'user','content':prompt}], audit, usage)
-            for key in usage:
-                usage[key] += used[key]
-            recovery['raw_responses'].append(dict(candidate_id=cid,response=json.loads(json.dumps(answer,ensure_ascii=True))))
-            if isinstance(answer,dict) and 'reviews' in answer:
-                entries = answer['reviews']
-                answer = entries[0] if isinstance(entries,list) and len(entries)==1 else None
-            if not isinstance(answer,dict) or not isinstance(answer.get('verdict'),str):
-                raise ValueError('invalid single abstract review')
-            if answer['verdict']!='uncertain':
-                checks = answer.get('fact_checks')
-                if (not isinstance(checks,list) or not checks or any(
-                        not isinstance(check,dict) or not str(check.get('source_quote') or '').strip()
-                        or not isinstance(check['source_quote'],str)
-                        or not (_grounded_abstract_quote(check['source_quote'], [candidate['source_sentence']], wrap_aliases)
-                                or _expanded_abstract_quote(check['source_quote'], candidate['source_sentence']))
-                        for check in checks)):
-                    raise ValueError('single abstract review requires evidence from its assigned source')
-            accepted[cid] = {**answer,'candidate_id':cid,
-                             'target_ids':[] if answer['verdict']=='core_omission' else scope['target_ids']}
-            recovery['recovered_candidate_ids'].append(cid)
-        except Exception as error:
-            error.review_recovery = {**recovery,'status':'failed'}
-            _alignment_audit_error(error,audit,usage)
-            raise
-    recovery['status'] = 'completed'
-    return [accepted[c['candidate_id']] for c in candidates], recovery
+                  '不要reviews数组，不要candidate_id或target_ids；任务标识和比较范围由程序绑定。')
+        # A transport outage already used its retry budget on this batch. A
+        # malformed answer, on the other hand, can be reduced to one real job.
+        if batch_error and not isinstance(batch_error, _AbstractResponseError):
+            problem = type(batch_error).__name__
+        else:
+            for attempt in range(2):
+                correction = ('\n上次单项复核无效，请按约定重新输出并逐字引用原句。校验错误：' + problem
+                              if attempt else '')
+                packet = prompt + correction + '\n候选：\n' + json.dumps([scope], ensure_ascii=True)
+                recovery['attempts'] += 1
+                try:
+                    answer = _request_abstract_json([{'role': 'user', 'content': packet}], usage)
+                except Exception as error:
+                    problem = type(error).__name__
+                    if isinstance(error, _AbstractResponseError):
+                        continue
+                    if is_transient_failure(error) or isinstance(error, TimeoutError):
+                        break
+                    raise
+                recovery['raw_responses'].append(dict(candidate_id=cid, response=answer))
+                if isinstance(answer, dict) and 'reviews' in answer:
+                    entries = answer['reviews']
+                    answer = entries[0] if isinstance(entries, list) and len(entries) == 1 else None
+                problem = _abstract_review_problem(answer, candidate, wrap_aliases, owned=True)
+                if not problem:
+                    accepted[cid] = {**answer, 'candidate_id': cid,
+                                     'target_ids': [] if answer['verdict']=='core_omission' else scope['target_ids']}
+                    recovery['recovered_candidate_ids'].append(cid)
+                    break
+        if cid not in accepted:
+            recovery['failed_candidate_ids'].append(cid)
+            accepted[cid] = dict(candidate_id=cid, verdict='uncertain', recovery_error=initial_problem or problem)
+    if not recovery['failed_candidate_ids'] and not recovery['attempts']:
+        return list(accepted.values()), None
+    recovery['status'] = 'partial' if recovery['failed_candidate_ids'] else 'completed'
+    return list(accepted.values()), recovery
 
 
 def _bind_abstract_effects(checks, phrases):
@@ -1750,15 +1855,13 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         messages = [{'role':'user','content': prompt + json.dumps(dict(jobs=jobs,target_sentences=targets),ensure_ascii=False)}]
         audit['attempts'] += 1
         try:
-            answer, used = request_json(messages)
-            for key in usage:
-                usage[key] += used.get(key,0)
+            answer = _request_abstract_json(messages, usage)
         except Exception as error:
-            for key in usage:
-                usage[key] += getattr(error,'known_model_usage',{}).get(key,0)
+            if not (isinstance(error, (_AbstractResponseError, TimeoutError)) or is_transient_failure(error)):
+                raise
             audit['error_type'] = type(error).__name__
             responses.append(None)
-            return {}
+            return {} if isinstance(error, _AbstractResponseError) else None
         responses.append(answer)
         rows = answer.get(field) if isinstance(answer, dict) else None
         grouped={}
@@ -1794,7 +1897,7 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
             quote = ''
         reviewed = reviews[job['review_index']]
         check = reviewed['fact_checks'][job['fact_index']]
-        if job.get('full_abstract_recheck') and relation == 'missing':
+        if (job.get('full_abstract_recheck') or absence_checked) and relation == 'missing':
             excerpt = row.get('missing_source_quote')
             closest = row.get('closest_target_key')
             closest = short.get(closest,closest) if isinstance(closest,str) else None
@@ -1838,10 +1941,14 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         for start in range(0,len(direction_jobs),batch_size):
             batch=direction_jobs[start:start+batch_size]
             grouped=request_batch(batch,instruction,'repairs',responses)
+            if grouped is None:
+                continue
             for job in batch:
                 rows=grouped.get(job['fact_id'],[])
-                if len(rows)==1 and not apply_row(job,rows[0]) and (job.get('full_abstract_recheck') or job['fact_id'] in topic_conflict_ids):
-                    retry.append(job)
+                if len(rows)==1 and apply_row(job,rows[0]):
+                    continue
+                retry.append(job)
+                if len(rows)==1:
                     target_key=rows[0].get('target_key')
                     if rows[0].get('relation')=='covered' and isinstance(target_key,str) and target_key in short_maps[direction]:
                         first_covered_targets[job['fact_id']]=target_key
@@ -1863,7 +1970,7 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         audit['target_only_recovery']=attempts
         for direction,batch in retry_by_direction.items():
             attempts['requested_fact_ids'].extend(job['fact_id'] for job in batch)
-            grouped=request_batch(batch,selection_prompt,'choices',attempts['raw_responses'])
+            grouped=request_batch(batch,selection_prompt,'choices',attempts['raw_responses']) or {}
             for job in batch:
                 rows=grouped.get(job['fact_id'],[])
                 if len(rows)!=1:
@@ -1948,7 +2055,14 @@ def _run_aligned_abstract(ir, facts):
         '以下为结构示例，实际必须覆盖两侧所有编号：'
         '{"from_chinese":[{"source_id":1,"target_ids":[1],"status":"matched"}],'
         '"from_english":[{"source_id":1,"target_ids":[1],"status":"matched"}]}。\n' + alignment_context)}]
-    alignment, usage = request_json(alignment_messages)
+    alignment_options = {'alignment_counts': (len(chinese), len(english))}
+    usage = {}
+    try:
+        alignment = _request_abstract_json(alignment_messages, usage, **alignment_options)
+    except _AbstractResponseError:
+        # The existing alignment repair can reconstruct both directions from
+        # the original numbered sentences even if no JSON object was decoded.
+        alignment = None
     raw_alignment = json.loads(json.dumps(alignment,ensure_ascii=True))
     alignment_repair = None
     try:
@@ -1989,31 +2103,30 @@ def _run_aligned_abstract(ir, facts):
         audit = {'attempts': 1, 'status': 'started', 'initial_error': str(initial_error)[:300],
                  'total_errors': feedback['total_errors'], 'omitted_errors': feedback['omitted_errors'],
                  'strategy': 'grounded_target_selection' if repair_rows else 'full_alignment'}
-        repair_usage_recorded = False
+        repair_error = None
         try:
-            repaired, used = request_json(alignment_messages + [
+            repaired = _request_abstract_json(alignment_messages + [
                 {'role': 'assistant', 'content': json.dumps(alignment, ensure_ascii=True)},
                 {'role': 'user', 'content': json.dumps(feedback, ensure_ascii=True, separators=(',', ':'))},
-            ])
-            for key in usage:
-                usage[key] += used[key]
-            repair_usage_recorded = True
-            grounded_pairs = ()
-            if repair_rows:
-                # Rows independently matched using quoted evidence or content
-                # keys have already been rechecked for index displacement.
-                if isinstance(repaired, dict) and isinstance(repaired.get('repairs'), list):
-                    grounded_pairs = {(r['direction'], r['source_id']) for r in repair_rows}
-                repaired = _grounded_alignment_target_repair(repaired, alignment, repair_rows, chinese, english)
-            candidates = _alignment_candidates(repaired, chinese, english, grounded_pairs=grounded_pairs)
-        except Exception as repair_error:
-            if not repair_usage_recorded:
-                known = getattr(repair_error,'known_model_usage',{})
-                for key in usage:
-                    usage[key] += known.get(key,0)
-            if not isinstance(repair_error,(ValueError,TypeError)):
-                _alignment_audit_error(repair_error,{**audit,'status':'failed'},usage)
-                raise
+            ], usage, **({} if repair_rows else alignment_options))
+        except _AbstractResponseError as error:
+            repair_error = error
+        except Exception as error:
+            _alignment_audit_error(error, {**audit, 'status':'failed'}, usage)
+            raise
+        else:
+            try:
+                grounded_pairs = ()
+                if repair_rows:
+                    # Content keys or complete target quotes independently
+                    # verify the index displacement of these rows.
+                    if isinstance(repaired, dict) and isinstance(repaired.get('repairs'), list):
+                        grounded_pairs = {(r['direction'], r['source_id']) for r in repair_rows}
+                    repaired = _grounded_alignment_target_repair(repaired, alignment, repair_rows, chinese, english)
+                candidates = _alignment_candidates(repaired, chinese, english, grounded_pairs=grounded_pairs)
+            except (ValueError, TypeError) as error:
+                repair_error = error
+        if repair_error is not None:
             repaired, unresolved = _alignment_full_context_review(alignment,chinese,english)
             candidates = _alignment_candidates(repaired,chinese,english)
             audit.update(fallback_mode='full_context_semantic_review',unresolved_sources=unresolved,
@@ -2023,6 +2136,7 @@ def _run_aligned_abstract(ir, facts):
     reviews = []
     review_recovery = None
     raw_review_response = None
+    unresolved_scope = set(alignment_repair.get('unresolved_sources',[])) if alignment_repair else set()
     wrap_aliases = {}
     if candidates:
         for language, sentences in (('chinese', chinese), ('english', english)):
@@ -2094,17 +2208,23 @@ def _run_aligned_abstract(ir, facts):
             raw_batches = []
             for batch in batches:
                 review_messages = [{'role': 'user', 'content': review_instructions + json.dumps(batch, ensure_ascii=False)}]
-                review, used = _alignment_review_request(review_messages, alignment_repair, usage)
-                for key in usage:
-                    usage[key] += used[key]
+                batch_error = None
+                try:
+                    review = _request_abstract_json(review_messages, usage)
+                except Exception as error:
+                    if not (isinstance(error, (_AbstractResponseError, TimeoutError)) or is_transient_failure(error)):
+                        raise
+                    review, batch_error = None, error
                 raw_batches.append(json.loads(json.dumps(review, ensure_ascii=True)))
                 raw_review_response = raw_batches[0] if len(batches) == 1 else raw_batches
                 batch_reviews, recovery = _recover_abstract_reviews(review, batch, review_messages,
-                    chinese, english, alignment_repair, usage, wrap_aliases)
+                    chinese, english, unresolved_scope, usage, wrap_aliases, batch_error)
                 reviews.extend(batch_reviews)
                 if recovery and review_recovery:
-                    for key in ('recovered_candidate_ids', 'raw_responses'):
+                    for key in ('recovered_candidate_ids', 'failed_candidate_ids', 'raw_responses'):
                         review_recovery[key].extend(recovery[key])
+                    if recovery['failed_candidate_ids']:
+                        review_recovery['status'] = 'partial'
                     for key in ('attempts', 'initial_record_count'):
                         review_recovery[key] += recovery[key]
                 elif recovery:
@@ -2118,9 +2238,10 @@ def _run_aligned_abstract(ir, facts):
             review_error.raw_review_batch = raw_review_response
             raise
     raw_reviews = json.loads(json.dumps(reviews, ensure_ascii=True))
-    validation_diagnostics = []
+    failed_scope = set(review_recovery['failed_candidate_ids']) if review_recovery else set()
+    validation_diagnostics = [dict(candidate_id=r['candidate_id'], stage='review_recovery', reason=r['recovery_error'])
+                              for r in reviews if r['candidate_id'] in failed_scope]
     lookup = {r['candidate_id']:r for r in candidates}
-    unresolved_scope = set(alignment_repair.get('unresolved_sources',[])) if alignment_repair else set()
     recovered_scope = set(review_recovery['recovered_candidate_ids']) if review_recovery else set()
     strict_scope = unresolved_scope | recovered_scope | {r['candidate_id'] for r in candidates
                     if r['status'] == 'requires_review' or r.get('focus_facts')}
@@ -2132,10 +2253,14 @@ def _run_aligned_abstract(ir, facts):
         original=review.get('fact_checks')
         original_conflicts[cid]={f'{cid}:fact:{i}' for i,c in enumerate(original if isinstance(original,list) else [],1)
                                  if isinstance(c,dict) and c.get('relation')=='contradiction'}
+    # Every accepted review is bound to an actual source sentence. Repair
+    # untraceable target quotes for ordinary batch answers on that basis too.
+    checked_candidates = [c for c in candidates if c['candidate_id'] not in failed_scope]
     reviews, fact_evidence_recovery = _recover_abstract_target_evidence(
-        reviews, candidates, chinese, english, strict_scope, usage, wrap_aliases)
+        reviews, checked_candidates, chinese, english, lookup.keys() - failed_scope, usage, wrap_aliases)
     if fact_evidence_recovery:
         strict_scope.update(fact_evidence_recovery.get('semantic_candidate_ids', []))
+        strict_scope.update(fid.rsplit(':fact:', 1)[0] for fid in fact_evidence_recovery['requested_fact_ids'])
     strict_scope.update(topic_reviews)
     resolved_ids=set((fact_evidence_recovery or {}).get('resolved_fact_ids',[]))
     mismatches, seen = [], {}
@@ -2313,7 +2438,7 @@ def _run_aligned_abstract(ir, facts):
     return dict(rule_run_id=f'run_{rule_id}',rule_id=rule_id,severity='info' if only_hints else 'warning',
         execution_status='completed',evidence_mode='derived',
         outcome='issues_found' if findings else ('inconclusive' if validation_diagnostics else 'passed'),
-        message=('摘要对照已完成，部分候选的证据暂未核实。已保留核实通过的结果；可稍后重新检测。'
+        message=('中英文摘要有尚未核实的内容。报告仅列出已核实的结果。'
                  if validation_diagnostics else None),findings=findings,model_usage=usage,
         params=dict(comparison_mode='full_sentence_alignment_v5.5',alignment=alignment,
                     **({'alignment_repair': alignment_repair} if alignment_repair else {}),

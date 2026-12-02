@@ -1,0 +1,280 @@
+import json
+import sys
+from concurrent.futures import CancelledError
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import run_bilingual_semantic_lint as lint
+
+
+def paper(size):
+    chinese = [f'中文事实{i}。' for i in range(1, size + 1)]
+    english = [f'English fact {i}.' for i in range(1, size + 1)]
+    facts = dict(chinese_abstract=''.join(chinese), english_abstract=' '.join(english))
+    alignment = {
+        direction: [dict(source_id=i, target_ids=[i], status=status) for i in range(1, size + 1)]
+        for direction, status in [('from_chinese', 'partial'), ('from_english', 'matched')]
+    }
+    return facts, alignment
+
+
+def review(job, relation='covered'):
+    return dict(candidate_id=job['candidate_id'], verdict='equivalent', target_ids=[job['source_id']],
+                fact_checks=[dict(source_quote=job['source_sentence'], relation=relation,
+                                  target_quote=f"English fact {job['source_id']}.")])
+
+
+def broken_json():
+    error = ValueError('DeepSeek response must be a JSON object')
+    error.known_model_usage = dict(input_tokens=7, output_tokens=11)
+    return error
+
+
+def test_invalid_initial_json_recovers_alignment_and_keeps_usage(monkeypatch):
+    facts, alignment = paper(1)
+    alignment['from_chinese'][0]['status'] = 'matched'
+    calls = []
+
+    def model(messages, *, alignment_counts=None):
+        calls.append(messages)
+        if len(calls) == 1:
+            raise broken_json()
+        return alignment, dict(input_tokens=2, output_tokens=3)
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    result = lint._run_aligned_abstract({}, facts)
+    assert result['outcome'] == 'passed'
+    assert len(calls) == 2 and calls[1] != calls[0]
+    assert result['model_usage'] == dict(input_tokens=9, output_tokens=14)
+
+
+@pytest.mark.parametrize('invalid', ['json', 'schema', 'verdict', 'evidence'])
+def test_failed_batch_and_single_recover_without_repeating_completed_jobs(monkeypatch, invalid):
+    facts, alignment = paper(8)
+    batches, singles = [], []
+    first_prompt = None
+
+    def model(messages, *, alignment_counts=None):
+        nonlocal first_prompt
+        prompt = messages[0]['content']
+        usage = dict(input_tokens=2, output_tokens=3)
+        if '候选：\n' not in prompt:
+            return alignment, usage
+        jobs = json.loads(prompt.split('\n候选：\n')[-1])
+        ids = [j['source_id'] for j in jobs]
+        if len(jobs) > 1:
+            batches.append(ids)
+            if ids[0] == 1:
+                return {'reviews': [review(j) for j in jobs]}, usage
+            if invalid == 'json':
+                raise broken_json()
+            if invalid == 'schema':
+                return {'reviews': 'invalid'}, usage
+            invalid_row = review(jobs[1])
+            if invalid == 'verdict':
+                invalid_row['verdict'] = ['invented']
+            else:
+                invalid_row['fact_checks'][0]['source_quote'] = '源摘要没有这句话'
+            return {'reviews': [review(jobs[0]), invalid_row]}, usage
+        singles.append(ids[0])
+        if ids == [8] and first_prompt is None:
+            first_prompt = messages
+            return {'verdict': 'invalid'}, usage
+        if ids == [8]:
+            assert messages != first_prompt
+        return review(jobs[0]), usage
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    result = lint._run_aligned_abstract({}, facts)
+    assert result['outcome'] == 'passed'
+    assert not result['params']['validation_incomplete']
+    assert batches == [[1, 2, 3, 4, 5, 6], [7, 8]]
+    assert singles == ([7, 8, 8] if invalid in ('json', 'schema') else [8, 8])
+    requests = 3 + len(singles)
+    assert result['model_usage'] == dict(input_tokens=2 * requests + (5 if invalid == 'json' else 0),
+                                         output_tokens=3 * requests + (8 if invalid == 'json' else 0))
+
+
+@pytest.mark.parametrize('verified_conflict', [True, False])
+def test_unrecoverable_candidate_keeps_siblings_and_later_batches(monkeypatch, verified_conflict):
+    facts, alignment = paper(8)
+    singles = []
+
+    def model(messages, *, alignment_counts=None):
+        prompt = messages[0]['content']
+        if '候选：\n' not in prompt:
+            return alignment, {}
+        jobs = json.loads(prompt.split('\n候选：\n')[-1])
+        if len(jobs) > 1:
+            return {'reviews': [review(j, 'contradiction' if verified_conflict and j['source_id'] == 8 else 'covered')
+                                for j in jobs if j['source_id'] != 3]}, {}
+        singles.append(jobs[0]['source_id'])
+        raise broken_json()
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    result = lint._run_aligned_abstract({}, facts)
+    assert singles == [3, 3]
+    assert result['model_usage'] == dict(input_tokens=14, output_tokens=22)
+    assert result['outcome'] == ('issues_found' if verified_conflict else 'inconclusive')
+    assert bool(result['findings']) == verified_conflict
+    if verified_conflict:
+        assert 'English fact 8' in result['findings'][0]['message']
+    assert result['params']['validation_incomplete']
+    assert result['params']['review_recovery']['failed_candidate_ids'] == ['from_chinese:3']
+    assert len(result['params']['candidate_reviews']) == 8
+
+
+def test_evidence_request_cancellation_propagates(monkeypatch):
+    facts, alignment = paper(1)
+    calls = []
+
+    def model(messages, *, alignment_counts=None):
+        calls.append(messages)
+        if len(calls) == 1:
+            return alignment, {}
+        if len(calls) == 2:
+            job = json.loads(messages[0]['content'].split('\n候选：\n')[-1])[0]
+            row = review(job, 'missing')
+            row['fact_checks'][0]['target_quote'] = ''
+            return {'reviews': [row]}, {}
+        raise CancelledError('detection cancelled')
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    with pytest.raises(CancelledError):
+        lint._run_aligned_abstract({}, facts)
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize('failure', ['omitted', 'duplicate', 'json'])
+def test_evidence_recovery_only_requests_unverified_fact_ids(monkeypatch, failure):
+    facts, alignment = paper(2)
+    requested = []
+
+    def model(messages, *, alignment_counts=None):
+        prompt = messages[0]['content']
+        if '\n候选：\n' in prompt:
+            jobs = json.loads(prompt.split('\n候选：\n')[-1])
+            rows = [review(j, 'missing') for j in jobs]
+            for row in rows:
+                row['fact_checks'][0]['target_quote'] = ''
+            return {'reviews': rows}, {}
+        if not prompt.startswith(('重新核实', '目标侧闭集复核')):
+            return alignment, {}
+        jobs = json.loads(prompt.split('\n')[-1])['jobs']
+        requested.append([j['fact_id'] for j in jobs])
+        if len(requested) == 1:
+            if failure == 'json':
+                raise broken_json()
+            first = dict(fact_id=jobs[0]['fact_id'], relation='covered', target_key='T1')
+            second = dict(fact_id=jobs[1]['fact_id'], relation='covered', target_key='T2')
+            return {'repairs': [first] if failure == 'omitted' else [first, second, second]}, {}
+        return {'choices': [dict(fact_id=j['fact_id'], relation='covered',
+                                 choice='T1' if '中文事实1' in j['source_quote'] else 'T2') for j in jobs]}, {}
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    result = lint._run_aligned_abstract({}, facts)
+    assert result['outcome'] == 'passed'
+    both = ['from_chinese:1:fact:1', 'from_chinese:2:fact:1']
+    assert requested == [both, both if failure == 'json' else [both[1]]]
+    assert result['params']['fact_evidence_recovery']['status'] == 'completed'
+
+
+@pytest.mark.parametrize('error_type, attempts', [(ConnectionError, 3), (TimeoutError, 1)])
+def test_exhausted_transport_keeps_valid_review_batches(monkeypatch, error_type, attempts):
+    facts, alignment = paper(8)
+    batches = []
+
+    def model(messages, *, alignment_counts=None):
+        text = messages[0]['content']
+        if '\n候选：\n' not in text:
+            return alignment, dict(input_tokens=1, output_tokens=2)
+        jobs = json.loads(text.split('\n候选：\n')[-1])
+        batches.append([j['source_id'] for j in jobs])
+        if jobs[0]['source_id'] == 7:
+            error = error_type('provider busy')
+            error.known_model_usage = dict(input_tokens=3, output_tokens=4)
+            raise error
+        return {'reviews': [review(j, 'contradiction' if j['source_id'] == 1 else 'covered') for j in jobs]}, {}
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    monkeypatch.setattr('semantic_recovery.time.sleep', lambda _: None)
+    result = lint._run_aligned_abstract({}, facts)
+    assert result['outcome'] == 'issues_found' and result['params']['validation_incomplete']
+    assert 'English fact 1' in result['findings'][0]['message']
+    assert result['model_usage'] == dict(input_tokens=1 + 3 * attempts, output_tokens=2 + 4 * attempts)
+    assert batches == [[1, 2, 3, 4, 5, 6]] + [[7, 8]] * attempts
+
+
+def test_invalid_provider_configuration_does_not_trigger_alignment_repair(monkeypatch):
+    facts, _ = paper(1)
+    calls = []
+
+    def model(messages, *, alignment_counts=None):
+        calls.append(messages)
+        raise ValueError('校外模型配置不可用')
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    with pytest.raises(ValueError, match='校外模型配置不可用'):
+        lint._run_aligned_abstract({}, facts)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('relation, outcome', [
+    ('covered', 'passed'), ('uncertain', 'inconclusive'), ('unsupported_omission', 'inconclusive')
+])
+def test_bad_target_quote_in_regular_batch_rechecks_only_that_fact(monkeypatch, relation, outcome):
+    facts, alignment = paper(2)
+    requested = []
+
+    def model(messages, *, alignment_counts=None):
+        prompt = messages[0]['content']
+        if '\n候选：\n' in prompt:
+            jobs = json.loads(prompt.split('\n候选：\n')[-1])
+            first, second = [review(j) for j in jobs]
+            second['fact_checks'][0]['target_quote'] = 'An unsupported paraphrase.'
+            return {'reviews': [first, second]}, {}
+        if not prompt.startswith(('重新核实', '目标侧闭集复核')):
+            return alignment, {}
+        jobs = json.loads(prompt.split('\n')[-1])['jobs']
+        if prompt.startswith('目标侧闭集复核'):
+            return {'choices': [dict(fact_id=j['fact_id'], choice='NOT_STATED') for j in jobs]}, {}
+        requested.extend(j['fact_id'] for j in jobs)
+        return {'repairs': [dict(fact_id=j['fact_id'], relation=relation,
+                                 target_key='T2' if relation == 'covered' else None) for j in jobs]}, {}
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    result = lint._run_aligned_abstract({}, facts)
+    assert requested == ['from_chinese:2:fact:1']
+    assert result['outcome'] == outcome
+
+
+@pytest.mark.parametrize('repair_mode', ['full_alignment', 'grounded_target_selection'])
+def test_only_full_alignment_requests_receive_both_sentence_counts(monkeypatch, repair_mode):
+    facts = dict(chinese_abstract='验证甲。验证乙。', english_abstract='We verify both.')
+    valid = dict(from_chinese=[dict(source_id=1, target_ids=[1], status='partial'),
+                               dict(source_id=2, target_ids=[1], status='matched')],
+                 from_english=[dict(source_id=1, target_ids=[1, 2], status='matched')])
+    options = []
+
+    def model(messages, **kwargs):
+        options.append(kwargs)
+        if len(options) == 1:
+            if repair_mode == 'full_alignment':
+                return {'from_chinese': [], 'from_english': []}, {}
+            return {**valid, 'from_chinese': [{**valid['from_chinese'][0], 'target_ids': [2]},
+                                              valid['from_chinese'][1]]}, {}
+        if len(options) == 2:
+            return valid, {}
+        jobs = json.loads(messages[0]['content'].split('\n候选：\n')[-1])
+        assert [j['candidate_id'] for j in jobs] == ['from_chinese:1']
+        return {'reviews': [dict(candidate_id='from_chinese:1', verdict='equivalent',
+                                 fact_checks=[dict(source_quote='验证甲', relation='covered',
+                                                   target_quote='We verify both.')])]}, {}
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    run = lint._run_aligned_abstract({}, facts)
+    assert run['outcome'] == 'passed'
+    counts = {'alignment_counts': (2, 1)}
+    assert options == [counts, counts if repair_mode == 'full_alignment' else {}, {}]

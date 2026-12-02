@@ -25,7 +25,7 @@ def omission_answer(messages, expected_quotes):
 
 
 def replay_with_omissions(replies, expected_quotes):
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         if messages[0]['content'].startswith('重新核实以下源事实'):
             return omission_answer(messages, expected_quotes),dict(input_tokens=1,output_tokens=1)
         return next(replies),dict(input_tokens=1,output_tokens=1)
@@ -188,7 +188,7 @@ def test_sentence_candidates_require_structured_full_review(monkeypatch,directio
         'missing_in':'english',
         'target_ids':[1] if verdict in {'contradiction','partial_omission'} else [],'reason':'独立结论完全缺失。'}]}])
     prompts=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         prompts.append(messages[0]['content'])
         if messages[0]['content'].startswith('重新核实以下源事实'):
             quote='本文提出可复用框架。' if direction=='from_chinese' else 'We propose a reusable framework.'
@@ -213,7 +213,7 @@ def test_sentence_candidates_require_structured_full_review(monkeypatch,directio
 def test_reordered_and_merged_sentence_mapping_needs_no_review(monkeypatch):
     lint=module()
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         return {'from_chinese':[{'source_id':1,'target_ids':[2],'status':'matched'},
                                {'source_id':2,'target_ids':[1,2],'status':'matched'}],
@@ -225,11 +225,12 @@ def test_reordered_and_merged_sentence_mapping_needs_no_review(monkeypatch):
     assert len(calls)==1
 
 
-def test_missing_sentence_alignment_is_technical_failure(monkeypatch):
+def test_missing_sentence_alignment_and_empty_reviews_remain_unverified(monkeypatch):
     lint=module()
-    monkeypatch.setattr(lint,'request_json',lambda _: ({'from_chinese':[], 'from_english':[]},{'input_tokens':1,'output_tokens':1}))
-    with pytest.raises(ValueError,match='invalid single abstract review'):
-        lint._run_semantic_rule({}, {'chinese_abstract':'方法有效。','english_abstract':'It works.'},'bilingual_abstract_consistency_check')
+    monkeypatch.setattr(lint,'request_json',lambda _, *, alignment_counts=None: ({'from_chinese':[], 'from_english':[]},{'input_tokens':1,'output_tokens':1}))
+    run = lint._run_semantic_rule({}, {'chinese_abstract':'方法有效。','english_abstract':'It works.'},'bilingual_abstract_consistency_check')
+    assert run['outcome'] == 'inconclusive'
+    assert run['params']['review_recovery']['failed_candidate_ids'] == ['from_chinese:1', 'from_english:1']
 
 
 def test_grounded_fact_conflict_survives_omissions_and_invalid_checks(monkeypatch):
@@ -282,13 +283,14 @@ def test_review_cannot_invent_candidates(monkeypatch):
     alignment={'from_chinese':[dict(source_id=1,status='missing',target_ids=[])],
                'from_english':[dict(source_id=1,status='matched',target_ids=[1])]}
     invented={'reviews':[dict(candidate_id='invented',accepted=True,verdict='core_omission')]}
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         return alignment if len(calls)==1 else invented,{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
-    with pytest.raises(ValueError,match='evidence from its assigned source'):
-        lint._run_semantic_rule({},dict(chinese_abstract='本文贡献。',english_abstract='A study.'),'bilingual_abstract_consistency_check')
-    assert len(calls)==3
+    run = lint._run_semantic_rule({},dict(chinese_abstract='本文贡献。',english_abstract='A study.'),'bilingual_abstract_consistency_check')
+    assert run['outcome'] == 'inconclusive' and not run['findings']
+    assert run['params']['review_recovery']['failed_candidate_ids'] == ['from_chinese:1']
+    assert len(calls)==4
 
 
 def test_explanation_explicitly_dismissing_difference_is_rejected():
@@ -320,7 +322,7 @@ def test_equivalence_without_fact_evidence_cannot_silently_pass(monkeypatch):
         {'from_chinese':[dict(source_id=1,status='partial',target_ids=[1])],
          'from_english':[dict(source_id=1,status='matched',target_ids=[1])]},
         {'reviews':[dict(candidate_id='from_chinese:1',verdict='equivalent',target_ids=[1],reason='大意相近。')]}])
-    monkeypatch.setattr(lint,'request_json',lambda _:(next(replies),dict(input_tokens=1,output_tokens=1)))
+    monkeypatch.setattr(lint,'request_json',lambda _, *, alignment_counts=None:(next(replies, {'verdict':'equivalent'}),dict(input_tokens=1,output_tokens=1)))
     result=lint._run_semantic_rule({},dict(chinese_abstract='设备受限。',english_abstract='Device constrained.'),'bilingual_abstract_consistency_check')
     assert result['execution_status']=='completed'
     assert result['outcome']=='inconclusive'
@@ -337,7 +339,7 @@ def test_all_covered_facts_suppress_inconsistent_omission_label(monkeypatch):
          'from_english':[dict(source_id=1,status='matched',target_ids=[1])]},
         {'reviews':[dict(candidate_id='from_chinese:1',verdict='partial_omission',missing_in='english',
             target_ids=[1],reason='措辞不同。',fact_checks=[dict(source_quote=zh,relation='covered',target_quote=en)])]}])
-    monkeypatch.setattr(lint,'request_json',lambda _:(next(replies),dict(input_tokens=1,output_tokens=1)))
+    monkeypatch.setattr(lint,'request_json',lambda _, *, alignment_counts=None:(next(replies),dict(input_tokens=1,output_tokens=1)))
     result=lint._run_semantic_rule({},dict(chinese_abstract=zh,english_abstract=en),'bilingual_abstract_consistency_check')
     assert result['findings']==[]
     assert result['params']['candidate_reviews'][0]['verdict']=='equivalent'
@@ -356,7 +358,12 @@ def test_invalid_fact_evidence_is_isolated_without_losing_verified_findings(monk
             dict(candidate_id='from_chinese:1',verdict='partial_omission',missing_in='english',target_ids=[1],reason='响应时间事实缺失。',fact_checks=checks),
             dict(candidate_id='from_chinese:2',verdict='core_omission',target_ids=[],reason='第二项缺失。',
                  fact_checks=[dict(source_quote='第二项结论',relation='missing',target_quote='The device is bandwidth constrained.')])]}])
-    monkeypatch.setattr(lint,'request_json',replay_with_omissions(replies,['使响应时间增长'] if include_valid else []))
+    replay = replay_with_omissions(replies,['使响应时间增长'] if include_valid else [])
+    def request(messages, *, alignment_counts=None):
+        if '本请求只核验下面这一条实际源句' in messages[0]['content']:
+            return {'verdict':'equivalent', 'fact_checks':[]}, dict(input_tokens=1,output_tokens=1)
+        return replay(messages)
+    monkeypatch.setattr(lint,'request_json',request)
     result=lint._run_semantic_rule({},dict(chinese_abstract='设备受到带宽限制，并使响应时间增长。第二项结论。',english_abstract='The device is bandwidth constrained.'),'bilingual_abstract_consistency_check')
     assert result['execution_status']=='completed'
     assert result['outcome']==('issues_found' if include_valid else 'inconclusive')
@@ -367,7 +374,7 @@ def test_invalid_fact_evidence_is_isolated_without_losing_verified_findings(monk
     assert len(diagnostics)==2
     assert any('invalid source evidence' in d['reason'] for d in diagnostics)
     assert any('missing abstract fact cannot have target evidence' in d['reason'] for d in diagnostics)
-    assert result['params']['raw_candidate_reviews'][0]['fact_checks'][0]['source_quote']=='模型改写出的不存在片段'
+    assert result['params']['raw_review_batch']['reviews'][0]['fact_checks'][0]['source_quote']=='模型改写出的不存在片段'
 
 
 
@@ -434,7 +441,7 @@ def test_alignment_contract_repair_receives_both_ranges_and_all_invalid_rows(mon
     bad['from_english'][0]['target_ids']=[3]
     bad['from_english'][1]['target_ids']=[0]
     original=copy.deepcopy(bad);calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         return (copy.deepcopy(bad),{'input_tokens':3,'output_tokens':5}) if len(calls)==1 else (copy.deepcopy(valid),{'input_tokens':7,'output_tokens':11})
     monkeypatch.setattr(lint,'request_json',request)
@@ -464,23 +471,26 @@ def test_alignment_repair_still_rejects_incomplete_or_invalid_second_output(monk
     elif drop=='duplicate': second['from_chinese'][1]['source_id']=1
     else: second=copy.deepcopy(bad)
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         return copy.deepcopy(bad if len(calls)==1 else second),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
-    with pytest.raises(ValueError) as error: lint._run_aligned_abstract({},facts)
-    assert len(calls)==4
-    assert error.value.alignment_repair['status']=='failed'
-    assert 'invalid abstract alignment target' in error.value.alignment_repair['initial_error']
+    run = lint._run_aligned_abstract({},facts)
+    assert len(calls)==5
+    assert run['outcome']=='inconclusive' and not run['findings']
+    assert run['params']['alignment_repair']['status']=='inconclusive_by_semantic_review'
+    assert 'invalid abstract alignment target' in run['params']['alignment_repair']['initial_error']
 
 
 @pytest.mark.parametrize('failure',[TimeoutError('controlled timeout'),RuntimeError('HTTP 429'),ConnectionError('controlled disconnect')])
 def test_alignment_transport_failure_does_not_trigger_contract_repair(monkeypatch,failure):
     lint=module();facts,_=_alignment_fixture();calls=[]
-    def request(messages): calls.append(messages);raise failure
+    def request(messages, *, alignment_counts=None): calls.append(messages);raise failure
     monkeypatch.setattr(lint,'request_json',request)
+    monkeypatch.setattr('semantic_recovery.time.sleep', lambda _: None)
     with pytest.raises(type(failure)):lint._run_aligned_abstract({},facts)
-    assert len(calls)==1
+    assert len(calls)==(3 if isinstance(failure,ConnectionError) else 1)
+    assert all(messages == calls[0] for messages in calls)
 
 
 def test_alignment_repair_usage_includes_original_repair_and_existing_review(monkeypatch):
@@ -492,7 +502,7 @@ def test_alignment_repair_usage_includes_original_repair_and_existing_review(mon
                     (valid,{'input_tokens':5,'output_tokens':7}),
                     ({'reviews':[{'candidate_id':'from_english:1','verdict':'uncertain','reason':'证据不足'}]}, {'input_tokens':11,'output_tokens':13})])
     calls=[]
-    def request(messages):calls.append(messages);return next(responses)
+    def request(messages, *, alignment_counts=None):calls.append(messages);return next(responses)
     monkeypatch.setattr(lint,'request_json',request)
     result=lint._run_aligned_abstract({},facts)
     assert len(calls)==3
@@ -517,7 +527,7 @@ def test_real_paper_sentence_bounds_require_model_repair_in_reverse_direction(mo
     lint=module();facts,valid=_alignment_fixture(zh_count,en_count);bad=copy.deepcopy(valid)
     bad['from_english'][source_id-1]['target_ids']=targets
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         return copy.deepcopy(bad if len(calls)==1 else valid),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
@@ -537,7 +547,7 @@ def test_out_of_range_target_is_repaired_with_actual_sentence_quotes(monkeypatch
     bad['from_english'][-1]['target_ids']=[zh_count,zh_count+1]
     original=copy.deepcopy(bad);calls=[]
     chinese=lint._abstract_sentences(facts['chinese_abstract'])
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':2,'output_tokens':3}
         return {'repairs':[{'direction':'from_english','source_id':en_count,
@@ -563,16 +573,17 @@ def test_target_quote_repair_does_not_silently_drop_or_invent_targets(monkeypatc
     lint=module();facts,bad=_alignment_fixture(1,1)
     bad['from_english'][0]['target_ids']=[2]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':2,'output_tokens':3}
         return {'repairs':[{'direction':'from_english','source_id':1,
             'status':'matched','target_quotes':quotes}]},{'input_tokens':5,'output_tokens':7}
     monkeypatch.setattr(lint,'request_json',request)
-    with pytest.raises(ValueError,match='single abstract review') as error:lint._run_aligned_abstract({},facts)
-    assert len(calls)==4
-    assert error.value.known_model_usage=={'input_tokens':17,'output_tokens':24}
-    assert error.value.alignment_repair['status']=='failed'
+    run = lint._run_aligned_abstract({},facts)
+    assert len(calls)==5
+    assert run['outcome']=='inconclusive' and not run['findings']
+    assert run['model_usage']=={'input_tokens':22,'output_tokens':31}
+    assert run['params']['alignment_repair']['status']=='inconclusive_by_semantic_review'
 
 
 @pytest.mark.parametrize('kind',['omitted','duplicate','unknown_source','bool_source','partial_quote'])
@@ -588,19 +599,20 @@ def test_grounded_target_repair_requires_exact_source_coverage_and_whole_quotes(
     elif kind=='bool_source':repair['source_id']=True
     else:repair['target_quotes']=[quote[:-1]]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         return copy.deepcopy(bad if len(calls)==1 else {'repairs':rows}),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
-    with pytest.raises(ValueError,match='single abstract review'):lint._run_aligned_abstract({},facts)
-    assert len(calls)==4
+    run = lint._run_aligned_abstract({},facts)
+    assert run['outcome']=='inconclusive' and run['params']['validation_incomplete']
+    assert len(calls)==5
 
 
 def test_grounded_target_repair_keeps_missing_fact_in_semantic_review(monkeypatch):
     import copy,json
     lint=module();facts,bad=_alignment_fixture(1,1);bad['from_english'][0]['target_ids']=[2]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         if len(calls)==2:return {'repairs':[{'direction':'from_english','source_id':1,
@@ -620,7 +632,7 @@ def test_grounded_quote_feedback_keeps_the_final_payload_bounded_without_losing_
     lint=module();facts,valid=_alignment_fixture(300,300);bad=copy.deepcopy(valid)
     for row in bad['from_english']:row['target_ids']=[301]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         return copy.deepcopy(bad if len(calls)==1 else valid),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
@@ -641,7 +653,7 @@ def test_target_quote_matching_ignores_chinese_pdf_layout_break_after_comma(monk
     bad={'from_chinese':[{'source_id':1,'target_ids':[1],'status':'matched'}],
          'from_english':[{'source_id':1,'target_ids':[2],'status':'matched'}]}
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         return {'repairs':[{'direction':'from_english','source_id':1,'status':'matched',
@@ -659,20 +671,21 @@ def test_target_quote_matching_preserves_latin_and_numeric_token_boundaries(monk
     bad={'from_chinese':[{'source_id':1,'target_ids':[2],'status':'matched'}],
          'from_english':[{'source_id':1,'target_ids':[1],'status':'matched'}]}
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         return {'repairs':[{'direction':'from_chinese','source_id':1,'status':'matched',
             'target_quotes':[quote]}]},{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
-    with pytest.raises(ValueError,match='single abstract review'):lint._run_aligned_abstract({},facts)
+    run = lint._run_aligned_abstract({},facts)
+    assert run['outcome']=='inconclusive' and not run['findings']
 
 
 def test_index_repair_selects_an_existing_content_key_without_retyping_the_sentence(monkeypatch):
     import copy,re
     lint=module();facts,bad=_alignment_fixture(17,18);bad['from_english'][-1]['target_ids']=[17,18]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         match=re.search(r'\[17; key=(zh_[0-9a-f_]+)\]',messages[0]['content'])
@@ -690,14 +703,15 @@ def test_index_repair_rejects_missing_or_invented_content_keys(monkeypatch,keys)
     import copy
     lint=module();facts,bad=_alignment_fixture(1,1);bad['from_english'][0]['target_ids']=[2]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         return {'repairs':[{'direction':'from_english','source_id':1,'status':'matched',
             'target_keys':keys}]},{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
-    with pytest.raises(ValueError,match='single abstract review'):lint._run_aligned_abstract({},facts)
-    assert len(calls)==4
+    run = lint._run_aligned_abstract({},facts)
+    assert run['outcome']=='inconclusive' and run['params']['validation_incomplete']
+    assert len(calls)==5
 
 
 def test_content_keys_preserve_pdf_surrogates_in_initial_request_and_repair(monkeypatch):
@@ -706,7 +720,7 @@ def test_content_keys_preserve_pdf_surrogates_in_initial_request_and_repair(monk
     bad={'from_chinese':[{'source_id':1,'target_ids':[1],'status':'matched'}],
          'from_english':[{'source_id':1,'target_ids':[2],'status':'matched'}]}
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         assert '\ud835' in messages[0]['content']
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
@@ -723,7 +737,7 @@ def test_alignment_keys_are_kept_out_of_subsequent_semantic_review(monkeypatch):
     import copy,re
     lint=module();facts,bad=_alignment_fixture(1,1);bad['from_english'][0]['target_ids']=[2]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         if len(calls)==2:
@@ -743,7 +757,7 @@ def test_failed_index_repair_is_verified_against_real_full_target_context(monkey
     bad={'from_chinese':[{'source_id':1,'target_ids':[1],'status':'matched'}],
          'from_english':[{'source_id':1,'target_ids':[2],'status':'matched'}]}
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         if len(calls)==2:return {'repairs':[{'direction':'from_english','source_id':1,'status':'matched',
@@ -777,7 +791,7 @@ def test_recovered_paraphrased_quote_is_rechecked_against_owned_target_sentences
     replies=[bad,bad,{'reviews':[review]}];calls=[]
     target=lint._abstract_sentences(facts['english_abstract'])[0]
     key=lint._alignment_sentence_keys([target],'en')[0]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         if len(calls)<=3:return copy.deepcopy(replies[len(calls)-1]),{'input_tokens':1,'output_tokens':2}
         assert target in messages[0]['content']
@@ -787,7 +801,7 @@ def test_recovered_paraphrased_quote_is_rechecked_against_owned_target_sentences
         return answer,{'input_tokens':3,'output_tokens':4}
     monkeypatch.setattr(lint,'request_json',request)
     result=lint._run_aligned_abstract({},facts)
-    assert len(calls)==4
+    assert len(calls)==(4 if reply_kind=='valid' else 5)
     assert result['execution_status']=='completed'
     assert result['outcome']==('passed' if reply_kind=='valid' else 'inconclusive')
     assert result['params']['raw_candidate_reviews'][0]['fact_checks']==review['fact_checks']
@@ -796,7 +810,8 @@ def test_recovered_paraphrased_quote_is_rechecked_against_owned_target_sentences
         assert result['params']['fact_evidence_recovery']['status']=='completed'
     else:
         assert result['params']['candidate_reviews'][0]['verdict']=='uncertain'
-    assert result['model_usage']=={'input_tokens':6,'output_tokens':10}
+    assert result['model_usage']==({'input_tokens':6,'output_tokens':10} if reply_kind=='valid'
+                                   else {'input_tokens':9,'output_tokens':14})
 
 
 @pytest.mark.parametrize('relation,expected', [('covered','passed'), ('missing','issues_found'),
@@ -812,7 +827,7 @@ def test_target_evidence_repair_retains_the_verified_fact_relation(monkeypatch,r
     key=lint._alignment_sentence_keys([target],'en')[0]
     replies=iter([bad,bad,{'reviews':[review]}, {'repairs':[{'fact_id':'from_chinese:1:fact:1',
         'relation':relation,'target_key':key if relation in {'covered','contradiction'} else None}]}])
-    monkeypatch.setattr(lint,'request_json',lambda _: (copy.deepcopy(next(replies)),{'input_tokens':1,'output_tokens':1}))
+    monkeypatch.setattr(lint,'request_json',lambda _, *, alignment_counts=None: (copy.deepcopy(next(replies)),{'input_tokens':1,'output_tokens':1}))
     result=lint._run_aligned_abstract({},facts)
     assert result['execution_status']=='completed' and result['outcome']==expected
 
@@ -854,7 +869,7 @@ def test_target_evidence_repair_does_not_accept_invalid_choices(monkeypatch,kind
     monkeypatch.setattr(lint,'request_json',request);usage={'input_tokens':1,'output_tokens':1}
     result,audit=lint._recover_abstract_target_evidence(reviews,[candidate],['源句事实。'],['A rep-resentation.'],{'from_chinese:1'},usage)
     assert result==original and audit['status']=='failed' and not audit['resolved_fact_ids']
-    assert usage['input_tokens']==3
+    assert usage['input_tokens']==(3 if kind=='transport' else 5)
 
 
 def test_target_evidence_repair_has_one_bounded_batch_and_keeps_omitted_facts_unverified(monkeypatch):
@@ -883,7 +898,7 @@ def test_missing_batch_review_is_recovered_by_a_program_owned_single_candidate(m
         'source_quote':z,'relation':'covered','target_quote':e}]} for i,z,e in [
         (1,'我们提出方法甲。','We propose method A.'),(2,'我们提出方法乙。','We propose method B.')]]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(copy.deepcopy(messages))
         if len(calls)==1:return copy.deepcopy(alignment),{'input_tokens':1,'output_tokens':1}
         if len(calls)==2:return {'reviews':[copy.deepcopy(rows[0])]}, {'input_tokens':1,'output_tokens':1}
@@ -903,7 +918,7 @@ def test_fallback_counts_usage_from_a_repair_response_that_could_not_be_decoded(
     import copy
     lint=module();facts,bad=_alignment_fixture(1,1);bad['from_english'][0]['target_ids']=[2]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':2,'output_tokens':3}
         if len(calls)==2:
@@ -920,7 +935,7 @@ def test_recovered_but_uncertain_review_does_not_become_a_verified_pass(monkeypa
     lint=module();facts,alignment=_alignment_fixture(1,1)
     alignment['from_chinese'][0].update(status='partial',target_ids=[])
     replies=iter([alignment,{'reviews':[]},{'verdict':'uncertain','reason':'无法确认'}])
-    monkeypatch.setattr(lint,'request_json',lambda _: (next(replies),{'input_tokens':1,'output_tokens':1}))
+    monkeypatch.setattr(lint,'request_json',lambda _, *, alignment_counts=None: (next(replies),{'input_tokens':1,'output_tokens':1}))
     result=lint._run_aligned_abstract({},facts)
     assert result['execution_status']=='completed' and result['outcome']=='inconclusive'
     assert result['findings']==[] and result['params']['validation_incomplete']
@@ -931,7 +946,7 @@ def test_unresolved_review_uses_owned_scope_but_still_requires_actual_fact_evide
     import copy
     lint=module();facts,bad=_alignment_fixture(1,1);bad['from_english'][0]['target_ids']=[2]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)<=2:return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
         return {'reviews':[{'candidate_id':'from_english:1','verdict':'equivalent','target_ids':[999],
@@ -949,11 +964,14 @@ def test_single_review_binding_does_not_merge_latin_word_boundaries(monkeypatch)
     lint=module();facts={'chinese_abstract':'我们无法运行该方法。','english_abstract':'We are not able to run.'}
     alignment={'from_chinese':[{'source_id':1,'target_ids':[1],'status':'matched'}],
                'from_english':[{'source_id':1,'target_ids':[],'status':'partial'}]}
-    replies=iter([alignment,{'reviews':[]},{'verdict':'partial_omission','missing_in':'chinese',
+    invalid={'verdict':'partial_omission','missing_in':'chinese',
         'reason':'缺少事实。','fact_checks':[{'source_quote':'We are notable to run.',
-            'relation':'missing','target_quote':''}]}])
-    monkeypatch.setattr(lint,'request_json',lambda _: (next(replies),{'input_tokens':1,'output_tokens':1}))
-    with pytest.raises(ValueError,match='evidence from its assigned source'):lint._run_aligned_abstract({},facts)
+            'relation':'missing','target_quote':''}]}
+    replies=iter([alignment,{'reviews':[]}])
+    monkeypatch.setattr(lint,'request_json',lambda _, *, alignment_counts=None: (next(replies, invalid),{'input_tokens':1,'output_tokens':1}))
+    run = lint._run_aligned_abstract({},facts)
+    assert run['outcome']=='inconclusive' and not run['findings']
+    assert 'invalid source evidence' in run['params']['validation_diagnostics'][0]['reason']
 
 
 @pytest.mark.parametrize('individual',[False,True])
@@ -968,7 +986,7 @@ def test_recovered_conclusions_are_controlled_by_verified_fact_relations(monkeyp
         'fact_checks':[{'source_quote':facts['english_abstract'],'relation':relation,
                        'target_quote':facts['chinese_abstract'] if relation=='covered' else ''}]}
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(initial),{'input_tokens':1,'output_tokens':1}
         if len(calls)==2:return ({'reviews':[]} if individual else copy.deepcopy(initial)),{'input_tokens':1,'output_tokens':1}
@@ -992,7 +1010,7 @@ def test_unresolved_batch_fact_binding_preserves_latin_word_boundaries(monkeypat
         'source_quote':'We are notable to run.' if bad_side=='source' else facts['chinese_abstract'],
         'relation':'covered','target_quote':facts['chinese_abstract'] if bad_side=='source' else 'We are notable to run.'}]}
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         return (copy.deepcopy(alignment) if len(calls)<=2 else {'reviews':[copy.deepcopy(answer)]}),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
@@ -1012,7 +1030,7 @@ def test_verified_recovered_findings_survive_other_uncertain_facts(monkeypatch,r
         {'source_quote':'method B','relation':relation,'target_quote':'方法甲' if relation=='contradiction' else ''},
         {'source_quote':'good results','relation':'uncertain','target_quote':''}]}
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if messages[0]['content'].startswith('重新核实以下源事实'):
             return omission_answer(messages,['method B']),dict(input_tokens=1,output_tokens=1)
@@ -1024,20 +1042,21 @@ def test_verified_recovered_findings_survive_other_uncertain_facts(monkeypatch,r
     assert result['params']['alignment_repair']['status']=='inconclusive_by_semantic_review'
 
 
-def test_failed_alignment_repair_remains_an_auditable_error_in_final_rule(monkeypatch):
+def test_failed_alignment_repair_remains_auditable_in_final_rule(monkeypatch):
     import copy
     lint=module();facts,valid=_alignment_fixture(1,1);bad=copy.deepcopy(valid);bad['from_english'][0]['target_ids']=[2]
     monkeypatch.setattr(lint,'build_paper',lambda *_,**__: {})
     monkeypatch.setattr(lint,'extract_bilingual_facts',lambda _:facts)
     calls=[]
-    def request(messages):calls.append(messages);return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
+    def request(messages, *, alignment_counts=None):calls.append(messages);return copy.deepcopy(bad),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
     result=lint.run(Path('input.pdf'),['bilingual_abstract_consistency_check'])
     run=result['rule_runs'][0]
-    assert run['execution_status']=='error' and run['outcome']=='inconclusive'
+    assert run['execution_status']=='completed' and run['outcome']=='inconclusive'
     assert run['params']['alignment_repair']['attempts']==1
-    assert run['params']['alignment_repair']['status']=='failed'
-    assert len(calls)==4
+    assert run['params']['alignment_repair']['status']=='inconclusive_by_semantic_review'
+    assert run['params']['review_recovery']['failed_candidate_ids']==['from_english:1']
+    assert len(calls)==5
     assert run['params']['raw_alignment']==bad
     assert run['params']['raw_review_batch']==bad
 
@@ -1056,7 +1075,7 @@ def test_alignment_repair_diagnostics_handle_every_validator_shape_failure(monke
     elif kind=='target_bool':bad['from_chinese'][0]['target_ids']=[True]
     else:bad['from_chinese'][0]['target_ids']=None
     calls=[]
-    def request(messages):calls.append(messages);return copy.deepcopy(bad if len(calls)==1 else valid),{'input_tokens':1,'output_tokens':1}
+    def request(messages, *, alignment_counts=None):calls.append(messages);return copy.deepcopy(bad if len(calls)==1 else valid),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
     result=lint._run_aligned_abstract({},facts)
     assert len(calls)==2 and result['execution_status']=='completed'
@@ -1067,7 +1086,7 @@ def test_alignment_failed_repair_preserves_known_usage_without_an_extra_attempt(
     import copy
     lint=module();facts,valid=_alignment_fixture(1,1);bad=copy.deepcopy(valid);bad['from_english'][0]['target_ids']=[2]
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==2:raise TimeoutError('repair transport timed out')
         return copy.deepcopy(bad),{'input_tokens':3,'output_tokens':5}
@@ -1086,7 +1105,7 @@ def test_accepted_alignment_repair_audit_survives_a_later_review_failure(monkeyp
     bad['from_english'][0]['target_ids']=[2]
     valid['from_english'][0].update(status='partial',target_ids=[])
     calls=[]
-    def request(messages):
+    def request(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return copy.deepcopy(bad),{'input_tokens':2,'output_tokens':3}
         if len(calls)==2:return copy.deepcopy(valid),{'input_tokens':5,'output_tokens':7}
@@ -1096,8 +1115,8 @@ def test_accepted_alignment_repair_audit_survives_a_later_review_failure(monkeyp
     monkeypatch.setattr(lint,'build_paper',lambda *_,**__: {})
     monkeypatch.setattr(lint,'extract_bilingual_facts',lambda _:facts)
     run=lint.run(Path('input.pdf'),['bilingual_abstract_consistency_check'])['rule_runs'][0]
-    assert run['execution_status']=='error' and run['outcome']=='inconclusive'
+    assert run['execution_status']=='completed' and run['outcome']=='inconclusive'
     assert run['params']['alignment_repair']['status']=='accepted'
     assert run['params']['alignment_repair']['attempts']==1
-    assert run['model_usage']==({'input_tokens':7,'output_tokens':10} if failure=='transport' else {'input_tokens':29,'output_tokens':36})
-    assert len(calls)==(3 if failure=='transport' else 4)
+    assert run['model_usage']==({'input_tokens':7,'output_tokens':10} if failure=='transport' else {'input_tokens':40,'output_tokens':49})
+    assert len(calls)==(3 if failure=='transport' else 5)

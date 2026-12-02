@@ -27,7 +27,7 @@ def test_matched_qualified_effect_is_reviewed_even_when_ids_agree(monkeypatch, t
               if translated else 'Execution constraints limit operator parallelism.')
     alignment = dict(from_chinese=[matched(1, 1)], from_english=[matched(1, 1)])
     calls = []
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls) == 1:
             return alignment, {}
@@ -72,8 +72,8 @@ def test_recovered_source_quote_allows_only_documented_wrap(monkeypatch, source,
     review = dict(candidate_id='from_english:1', verdict='equivalent', target_ids=[1],
                   fact_checks=[dict(source_quote='quality factor', relation='covered', target_quote='质量因素')],
                   reason='同一质量因素。')
-    replies = iter([bad, bad, {'reviews': [review]}])
-    monkeypatch.setattr(lint, 'request_json', lambda _: (next(replies), {}))
+    replies = iter([bad, bad])
+    monkeypatch.setattr(lint, 'request_json', lambda _, *, alignment_counts=None: (next(replies, {'reviews': [review]}), {}))
     result = lint._run_aligned_abstract({}, dict(english_abstract=source, chinese_abstract='质量因素影响结果。'))
     assert result['outcome'] == expected
     assert result['params']['validation_incomplete'] == (expected == 'inconclusive')
@@ -89,8 +89,8 @@ def test_ordinary_review_checks_original_line_boundaries_on_both_sides(monkeypat
     source, target = ('质量因素', 'quality factor') if direction == 'from_chinese' else ('quality factor', '质量因素')
     review = dict(candidate_id=direction + ':1', verdict='equivalent', target_ids=[1], reason='同义翻译。',
                   fact_checks=[dict(source_quote=source, relation='covered', target_quote=target)])
-    replies = iter([alignment, {'reviews': [review]}])
-    monkeypatch.setattr(lint, 'request_json', lambda _: (next(replies), {}))
+    replies = iter([alignment])
+    monkeypatch.setattr(lint, 'request_json', lambda _, *, alignment_counts=None: (next(replies, {'reviews': [review]}), {}))
     result = lint._run_aligned_abstract({}, dict(chinese_abstract=zh, english_abstract=en))
     assert result['outcome'] == expected
 
@@ -101,7 +101,7 @@ def test_recovered_target_wrap_grounded_without_additional_request(monkeypatch):
                   fact_checks=[dict(source_quote='质量因素', relation='covered', target_quote='quality factor')])
     replies = iter([bad, bad, {'reviews': [review]}])
     calls = []
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         calls.append(messages)
         return next(replies), {}
     monkeypatch.setattr(lint, 'request_json', model)
@@ -118,7 +118,7 @@ def test_long_abstract_review_batches_retain_all_candidates_and_usage(monkeypatc
     alignment = dict(from_chinese=[dict(matched(i, i), status='partial') for i in range(1, 9)],
                      from_english=[matched(i, i) for i in range(1, 9)])
     submitted = []
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         if not submitted:
             submitted.append([])
             return alignment, dict(input_tokens=2, output_tokens=1)
@@ -144,7 +144,7 @@ def test_unchecked_effect_gets_one_source_bound_review(monkeypatch, reply, expec
     covered = dict(source_quote='限制算子并行度', relation='covered', target_quote='limit operator parallelism')
     first = dict(candidate_id='from_chinese:1', verdict='equivalent', target_ids=[1], fact_checks=[covered])
     calls = []
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls) == 1:
             return alignment, {}
@@ -159,7 +159,7 @@ def test_unchecked_effect_gets_one_source_bound_review(monkeypatch, reply, expec
         return {'repairs': [answer, answer] if reply == 'duplicate' else [answer]}, {}
     monkeypatch.setattr(lint, 'request_json', model)
     result = lint._run_aligned_abstract({}, dict(chinese_abstract=source, english_abstract=target))
-    assert len(calls) == 3
+    assert len(calls) == (4 if reply == 'duplicate' else 3)
     assert result['outcome'] == expected
     assert result['params']['raw_candidate_reviews'][0]['fact_checks'] == [covered]
     assert result['params']['candidate_reviews'][0]['fact_checks'][0] == covered
@@ -171,7 +171,7 @@ def test_unchecked_effect_gets_one_source_bound_review(monkeypatch, reply, expec
 def test_displaced_uncertain_returns_inconclusive(monkeypatch, reported_covered_fact):
     alignment = dict(from_chinese=[matched(1, 1), matched(2, 2), matched(3, 3)],
                      from_english=[matched(1, 1), matched(2, 3), matched(3, 1)])
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         text = messages[0]['content']
         if '\n候选：\n' not in text:
             return alignment, {}
@@ -210,7 +210,7 @@ def test_pdf_wraps_vary_independently_and_literal_hyphen_stays(monkeypatch, quot
     review = dict(candidate_id='from_chinese:1', verdict='equivalent', target_ids=[1],
                   fact_checks=[dict(source_quote=zh, relation='covered', target_quote=quote)])
     replies = iter([alignment, {'reviews': [review]}])
-    monkeypatch.setattr(lint, 'request_json', lambda _: (next(replies), {}))
+    monkeypatch.setattr(lint, 'request_json', lambda _, *, alignment_counts=None: (next(replies, {'repairs': []}), {}))
     run = lint._run_aligned_abstract({}, dict(chinese_abstract=zh, english_abstract=src))
     assert run['outcome'] == expected
 
@@ -290,7 +290,7 @@ def test_quantitative_effect_requires_both_metric_and_direction(monkeypatch,targ
     alignment=dict(from_chinese=[matched(1,1)],from_english=[matched(1,1),matched(2,1)])
     first='可能增大流水线启动间隔';second='限制算子并行度'
     calls=[]
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         calls.append(messages)
         if len(calls)==1:return alignment,{}
         if len(calls)==2:
@@ -428,7 +428,7 @@ def test_twice_selected_general_target_reports_only_a_local_comparison(monkeypat
     en+=' They limit operator parallelism.'
     src='可能增大流水线启动间隔'
     counted=[]
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         counted.append(messages)
         if len(counted)==1:
             return dict(from_chinese=[matched(1,1)],from_english=[matched(1,1),matched(2,1)]),{}
@@ -484,7 +484,7 @@ def test_different_subjects_do_not_prove_a_conflict(monkeypatch,verdict,want):
     first=dict(candidate_id=cid,verdict='contradiction',target_ids=[2],reason='两句主题不同，构成事实冲突。',
            fact_checks=[dict(source_quote=en[0],relation='contradiction',target_quote=zh[1])])
     calls=[]
-    def model(messages):
+    def model(messages, *, alignment_counts=None):
         prompt=messages[0]['content']
         calls.append(prompt)
         if len(calls)==1:return alignment,{}

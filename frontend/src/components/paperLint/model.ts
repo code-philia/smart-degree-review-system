@@ -1,5 +1,5 @@
 import type { PaperLintFinding, PaperLintResult, PaperLintRuleRun } from '../../api/paperLint';
-import { visiblePaperLintResult } from '../../../../shared/paper-lint-presentation.mjs';
+import { semanticCoverageMessage, visiblePaperLintResult } from '../../../../shared/paper-lint-presentation.mjs';
 import { numericDisplayFindings as sharedNumericDisplayFindings, displayedReportSummary, executionWarningFeedbackTargets, isGenericExecutionWarning, chapterPrerequisiteSuggestion, referenceResourcesUnavailable, referenceResourceMessage, referenceInfoFindings } from '../../../../shared/paper-lint-presentation.mjs';
 export { referenceResourcesUnavailable } from '../../../../shared/paper-lint-presentation.mjs';
 
@@ -170,13 +170,14 @@ export function genericExecutionWarnings(runs: PaperLintRuleRun[] = []): RuleExe
     .filter(isGenericExecutionWarning)
     .map(run => {
       const title = executionRuleTitles[run.rule_id] || run.rule_id;
-      const reason = String(referenceResourceMessage(run) || run.message || '本规则因缺少必要的论文结构，暂无法可靠判定。');
+      const coverage = semanticCoverageMessage(run);
+      const reason = String(coverage || referenceResourceMessage(run) || run.message || '本规则因缺少必要的论文结构，暂无法可靠判定。');
       return {
         ruleId: run.rule_id,
         feedbackTarget: warningFeedbackItem(run, executionWarningFeedbackTargets(run)[0].findingId, 0),
         title,
         reason,
-        suggestion: chapterPrerequisiteSuggestion(run) || '请稍后重试；若持续失败，请联系管理员检查运行记录，联系邮箱：j82279240@gmail.com',
+        suggestion: coverage ? '' : chapterPrerequisiteSuggestion(run) || '请稍后重试；若持续失败，请联系管理员检查运行记录，联系邮箱：j82279240@gmail.com',
       };
     });
 }

@@ -231,7 +231,7 @@ export function FindingsPane({
           run.rule_id === 'bilingual_abstract_consistency_check' && run.params?.validation_incomplete === true
           && (effectiveRuleFilter === 'all' || effectiveRuleFilter === run.rule_id)
         ).map(run => <p key={`${run.rule_id}-validation-notice`} role="status" className="rounded-lg bg-sky-50 p-3 text-sm leading-6 text-slate-700">
-          <ReportProse text={run.message || '部分摘要候选的证据暂未核实，已保留核实通过的结果；可稍后重新检测。'} />
+          <ReportProse text={run.message || '中英文摘要有尚未核实的内容。报告仅列出已核实的结果。'} />
         </p>) : null}
         {filter !== 'execution' && filtered.length > 0 && incomplete && selectedRun?.rule_id === 'sjtu_rule_32' ? <p role="status" className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-800"><ReportProse text={referenceReviewMessage(selectedRun)} /></p> : null}
         {filter === 'execution' && visibleWarnings.length > 0 ? <p className="rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-600">如需使用以下规则，请按建议内容调整；如无需使用，请忽略以下内容</p> : null}
@@ -273,7 +273,7 @@ export function FindingsPane({
                   ) : (
                     <>
                       <p className="mt-2 text-sm leading-6 text-slate-700"><ReportProse text={warning.reason} /></p>
-                      <p className="mt-3 rounded-lg bg-slate-50 p-3 text-sm leading-6"><strong>调整建议：</strong><ReportProse text={warning.suggestion} /></p>
+                      {warning.suggestion && <p className="mt-3 rounded-lg bg-slate-50 p-3 text-sm leading-6"><strong>调整建议：</strong><ReportProse text={warning.suggestion} /></p>}
                     </>
                   )}
                   {feedbackTarget && onFindingFeedback ? <FeedbackControls

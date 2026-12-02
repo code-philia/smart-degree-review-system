@@ -2,6 +2,7 @@ import type { PaperLintResult, PaperLintRuleRun, PaperLintSummary } from '../fro
 export function referenceInfoFindings(run: PaperLintRuleRun): import('../frontend/src/api/paperLint').PaperLintFinding[];
 export function referenceResourcesUnavailable(run: PaperLintRuleRun): boolean;
 export function isGenericExecutionWarning(run: PaperLintRuleRun): boolean;
+export function semanticCoverageMessage(run: PaperLintRuleRun): string | null;
 export function chapterPrerequisiteSuggestion(run: PaperLintRuleRun): string | null;
 export function displayedReportSummary(result: Pick<PaperLintResult, 'rule_runs' | 'summary'>): PaperLintSummary;
 export function visiblePaperLintResult<T>(result: T): T;

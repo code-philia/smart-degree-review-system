@@ -1,6 +1,7 @@
 import { preserveText } from "../../i18n/jsx-runtime";
 import { useMemo } from 'react';
 import { isRetiredPaperLintRule } from '../../../../shared/paper-lint-rule-policy.mjs';
+import { visiblePaperLintResult } from '../../../../shared/paper-lint-presentation.mjs';
 import type { PaperLintRule, PaperLintRuleRun } from '../../api/paperLint';
 import { StatusBadge } from '../ui';
 import { documentCheckId, isDocumentBlocked, flattenPaperLintFindings, numericExecutionWarnings, genericExecutionWarnings, referenceResourcesUnavailable, referencePresentationRun } from './model';
@@ -15,7 +16,7 @@ type Props = {
 };
 
 export function LivePaperLintReport({ file, rules, runs, selectedRuleIds }: Props) {
-  const reportRuns = useMemo(() => runs.filter(run => !isRetiredPaperLintRule(run.rule_id)).map(referencePresentationRun), [runs]);
+  const reportRuns = useMemo(() => visiblePaperLintResult({ rule_runs: runs }).rule_runs.map(referencePresentationRun), [runs]);
   const findings = useMemo(() => flattenPaperLintFindings({ rule_runs: reportRuns }), [reportRuns]);
   const numericRun = runs.find(run => run.rule_id === 'abstract_numeric_consistency_check');
   const documentBlocked = isDocumentBlocked(reportRuns);

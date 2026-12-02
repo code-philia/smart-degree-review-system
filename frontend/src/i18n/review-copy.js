@@ -1,5 +1,7 @@
 /* Reviewed student-facing English. Chinese source copy remains unchanged. */
 export const REVIEW_COPY={
+ '中英文摘要有尚未核实的内容。报告仅列出已核实的结果。':'Some content in the Chinese and English abstracts could not be verified. The report lists only verified findings.',
+ '正文错别字检测尚未完成。报告仅列出已核实的结果。':'The typo check is incomplete. The report lists only verified findings.',
  '系统解析部分数值及单位时出错，未能完成本项检测。此提示不代表论文存在问题。':'The system could not correctly parse some numerical values and units, so this check could not be completed. This does not indicate a problem with your paper.',
  '模型返回结果未通过校验，未能完成本项检测。此提示不代表论文存在问题。':'The model response did not pass validation, so this check could not be completed. This does not indicate a problem with your paper.',
  '模型服务请求受限，本项检测未完成。已完成的有效结果仍予以保留。':'The model service rate limit was reached, so this check could not be completed. Valid completed results have been retained.',
@@ -172,6 +174,7 @@ export const REVIEW_COPY={
 };
 const noun=(n,s,p=s+'s')=>Number(n)===1?s:p;
 export function reviewPatterns(t){return [
+ [/^正文共 (\d+) 个分块，已核查 (\d+) 个。其余分块尚未核实。$/,(_,total,done)=>`The typo check covered ${done} of ${total} text sections. The remaining sections could not be verified.`],
  [/^(中文|英文)关键词共(\d+)个，按最新国标要求关键词为3-8个，该范围为质量优化建议，不属于强制校验红线，后续学校模版会做同步更新。$/,(_,language,n)=>`The ${language==='中文'?'Chinese':'English'} keyword list contains ${n} ${noun(n,'keyword')}. The latest national standard recommends 3–8 keywords. This range is a recommendation to improve quality, not a mandatory validation requirement. The university thesis template will be updated accordingly.`],
  [/^关键词共(\d+)个，按最新国标要求关键词为3-8个，该范围为质量优化建议，不属于强制校验红线，后续学校模版会做同步更新。$/,(_,n)=>`The list contains ${n} ${noun(n,'keyword')}. The latest national standard recommends 3–8 keywords. This range is a recommendation to improve quality, not a mandatory validation requirement. The university thesis template will be updated accordingly.`],
  [/^导出选中（(\d+)）$/,(_,n)=>`Export selected (${n})`],
