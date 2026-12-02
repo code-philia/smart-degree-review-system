@@ -116,20 +116,16 @@ it('authenticates live credit and never accepts a requested account identifier',
 });
 
 const localAccounts={student01:'STUDENT',supervisor01:'SUPERVISOR',college_admin01:'COLLEGE_ADMIN',school_admin01:'SCHOOL_ADMIN'};
-it('uses the exact four existing trial identities for the shared credit policy',()=>{
-  expect(credit.policy.unlimited_account_roles).toEqual(require('../src/auth/trialLoginPolicy').TRIAL_ACCOUNTS);
-});
-it.each(Object.entries(localAccounts))('allows exact local identity %s beyond its original allowance',async(id,role)=>{
+it.each(Object.entries(localAccounts))('enforces the 100 yuan balance for local identity %s',async(id,role)=>{
   await run("INSERT INTO auth_users(id,username,password_hash,role,scope) VALUES (?,?,'test',?,'COLLEGE')",[id,id,role]);
-  await run('UPDATE paper_lint_credit_accounts SET spent_nano=granted_nano WHERE user_id=?',[id]);
-  expect(await credit.getAccountCredit(id)).toMatchObject({unlimited:true,available_cny:null,remaining_percent:null,spent_cny:'100.000000000'});
+  expect(await credit.getAccountCredit(id)).toMatchObject({unlimited:false,granted_cny:'100.000000000',spent_cny:'0.000000000',available_cny:'100.000000000',remaining_percent:100});
   const job=await jobs.createJob(input(id,[paid]));
   expect(job).toBeTypeOf('string');await jobs.cancelJobForUser(job,id);
-  await run('UPDATE paper_lint_credit_accounts SET spent_nano=spent_nano+180000 WHERE user_id=?',[id]);
-  expect((await credit.getAccountCredit(id)).spent_cny).toBe('100.000180000');
-  await run('UPDATE auth_users SET role=? WHERE id=?',[role==='STUDENT'?'SUPERVISOR':'STUDENT',id]);
-  expect(await credit.getAccountCredit(id)).toMatchObject({unlimited:false,available_cny:'0.000000000',spent_cny:'100.000180000'});
-  await expect(jobs.createJob(input(id,[paid]))).rejects.toMatchObject({status:402});
+  await run('UPDATE paper_lint_credit_accounts SET spent_nano=granted_nano WHERE user_id=?',[id]);
+  expect(await credit.getAccountCredit(id)).toMatchObject({unlimited:false,available_cny:'0.000000000',remaining_percent:0,spent_cny:'100.000000000'});
+  await expect(jobs.createJob(input(id,[paid]))).rejects.toMatchObject({status:402,code:'PAPER_LINT_CREDIT'});
+  const freeJob=await jobs.createJob(input(id,['keyword_count_check']));
+  await jobs.cancelJobForUser(freeJob,id);
 });
 it.each([
   ['student01','other','STUDENT'],['student01','student01','SCHOOL_ADMIN'],

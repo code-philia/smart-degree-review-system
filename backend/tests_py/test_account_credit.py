@@ -150,14 +150,17 @@ def local_client(path,user_id,username,role):
     return AccountCredit(path,user_id)
 
 @pytest.mark.parametrize('user_id,role',LOCAL_ACCOUNTS.items())
-def test_exact_local_accounts_continue_after_100_yuan_and_record_actual_spend(account,user_id,role):
+def test_local_accounts_cannot_send_model_requests_after_100_yuan(account,user_id,role,monkeypatch):
     _,path=account;client=local_client(path,user_id,user_id,role)
-    call=client.reserve(RULE,PAYLOAD)
-    assert client.settle(call,response())==180_000
-    assert client.settle(call,response())==180_000
+    monkeypatch.setenv('PAPER_LINT_CREDIT_CONTEXT',json.dumps({'database_file':str(path),'operation_id':user_id}))
+    sent=[]
+    with billing_rule(RULE),pytest.raises(CreditError,match='可用额度不足'):
+        bill_model_request(PAYLOAD,lambda:sent.append(True))
+    assert sent==[]
     value=row(path,'SELECT * FROM paper_lint_credit_accounts WHERE user_id=?',[user_id])
     assert value['granted_nano']==100_000_000_000
-    assert value['spent_nano']==100_000_180_000 and value['reserved_nano']==0
+    assert value['spent_nano']==100_000_000_000 and value['reserved_nano']==0
+    assert row(path,'SELECT count(*) AS n FROM paper_lint_credit_calls')['n']==0
 
 @pytest.mark.parametrize('user_id,username,role',[
     ('student01','student01','SCHOOL_ADMIN'),('student01','other','STUDENT'),
@@ -167,12 +170,18 @@ def test_name_or_role_imitation_never_grants_unlimited_credit(account,user_id,us
     _,path=account;client=local_client(path,user_id,username,role)
     with pytest.raises(CreditError):client.reserve(RULE,PAYLOAD)
 
-def test_parallel_unlimited_calls_keep_all_actual_spend_and_release_reservations(account):
+def test_parallel_local_calls_cannot_reserve_beyond_the_remaining_balance(account):
     _,path=account;client=local_client(path,'student01','student01','STUDENT')
-    def send(_):
-        call=client.reserve(RULE,PAYLOAD);client.settle(call,response());return call
-    with ThreadPoolExecutor(max_workers=6) as pool:ids=list(pool.map(send,range(12)))
-    assert len(set(ids))==12
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE paper_lint_credit_accounts SET spent_nano=granted_nano-2000000 WHERE user_id='student01'")
+    def reserve(_):
+        try:return client.reserve(RULE,PAYLOAD)
+        except CreditError:return None
+    with ThreadPoolExecutor(max_workers=6) as pool:ids=list(pool.map(reserve,range(12)))
+    calls=[x for x in ids if x is not None]
+    assert len(calls)==1
+    assert client.settle(calls[0],response())==180_000
+    assert client.settle(calls[0],response())==180_000
     value=row(path,"SELECT * FROM paper_lint_credit_accounts WHERE user_id='student01'")
-    assert value['spent_nano']==100_000_000_000+12*180_000 and value['reserved_nano']==0
+    assert value['spent_nano']==99_998_180_000 and value['reserved_nano']==0
     assert row(path,"SELECT spent_nano FROM paper_lint_credit_accounts WHERE user_id='alice'")['spent_nano']==0
