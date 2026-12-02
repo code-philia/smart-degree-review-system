@@ -471,3 +471,46 @@ def test_local_comparison_requires_an_initial_source_grounded_omission(monkeypat
         rows,audit=lint._recover_abstract_target_evidence(before,[candidate],[zh],[en],set(),{})
         assert not audit.get('localized_comparisons')
         assert rows[0]['fact_checks'][0]['relation']=='uncertain'
+
+
+@pytest.mark.parametrize('verdict,want',[('covered','passed'),('topic_only','inconclusive'),
+                                          ('replacement','issues_found')])
+def test_different_subjects_do_not_prove_a_conflict(monkeypatch,verdict,want):
+    zh=['CLB 提升了路由适应性。','QRF 保障用户服务质量。']
+    en=['CLB improves route adaptability.','QRF protects service quality.']
+    alignment=dict(from_chinese=[matched(1,1),matched(2,2)],from_english=[matched(1,2),matched(2,2)])
+    alignment['from_english'][0]['status']='partial'
+    cid='from_english:1'
+    first=dict(candidate_id=cid,verdict='contradiction',target_ids=[2],reason='两句主题不同，构成事实冲突。',
+           fact_checks=[dict(source_quote=en[0],relation='contradiction',target_quote=zh[1])])
+    calls=[]
+    def model(messages):
+        prompt=messages[0]['content']
+        calls.append(prompt)
+        if len(calls)==1:return alignment,{}
+        if '\n候选：\n' in prompt:
+            jobs=json.loads(prompt.split('\n候选：\n')[-1])
+            return {'reviews':[first if j['candidate_id']==cid else dict(candidate_id=j['candidate_id'],
+                    verdict='equivalent',target_ids=[1],fact_checks=[dict(relation='covered',
+                    source_quote=j['source_sentence'],target_quote=en[0])]) for j in jobs]},{}
+        jobs=json.loads(prompt.split('\n')[-1])['jobs']
+        key='T1' if verdict=='covered' else 'T2'
+        rel='covered' if verdict=='covered' else 'contradiction'
+        reason={'topic_only':'讨论不同主题，构成事实冲突。','covered':'两侧都说明 CLB 提升路由适应性。',
+                'replacement':'同一实验使用的路由算法由 CLB 替换为 QRF。'}[verdict]
+        fallback=prompt.startswith('目标侧闭集复核')
+        return {('choices' if fallback else 'repairs'):[dict(fact_id=j['fact_id'],relation=rel,reason=reason,
+                **({'choice':key} if fallback else {'target_key':key})) for j in jobs]},{}
+    if verdict=='replacement':
+        en[0]='The same experiment uses CLB as its routing algorithm.'
+        zh[1]='同一实验使用 QRF 作为路由算法。'
+        first['fact_checks'][0].update(source_quote=en[0],target_quote=zh[1])
+    monkeypatch.setattr(lint,'request_json',model)
+    run=lint._run_aligned_abstract({},dict(chinese_abstract=''.join(zh),english_abstract=' '.join(en)))
+    assert run['outcome']==want
+    review=next(r for r in run['params']['candidate_reviews'] if r['candidate_id']==cid)
+    if verdict=='covered':
+        assert review['target_ids']==[1] and review['model_verdict']=='contradiction'
+        assert review['verdict']=='equivalent' and '主题不同' not in review['reason']
+    if verdict=='replacement':
+        assert run['params']['mismatches'][0]['mismatch_type']=='conflict'

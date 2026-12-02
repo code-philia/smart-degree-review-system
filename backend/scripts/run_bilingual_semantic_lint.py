@@ -431,6 +431,15 @@ def _dismisses_mismatch(reason: str) -> bool:
     ))
 
 
+def _different_topics(reason):
+    """A change of subject alone cannot establish incompatible assertions."""
+    return isinstance(reason,str) and bool(re.search(
+        r'(?:主题|话题|研究对象)(?:完全|明显|并)?(?:不同|不一致|不相关)|'
+        r'不同(?:的)?(?:主题|话题|研究对象)|'
+        r'\b(?:different|unrelated)\s+(?:research\s+)?(?:topics?|subjects?)\b',
+        reason,re.I))
+
+
 def _abstract_mismatch_summary(mismatches: list[dict[str, Any]]) -> str:
     labels = {
         "missing_in_english": "英文摘要缺失",
@@ -1607,6 +1616,7 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
     reverse = _reverse_abstract_evidence(reviews,lookup,key_maps)
     reviews = json.loads(json.dumps(reviews, ensure_ascii=True))
     pending = []
+    topic_conflict_ids=set()
     for review_index, review in enumerate(reviews):
         cid = review.get('candidate_id')
         candidate = lookup.get(cid)
@@ -1653,6 +1663,12 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
                     and source_ok
                     and (not isinstance(target_quote, str) or not _abstract_quote_key(target_quote).strip()
                          or not _grounded_abstract_quote(target_quote, targets, wrap_aliases)))
+            fact_id=f'{cid}:fact:{index+1}'
+            topic_conflict = check.get('relation')=='contradiction' and _different_topics(review.get('reason'))
+            if topic_conflict:
+                topic_conflict_ids.add(fact_id)
+                if source_ok and not invalid_target:
+                    semantic_recheck=True
             if unresolved_effect or invalid_target or semantic_recheck:
                 extra = {}
                 if semantic_recheck:
@@ -1676,7 +1692,9 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
                     # Recovered text is a location only. A missing/covered verdict still
                     # needs independent full-target review, even on transport failure.
                     check.update(relation='uncertain',target_quote='')
-                pending.append(dict(fact_id=f'{cid}:fact:{index+1}', direction=candidate['direction'],
+                elif topic_conflict:
+                    check.update(relation='uncertain',target_quote='')
+                pending.append(dict(fact_id=fact_id, direction=candidate['direction'],
                                     source_sentence=candidate['source_sentence'], source_quote=source_quote,
                                     previous_target_quote=target_quote, review_index=review_index, fact_index=index, **extra))
     if not pending:
@@ -1754,6 +1772,10 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         short=short_maps[job['direction']]
         if not isinstance(relation, str) or relation not in {'covered', 'missing', 'contradiction', 'uncertain'}:
             return False
+        if relation=='contradiction' and job['fact_id'] in topic_conflict_ids:
+            reason=row.get('reason')
+            if not isinstance(reason,str) or not reason.strip() or _different_topics(reason):
+                return False
         if relation in {'covered', 'contradiction'}:
             key=short.get(key,key) if isinstance(key,str) else None
             if not isinstance(key, str) or key not in key_maps[job['direction']]:
@@ -1818,7 +1840,7 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
             grouped=request_batch(batch,instruction,'repairs',responses)
             for job in batch:
                 rows=grouped.get(job['fact_id'],[])
-                if len(rows)==1 and not apply_row(job,rows[0]) and job.get('full_abstract_recheck'):
+                if len(rows)==1 and not apply_row(job,rows[0]) and (job.get('full_abstract_recheck') or job['fact_id'] in topic_conflict_ids):
                     retry.append(job)
                     target_key=rows[0].get('target_key')
                     if rows[0].get('relation')=='covered' and isinstance(target_key,str) and target_key in short_maps[direction]:
@@ -2102,10 +2124,20 @@ def _run_aligned_abstract(ir, facts):
     recovered_scope = set(review_recovery['recovered_candidate_ids']) if review_recovery else set()
     strict_scope = unresolved_scope | recovered_scope | {r['candidate_id'] for r in candidates
                     if r['status'] == 'requires_review' or r.get('focus_facts')}
+    topic_reviews={r['candidate_id'] for r in reviews
+                   if r.get('verdict')=='contradiction' and _different_topics(r.get('reason'))}
+    original_conflicts={}
+    for review in reviews:
+        cid=review['candidate_id']
+        original=review.get('fact_checks')
+        original_conflicts[cid]={f'{cid}:fact:{i}' for i,c in enumerate(original if isinstance(original,list) else [],1)
+                                 if isinstance(c,dict) and c.get('relation')=='contradiction'}
     reviews, fact_evidence_recovery = _recover_abstract_target_evidence(
         reviews, candidates, chinese, english, strict_scope, usage, wrap_aliases)
     if fact_evidence_recovery:
         strict_scope.update(fact_evidence_recovery.get('semantic_candidate_ids', []))
+    strict_scope.update(topic_reviews)
+    resolved_ids=set((fact_evidence_recovery or {}).get('resolved_fact_ids',[]))
     mismatches, seen = [], {}
     local_comparisons={row['fact_id']:row for row in (fact_evidence_recovery or {}).get('localized_comparisons',[])}
     for row in local_comparisons.values():
@@ -2143,6 +2175,11 @@ def _run_aligned_abstract(ir, facts):
                 raise ValueError('invalid reviewed abstract target')
             target = ' '.join(targets[i-1] for i in tids)
             checks = review.get('fact_checks')
+            previous_conflicts=original_conflicts[review['candidate_id']]
+            rechecked_conflicts=bool(previous_conflicts) and previous_conflicts.issubset(resolved_ids)
+            if not checks and review['candidate_id'] in topic_reviews:
+                review['verdict']='uncertain'
+                continue
             if verdict in {'equivalent','detail_difference'} and not checks:
                 raise ValueError('abstract equivalence requires fact-level coverage evidence')
             if checks is not None:
@@ -2196,7 +2233,7 @@ def _run_aligned_abstract(ir, facts):
                         target = targets[matching_targets[0]-1]
                     review.update(verdict=verdict, missing_in=None,
                                   reason=f'中文写作「{left}」，英文写作「{right}」，对应事实表述不一致。')
-                elif missing and (verdict != 'contradiction' or owned_scope):
+                elif missing and (verdict != 'contradiction' or owned_scope or rechecked_conflicts):
                     verdict = 'partial_omission'
                     review.update(verdict=verdict,missing_in='english' if zh else 'chinese',
                                   reason=('英文摘要' if zh else '中文摘要')+'未对应说明：'+'；'.join(missing))
@@ -2207,10 +2244,18 @@ def _run_aligned_abstract(ir, facts):
                     verdict='comparison_needed'
                     review.update(verdict=verdict,missing_in=None)
                 elif (all(check['relation']=='covered' for check in checks)
-                      and (verdict != 'contradiction' or owned_scope)
+                      and (verdict != 'contradiction' or owned_scope or rechecked_conflicts)
                       and (verdict != 'uncertain' or review['candidate_id'] not in strict_scope)):
                     verdict = 'equivalent'
                     review.update(verdict=verdict,missing_in=None)
+                    if rechecked_conflicts:
+                        review['model_target_ids']=tids
+                        review['target_ids']=[i for i,s in enumerate(targets,1) if any(
+                            _grounded_abstract_quote(c['target_quote'],[s],wrap_aliases) for c in checks)]
+                        review['reason']='已在目标摘要中逐项找到对应的原文证据。'
+                elif verdict=='contradiction' and review['candidate_id'] in topic_reviews:
+                    verdict='uncertain'
+                    review['verdict']=verdict
             if verdict not in {'core_omission','partial_omission','contradiction'}:
                 continue
             reason = str(review.get('reason') or '').strip()
