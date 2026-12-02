@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import threading
 import pytest
+from abstract_counterpart_fixture import conflict_answer
 
 
 def module():
@@ -24,8 +25,11 @@ def omission_answer(messages, expected_quotes):
         missing_source_quote=j['source_quote'], reason='目标摘要未提及此项独立事实。') for j in packet['jobs']]}
 
 
-def replay_with_omissions(replies, expected_quotes):
-    def request(messages, *, alignment_counts=None):
+def replay_with_omissions(replies, expected_quotes, *, conflict=None):
+    def request(messages, *, alignment_counts=None, **options):
+        if options:
+            assert conflict is not None
+            return conflict_answer(messages, options, **conflict), dict(input_tokens=1,output_tokens=1)
         if messages[0]['content'].startswith('重新核实以下源事实'):
             return omission_answer(messages, expected_quotes),dict(input_tokens=1,output_tokens=1)
         return next(replies),dict(input_tokens=1,output_tokens=1)
@@ -177,6 +181,8 @@ def test_abstract_issue_highlights_only_its_source_sentence(tmp_path):
 ])
 def test_sentence_candidates_require_structured_full_review(monkeypatch,direction,verdict,expected):
     lint=module()
+    zh='本文提出可复用框架。'
+    en='The proposed framework cannot be reused.' if verdict=='contradiction' else 'We propose a reusable framework.'
     alignment={'from_chinese':[{'source_id':1,'target_ids':[1],'status':'matched'}],
                'from_english':[{'source_id':1,'target_ids':[1],'status':'matched'}]}
     alignment[direction][0].update(status='partial',target_ids=[])
@@ -186,16 +192,21 @@ def test_sentence_candidates_require_structured_full_review(monkeypatch,directio
                             target_quote='' if verdict=='partial_omission' else ('We propose a reusable framework.' if direction=='from_chinese' else '本文提出可复用框架。'))]}
            if verdict not in {'core_omission','contradiction'} else {}),
         'missing_in':'english',
-        'target_ids':[1] if verdict in {'contradiction','partial_omission'} else [],'reason':'独立结论完全缺失。'}]}])
+        'target_ids':[1] if verdict in {'contradiction','partial_omission'} else [],
+        'reason':'同一框架的可复用性相反。' if verdict=='contradiction' else '独立结论完全缺失。'}]}])
     prompts=[]
-    def request(messages, *, alignment_counts=None):
+    def request(messages, *, alignment_counts=None, **options):
         prompts.append(messages[0]['content'])
+        if options:
+            assert verdict=='contradiction'
+            return conflict_answer(messages, options, source=zh, targets=[en], target_id=1,
+                                   reason='中文明确称框架可复用，英文明确称该框架无法复用。'), {'input_tokens':2,'output_tokens':1}
         if messages[0]['content'].startswith('重新核实以下源事实'):
             quote='本文提出可复用框架。' if direction=='from_chinese' else 'We propose a reusable framework.'
             return omission_answer(messages, [quote]), {'input_tokens':2,'output_tokens':1}
         return next(replies),{'input_tokens':2,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
-    facts={'chinese_abstract':'本文提出可复用框架。','english_abstract':'We propose a reusable framework.'}
+    facts={'chinese_abstract':zh,'english_abstract':en}
     omission=verdict in {'core_omission','partial_omission'}
     if omission:
         if direction=='from_chinese':
@@ -204,7 +215,7 @@ def test_sentence_candidates_require_structured_full_review(monkeypatch,directio
             facts['chinese_abstract']='本文分析控制系统。'
     result=lint._run_semantic_rule({},facts,'bilingual_abstract_consistency_check')
     assert len(result['findings'])==expected
-    assert len(prompts)==(3 if omission else 2)
+    assert len(prompts)==(3 if omission or verdict=='contradiction' else 2)
     assert all('中文摘要全文' in p and '英文摘要全文' in p for p in prompts[:2])
     assert result['model_usage']=={'input_tokens':2*len(prompts),'output_tokens':len(prompts)}
     assert result['params']['candidate_reviews']
@@ -235,8 +246,9 @@ def test_missing_sentence_alignment_and_empty_reviews_remain_unverified(monkeypa
 
 def test_grounded_fact_conflict_survives_omissions_and_invalid_checks(monkeypatch):
     lint = module()
-    zh = '研究背景甲。研究背景乙。研究背景丙。该方法使用循环变换。'
-    en = 'The method uses branch prediction.'
+    source = '该方法只使用循环变换。'
+    zh = '研究背景甲。研究背景乙。研究背景丙。' + source
+    en = 'The method exclusively uses branch prediction.'
     alignment = {
         'from_chinese': [
             dict(source_id=i, status='missing', target_ids=[]) for i in range(1, 5)
@@ -254,13 +266,18 @@ def test_grounded_fact_conflict_survives_omissions_and_invalid_checks(monkeypatc
             dict(source_quote='编造的片段', relation='missing', target_quote=''),
         ]))
     replies = iter([alignment, {'reviews': reviews}])
-    monkeypatch.setattr(lint, 'request_json', replay_with_omissions(replies, ['研究背景甲。','研究背景乙。','研究背景丙。']))
+    conflict = dict(source=source, targets=[en], target_id=1,
+                    reason='中文称该方法只使用循环变换，英文称其只使用分支预测（branch prediction）。')
+    monkeypatch.setattr(lint, 'request_json', replay_with_omissions(
+        replies, ['研究背景甲。','研究背景乙。','研究背景丙。'], conflict=conflict))
     result = lint._run_semantic_rule({}, dict(chinese_abstract=zh, english_abstract=en),
                                      'bilingual_abstract_consistency_check')
     assert len(result['findings']) == 3
     assert result['params']['mismatches'][0]['mismatch_type'] == 'conflict'
     assert '循环变换' in result['findings'][0]['message']
     assert 'branch prediction' in result['findings'][0]['message']
+    review = next(r for r in result['params']['candidate_reviews'] if r['candidate_id']=='from_chinese:4')
+    assert review['counterpart_verification']['evidence'] == [dict(target_id=1, quote=en)]
     assert result['params']['validation_incomplete'] is True
 
 
@@ -819,17 +836,29 @@ def test_recovered_paraphrased_quote_is_rechecked_against_owned_target_sentences
 def test_target_evidence_repair_retains_the_verified_fact_relation(monkeypatch,relation,expected):
     import copy
     lint=module();facts={'chinese_abstract':'源句事实。','english_abstract':'A rep-\nresentation differs.'}
+    if relation=='contradiction':
+        facts=dict(chinese_abstract='该表示保留所有输入位。', english_abstract='The rep-\nresentation discards the final input bit.')
     bad={'from_chinese':[{'source_id':1,'target_ids':[2],'status':'matched'}],
          'from_english':[{'source_id':1,'target_ids':[1],'status':'matched'}]}
     review={'candidate_id':'from_chinese:1','verdict':'equivalent','reason':'核实事实。',
-            'fact_checks':[{'source_quote':'源句事实','relation':'covered','target_quote':'A representation has different properties.'}]}
+            'fact_checks':[{'source_quote':facts['chinese_abstract'].rstrip('。'),'relation':'covered','target_quote':'A representation has different properties.'}]}
     target=lint._abstract_sentences(facts['english_abstract'])[0]
     key=lint._alignment_sentence_keys([target],'en')[0]
     replies=iter([bad,bad,{'reviews':[review]}, {'repairs':[{'fact_id':'from_chinese:1:fact:1',
         'relation':relation,'target_key':key if relation in {'covered','contradiction'} else None}]}])
-    monkeypatch.setattr(lint,'request_json',lambda _, *, alignment_counts=None: (copy.deepcopy(next(replies)),{'input_tokens':1,'output_tokens':1}))
+    def request(messages, *, alignment_counts=None, **options):
+        if options:
+            assert relation=='contradiction'
+            answer=conflict_answer(messages, options, source=facts['chinese_abstract'], targets=[target], target_id=1,
+                                   reason='中文称该表示保留所有输入位，英文称其丢弃最后一个输入位。')
+        else:
+            answer=copy.deepcopy(next(replies))
+        return answer, {'input_tokens':1,'output_tokens':1}
+    monkeypatch.setattr(lint,'request_json',request)
     result=lint._run_aligned_abstract({},facts)
     assert result['execution_status']=='completed' and result['outcome']==expected
+    if relation=='contradiction':
+        assert result['params']['candidate_reviews'][0]['counterpart_verification']['evidence']==[dict(target_id=1,quote=target)]
 
 
 def test_target_evidence_repair_does_not_rewrite_valid_facts_or_mutate_raw_reviews(monkeypatch):
@@ -1022,16 +1051,21 @@ def test_unresolved_batch_fact_binding_preserves_latin_word_boundaries(monkeypat
 @pytest.mark.parametrize('relation',['missing','contradiction'])
 def test_verified_recovered_findings_survive_other_uncertain_facts(monkeypatch,relation):
     import copy
-    lint=module();facts={'chinese_abstract':'本文只讨论背景。' if relation=='missing' else '我们提出方法甲。',
-                        'english_abstract':'We propose method B and achieve good results.'}
+    lint=module();facts={'chinese_abstract':'本文只讨论背景。' if relation=='missing' else '我们只提出方法甲。',
+                        'english_abstract':'We propose only method B and achieve good results.'}
     bad={'from_chinese':[{'source_id':1,'target_ids':[1],'status':'matched'}],
          'from_english':[{'source_id':1,'target_ids':[2],'status':'matched'}]}
     answer={'candidate_id':'from_english:1','verdict':'equivalent','fact_checks':[
         {'source_quote':'method B','relation':relation,'target_quote':'方法甲' if relation=='contradiction' else ''},
         {'source_quote':'good results','relation':'uncertain','target_quote':''}]}
     calls=[]
-    def request(messages, *, alignment_counts=None):
+    def request(messages, *, alignment_counts=None, **options):
         calls.append(messages)
+        if options:
+            assert relation=='contradiction'
+            return conflict_answer(messages, options, source=facts['english_abstract'], targets=[facts['chinese_abstract']],
+                                   target_id=1, source_quote='only method B',
+                                   reason='英文称只提出方法 B，中文称只提出方法甲。'), dict(input_tokens=1,output_tokens=1)
         if messages[0]['content'].startswith('重新核实以下源事实'):
             return omission_answer(messages,['method B']),dict(input_tokens=1,output_tokens=1)
         return (copy.deepcopy(bad) if len(calls)<=2 else {'reviews':[copy.deepcopy(answer)]}),{'input_tokens':1,'output_tokens':1}
@@ -1040,6 +1074,8 @@ def test_verified_recovered_findings_survive_other_uncertain_facts(monkeypatch,r
     assert result['execution_status']=='completed' and result['outcome']=='issues_found'
     assert len(result['findings'])==1 and result['params']['validation_incomplete']
     assert result['params']['alignment_repair']['status']=='inconclusive_by_semantic_review'
+    if relation=='contradiction':
+        assert result['params']['candidate_reviews'][0]['counterpart_verification']['source_quote']=='only method B'
 
 
 def test_failed_alignment_repair_remains_auditable_in_final_rule(monkeypatch):

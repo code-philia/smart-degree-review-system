@@ -4,14 +4,18 @@ from concurrent.futures import CancelledError
 from pathlib import Path
 
 import pytest
+from abstract_counterpart_fixture import conflict_answer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import run_bilingual_semantic_lint as lint
 
 
-def paper(size):
+def paper(size, *, conflict_id=None):
     chinese = [f'中文事实{i}。' for i in range(1, size + 1)]
     english = [f'English fact {i}.' for i in range(1, size + 1)]
+    if conflict_id is not None:
+        chinese[conflict_id - 1] = f'传感器{conflict_id}已启用。'
+        english[conflict_id - 1] = f'English fact {conflict_id} states that sensor {conflict_id} is disabled.'
     facts = dict(chinese_abstract=''.join(chinese), english_abstract=' '.join(english))
     alignment = {
         direction: [dict(source_id=i, target_ids=[i], status=status) for i in range(1, size + 1)]
@@ -21,9 +25,17 @@ def paper(size):
 
 
 def review(job, relation='covered'):
+    targets = dict(zip(job['target_ids'], job['target_sentences']))
     return dict(candidate_id=job['candidate_id'], verdict='equivalent', target_ids=[job['source_id']],
                 fact_checks=[dict(source_quote=job['source_sentence'], relation=relation,
-                                  target_quote=f"English fact {job['source_id']}.")])
+                                  target_quote=targets[job['source_id']])])
+
+
+def sensor_conflict(messages, options, facts, sensor_id):
+    targets = lint._abstract_sentences(facts['english_abstract'])
+    return conflict_answer(messages, options, source=f'传感器{sensor_id}已启用。',
+                           targets=targets, target_id=sensor_id,
+                           reason=f'中文称传感器{sensor_id}已启用，英文原句“{targets[sensor_id - 1]}”称其已禁用。')
 
 
 def broken_json():
@@ -99,11 +111,14 @@ def test_failed_batch_and_single_recover_without_repeating_completed_jobs(monkey
 
 @pytest.mark.parametrize('verified_conflict', [True, False])
 def test_unrecoverable_candidate_keeps_siblings_and_later_batches(monkeypatch, verified_conflict):
-    facts, alignment = paper(8)
+    facts, alignment = paper(8, conflict_id=8 if verified_conflict else None)
     singles = []
 
-    def model(messages, *, alignment_counts=None):
+    def model(messages, *, alignment_counts=None, **options):
         prompt = messages[0]['content']
+        if options:
+            assert verified_conflict
+            return sensor_conflict(messages, options, facts, 8), dict(input_tokens=2, output_tokens=3)
         if '候选：\n' not in prompt:
             return alignment, {}
         jobs = json.loads(prompt.split('\n候选：\n')[-1])
@@ -116,7 +131,8 @@ def test_unrecoverable_candidate_keeps_siblings_and_later_batches(monkeypatch, v
     monkeypatch.setattr(lint, 'request_json', model)
     result = lint._run_aligned_abstract({}, facts)
     assert singles == [3, 3]
-    assert result['model_usage'] == dict(input_tokens=14, output_tokens=22)
+    assert result['model_usage'] == (dict(input_tokens=16, output_tokens=25) if verified_conflict
+                                     else dict(input_tokens=14, output_tokens=22))
     assert result['outcome'] == ('issues_found' if verified_conflict else 'inconclusive')
     assert bool(result['findings']) == verified_conflict
     if verified_conflict:
@@ -183,11 +199,13 @@ def test_evidence_recovery_only_requests_unverified_fact_ids(monkeypatch, failur
 
 @pytest.mark.parametrize('error_type, attempts', [(ConnectionError, 3), (TimeoutError, 1)])
 def test_exhausted_transport_keeps_valid_review_batches(monkeypatch, error_type, attempts):
-    facts, alignment = paper(8)
+    facts, alignment = paper(8, conflict_id=1)
     batches = []
 
-    def model(messages, *, alignment_counts=None):
+    def model(messages, *, alignment_counts=None, **options):
         text = messages[0]['content']
+        if options:
+            return sensor_conflict(messages, options, facts, 1), dict(input_tokens=1, output_tokens=2)
         if '\n候选：\n' not in text:
             return alignment, dict(input_tokens=1, output_tokens=2)
         jobs = json.loads(text.split('\n候选：\n')[-1])
@@ -203,7 +221,7 @@ def test_exhausted_transport_keeps_valid_review_batches(monkeypatch, error_type,
     result = lint._run_aligned_abstract({}, facts)
     assert result['outcome'] == 'issues_found' and result['params']['validation_incomplete']
     assert 'English fact 1' in result['findings'][0]['message']
-    assert result['model_usage'] == dict(input_tokens=1 + 3 * attempts, output_tokens=2 + 4 * attempts)
+    assert result['model_usage'] == dict(input_tokens=2 + 3 * attempts, output_tokens=4 + 4 * attempts)
     assert batches == [[1, 2, 3, 4, 5, 6]] + [[7, 8]] * attempts
 
 

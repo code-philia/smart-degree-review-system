@@ -59,3 +59,10 @@ def test_other_calls_and_missing_sentence_domains_keep_json_object_mode(contract
     from paper_compiler.semantic_schemas import campus_response_format
 
     assert campus_response_format(contract, alignment_counts=counts) == {'type': 'json_object'}
+
+
+def test_counterpart_evidence_ids_are_limited_to_the_target_abstract():
+    fields = closed_object(response_schema('abstract-counterpart', target_count=3),
+                           'relation', 'source_quote', 'evidence', 'reason')
+    evidence = closed_object(fields['evidence']['items'], 'target_id', 'quote')
+    assert evidence['target_id'] == {'type': 'integer', 'enum': [1, 2, 3]}

@@ -132,7 +132,7 @@ def _typo_json(content,contract):
 
 def request_json(messages: list[dict[str, str]], *, observer=None, response_contract=None,
                  _format_retry=False, _timeout_state=None, remaining_time=None,
-                 _output_limit=None, alignment_counts=None, _object_only=False) -> tuple[dict[str, Any], dict[str, int]]:
+                 _output_limit=None, alignment_counts=None, target_count=None, _object_only=False) -> tuple[dict[str, Any], dict[str, int]]:
     global _LAST_REQUEST_AT
     timeout_state=_timeout_state if _timeout_state is not None else new_retry_state()
     if remaining_time is not None:remaining_time()
@@ -174,7 +174,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
         payload['chat_template_kwargs'] = {'thinking': False}
         if not _object_only:
             contract = 'abstract-alignment' if alignment_counts is not None else response_contract
-            payload['response_format'] = campus_response_format(contract, alignment_counts=alignment_counts)
+            payload['response_format'] = campus_response_format(contract, alignment_counts=alignment_counts, target_count=target_count)
     cache = None
     cache_root = os.environ.get('SJTU_API_RESPONSE_CACHE_DIR', '').strip()
     if _provider in {'sjtu', 'siliconflow'} and observer is None and cache_root:
@@ -257,7 +257,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
             # A gateway that rejects this schema has not run inference. Keep local
             # validation and recover just this call using its original JSON mode.
             return request_json(messages, observer=observer, response_contract=response_contract,
-                                alignment_counts=alignment_counts, _object_only=True,
+                                alignment_counts=alignment_counts, target_count=target_count, _object_only=True,
                                 _format_retry=_format_retry, _timeout_state=timeout_state,
                                 remaining_time=remaining_time, _output_limit=_output_limit)
         label = '校外' if _provider == 'siliconflow' else '校内'
@@ -2012,6 +2012,53 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
     return reviews, audit
 
 
+def _verify_abstract_counterpart(source, targets, wrap_aliases, usage):
+    """Locate the translation independently before publishing a potential conflict."""
+    packet = json.dumps(dict(source_sentence=source, target_sentences=targets), ensure_ascii=False)
+    instruction = (
+        '独立核对摘要原句。阅读 source_sentence 和另一语言的完整 target_sentences（编号从1开始）。'
+        '先按主语、研究对象、条件和具体断言寻找最佳译文，再判断含义。顺序可变化，一句可以拆成多句，'
+        '或多句合译；应检查相邻和远处的句子。同一主题下的另一项贡献不一定是对应句。'
+        'covered 表示源句中的事实及限定条件都已表达；contradiction 仅限同一对象和条件下，'
+        '两侧对同一事实的值、方向、方法或有无作出互不相容的断言。'
+        '如果表面冲突只因为选错译句，而其他句子已经表达源意，选 covered。'
+        '如果通读后有源事实确实缺失，选 missing 并在 source_quote 摘录缺失的部分、在 evidence 给最接近的译句。'
+        '难以确认则选 uncertain。source_quote 和每个 evidence.quote 必须是对应原文的逐字摘录；'
+        '不要翻译引文。若为 contradiction，reason 用中文说明同一对象的哪两个断言相互矛盾。'
+        '返回 JSON：{"relation":"covered|contradiction|missing|uncertain","source_quote":"源文摘录",'
+        '"evidence":[{"target_id":1,"quote":"目标原句摘录"}],"reason":"中文依据"}。')
+    retry_hint = ''
+    for _ in range(2):
+        prompt = instruction + retry_hint + '\n' + packet
+        try:
+            answer = _request_abstract_json([{'role': 'user', 'content': prompt}], usage,
+                response_contract='abstract-counterpart', target_count=len(targets))
+        except Exception as error:
+            if isinstance(error, TimeoutError) or is_transient_failure(error):
+                return None  # Transport already performed its bounded retries.
+            if not isinstance(error, _AbstractResponseError):
+                raise
+            answer = None
+        retry_hint = '请重新定位所有证据，每个原文摘录须来自所选编号，核实后再判断。'
+        if not isinstance(answer, dict):
+            continue
+        relation, quote, reason = (answer.get(k) for k in ('relation', 'source_quote', 'reason'))
+        evidence = answer.get('evidence')
+        if (relation not in ('covered', 'contradiction', 'missing') or not isinstance(reason, str)
+                or not reason.strip() or not isinstance(quote, str)
+                or not _grounded_abstract_quote(quote, [source], wrap_aliases)
+                or not isinstance(evidence, list) or not evidence):
+            continue
+        if relation == 'contradiction' and (_different_topics(reason) or _dismisses_mismatch(reason)):
+            continue
+        if all(isinstance(item, dict) and type(item.get('target_id')) is int
+               and 1 <= item['target_id'] <= len(targets) and isinstance(item.get('quote'), str)
+               and _grounded_abstract_quote(item['quote'], [targets[item['target_id']-1]], wrap_aliases)
+               for item in evidence):
+            return dict(relation=relation, source_quote=quote, evidence=evidence, reason=reason.strip())
+    return None
+
+
 def _run_aligned_abstract(ir, facts):
     rule_id = 'bilingual_abstract_consistency_check'
     chinese = _abstract_sentences(str(facts['chinese_abstract']))
@@ -2398,6 +2445,26 @@ def _run_aligned_abstract(ir, facts):
             # A core omission cannot simultaneously be declared matched to target sentences.
             if verdict == 'core_omission' and tids:
                 continue
+            if kind == 'conflict':
+                proof = _verify_abstract_counterpart(source, targets, wrap_aliases, usage)
+                if not proof:
+                    review['verdict'] = 'uncertain'
+                    validation_diagnostics.append(dict(candidate_id=candidate['candidate_id'], stage='counterpart',
+                        reason='Could not independently verify a corresponding translation for this conflict.'))
+                    continue
+                review['counterpart_verification'] = proof
+                review['model_target_ids'] = tids
+                ids = sorted({item['target_id'] for item in proof['evidence']})
+                review['target_ids'] = ids
+                target = ' '.join(targets[i-1] for i in ids)
+                reason = review['reason'] = proof['reason']
+                if proof['relation'] == 'covered':
+                    review.update(verdict='equivalent', missing_in=None)
+                    continue
+                if proof['relation'] == 'missing':
+                    kind = 'missing_in_english' if zh else 'missing_in_chinese'
+                    review.update(verdict='partial_omission', missing_in='english' if zh else 'chinese')
+                    reason = ('英文摘要' if zh else '中文摘要') + '未对应说明：' + proof['source_quote'] + '。' + reason
             row = dict(mismatch_type=kind, reason=reason,
                        chinese_claim=source if zh else target,
                        english_claim=target if zh else source)

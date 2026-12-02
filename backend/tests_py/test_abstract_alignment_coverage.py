@@ -3,6 +3,7 @@ import json
 import sys
 
 import pytest
+from abstract_counterpart_fixture import conflict_answer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import run_bilingual_semantic_lint as lint
@@ -282,16 +283,21 @@ def test_invalid_partial_repair_remains_uncertain(monkeypatch, relation,closest,
 @pytest.mark.parametrize('target,answer,want', [
     ('The dependencies constrain pipelining and parallel execution.', 'covered', 'inconclusive'),
     ('The design requires more cycles between consecutive starts.', 'covered', 'passed'),
-    ('The design requires fewer cycles between consecutive starts.', 'contradiction', 'issues_found'),
+    ('Task dependencies always require fewer cycles between consecutive starts.', 'contradiction', 'issues_found'),
 ])
 def test_quantitative_effect_requires_both_metric_and_direction(monkeypatch,target,answer,want):
     zh='任务依赖可能增大流水线启动间隔并限制算子并行度。'
-    target += ' It limits operator parallelism.'
+    targets=[target, 'It limits operator parallelism.']
+    target=' '.join(targets)
     alignment=dict(from_chinese=[matched(1,1)],from_english=[matched(1,1),matched(2,1)])
     first='可能增大流水线启动间隔';second='限制算子并行度'
     calls=[]
-    def model(messages, *, alignment_counts=None):
+    def model(messages, *, alignment_counts=None, **options):
         calls.append(messages)
+        if options:
+            assert answer=='contradiction'
+            return conflict_answer(messages,options,source=zh,targets=targets,target_id=1,source_quote=first,
+                                   reason='中文称任务依赖可能增大启动间隔，英文称任务依赖总会缩短启动间隔。'),{}
         if len(calls)==1:return alignment,{}
         if len(calls)==2:
             return {'reviews':[dict(candidate_id='from_chinese:1',verdict='equivalent',target_ids=[1,2],
@@ -304,7 +310,7 @@ def test_quantitative_effect_requires_both_metric_and_direction(monkeypatch,targ
     monkeypatch.setattr(lint,'request_json',model)
     r=lint._run_aligned_abstract({},dict(chinese_abstract=zh,english_abstract=target))
     assert r['outcome']==want
-    assert len(calls)==(4 if want=='inconclusive' else 3)
+    assert len(calls)==(3 if want=='passed' else 4)
 
 
 def test_unfocused_missing_must_search_full_abstract_and_uses_reverse_evidence(monkeypatch):
@@ -484,9 +490,13 @@ def test_different_subjects_do_not_prove_a_conflict(monkeypatch,verdict,want):
     first=dict(candidate_id=cid,verdict='contradiction',target_ids=[2],reason='两句主题不同，构成事实冲突。',
            fact_checks=[dict(source_quote=en[0],relation='contradiction',target_quote=zh[1])])
     calls=[]
-    def model(messages, *, alignment_counts=None):
+    def model(messages, *, alignment_counts=None, **options):
         prompt=messages[0]['content']
         calls.append(prompt)
+        if options:
+            assert verdict=='replacement'
+            return conflict_answer(messages,options,source=en[0],targets=zh,target_id=2,
+                                   reason='同一实验的唯一路由算法在英文中为 CLB，在中文中为 QRF。'),{}
         if len(calls)==1:return alignment,{}
         if '\n候选：\n' in prompt:
             jobs=json.loads(prompt.split('\n候选：\n')[-1])
@@ -502,8 +512,8 @@ def test_different_subjects_do_not_prove_a_conflict(monkeypatch,verdict,want):
         return {('choices' if fallback else 'repairs'):[dict(fact_id=j['fact_id'],relation=rel,reason=reason,
                 **({'choice':key} if fallback else {'target_key':key})) for j in jobs]},{}
     if verdict=='replacement':
-        en[0]='The same experiment uses CLB as its routing algorithm.'
-        zh[1]='同一实验使用 QRF 作为路由算法。'
+        en[0]='The same experiment uses CLB as its only routing algorithm.'
+        zh[1]='同一实验使用 QRF 作为唯一路由算法。'
         first['fact_checks'][0].update(source_quote=en[0],target_quote=zh[1])
     monkeypatch.setattr(lint,'request_json',model)
     run=lint._run_aligned_abstract({},dict(chinese_abstract=''.join(zh),english_abstract=' '.join(en)))
@@ -514,3 +524,4 @@ def test_different_subjects_do_not_prove_a_conflict(monkeypatch,verdict,want):
         assert review['verdict']=='equivalent' and '主题不同' not in review['reason']
     if verdict=='replacement':
         assert run['params']['mismatches'][0]['mismatch_type']=='conflict'
+        assert review['counterpart_verification']['evidence']==[dict(target_id=2,quote=zh[1])]
