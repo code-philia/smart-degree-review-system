@@ -30,7 +30,7 @@ function setup(t) {
     child.args = args;
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.killed = false;
     child.kill = () => { if (!child.killed) { child.killed=true; queueMicrotask(() => child.emit('close', 1)); } return true; };
-    child.finish = () => { child.stdout.write(JSON.stringify({ type:'paper_lint',rule_runs:[{rule_id:'typo_detection_check',execution_status:'completed',outcome:'passed',findings:[]}] })+'\n'); child.emit('close',0); };
+    child.finish = () => { child.stdout.write(JSON.stringify({ type:'paper_lint',rule_runs:[{rule_id:args[args.indexOf('--rule')+1],execution_status:'completed',outcome:'passed',findings:[]}] })+'\n'); child.emit('close',0); };
     child.work = (count, options={}) => child.stdout.write(JSON.stringify({ type:'paper_lint_chunk_complete',task_id:'private-task',rule_id:'typo_detection_check',execution_status:'completed',chunk_index:count-1,completed_chunks:count,total_chunks:10,...options })+'\n');
     children.push(child); return child;
   };
@@ -57,6 +57,26 @@ test('trusted operator typo work crosses both old timers and preserves the final
   children[0].finish();
   const finished=await work;
   assert.equal(finished.result.result.rule_runs[0].outcome,'passed');
+});
+
+for (const background of [false, true]) {
+  test(`multi-stage abstract verification can finish after five minutes (background=${background})`, async t => {
+    const {run,children} = setup(t);
+    const work = run({background, selectedRuleIds:['bilingual_abstract_consistency_check']});
+    await ready(() => children.length === 1);
+    t.mock.timers.tick(6 * 60000);
+    assert.equal(children[0].killed, false);
+    children[0].finish();
+    assert.equal((await work).result.result.rule_runs[0].execution_status, 'completed');
+  });
+}
+
+test('background abstract verification has the fixed twenty-minute limit', async t => {
+  const {run,children} = setup(t);
+  const work = run({selectedRuleIds:['bilingual_abstract_consistency_check'], trustedBatchProgress:true});
+  await ready(() => children.length === 1);
+  t.mock.timers.tick(20 * 60000 + 1);
+  assert.equal((await work).error.code, 'PAPER_LINT_TIMEOUT');
 });
 
 test('ordinary background requests cannot extend their deadline using work output', async t => {

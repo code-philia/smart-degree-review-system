@@ -22,6 +22,7 @@ from pdf_evidence_locations import quote_rects as _quote_rects, quote_location, 
 from paper_compiler.frontend import build_paper
 from paper_compiler.campus_requests import campus_request
 from paper_compiler.semantic_cache import SemanticResponseCache
+from paper_compiler.typo_spelling import manuscript_contrasts, discovery_hint
 from paper_compiler.storage import json_bytes
 from paper_compiler.account_credit import bill_model_request, billing_rule
 from paper_compiler.timeout_recovery import (new_retry_state, read_timeout_retry, recover_typo_chunk,
@@ -325,7 +326,14 @@ def prompt_for(rule_id: str, facts: dict[str, Any]) -> str | None:
     )
 
 
-def _abstract_sentences(text: str) -> list[str]:
+_PDF_WRAP = '\ue000'
+
+
+def _abstract_sentences(text: str, *, mark_wraps=False) -> list[str]:
+    if mark_wraps:
+        # Preserve literal hyphens; only a hyphen immediately at a PDF line
+        # boundary can be discretionary. Keep the signed source text separately.
+        text = re.sub(r"(?<=[A-Za-z])-[ \t]*\r?\n[ \t]*(?=[a-z])", _PDF_WRAP, text)
     normalized = _model_piece(text)
     sentences = re.split(r"(?<=[。！？；])\s*|(?<=[.!?])\s+(?=(?:[•●▪]\s*)?[A-Z0-9(])", normalized)
     return [sentence.strip() for sentence in sentences if sentence.strip()]
@@ -610,7 +618,7 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
     return chunks
 
 
-def typo_prompt(text: str) -> str:
+def typo_prompt(text: str, contrasts=None) -> str:
     return """角色
 
 你是一名中文学术论文错别字检测器，不是论文润色助手，也不是语法修改助手。
@@ -659,7 +667,7 @@ def typo_prompt(text: str) -> str:
 
 只检查以下指定的目标段落。其他上下文仅用于理解，不得从上下文中提取告警。
 
-目标段落：
+""" + discovery_hint(text, contrasts) + """目标段落：
 """ + text
 
 
@@ -763,6 +771,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
     # _body_chunks still prefers punctuation, so this is not a blind character
     # split across a sentence.
     chunks = _body_chunks(ir, size=1200)
+    contrasts = manuscript_contrasts(chunks)
     if not chunks and scope is not None:
         return {'rule_run_id': f'run_{TYPO_RULE}', 'rule_id': TYPO_RULE, 'severity':'warning',
                 'params':{'chunk_count':0,'chunk_size':1200,'native_text_scope':scope},
@@ -774,7 +783,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
     failed_chunks=[];split_chunks=[]
     def discover(chunk):
         return recover_typo_chunk(chunk['model_text'],lambda text:request_json(
-            [{'role':'user','content':typo_prompt(text)}],response_contract='typo-discovery'))
+            [{'role':'user','content':typo_prompt(text, contrasts)}],response_contract='typo-discovery'))
     workers = max_workers if max_workers is not None else (8 if all(os.environ.get(name, '').strip() for name in
                        ('SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL')) else 4)
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1115,7 +1124,22 @@ def _abstract_issue_anchors(ir, facts, row):
     return anchors, evidence
 
 
-def _alignment_candidates(alignment, chinese, english):
+def _abstract_effect_focus(sentence, direction):
+    if direction == 'from_chinese':
+        effect = re.search(r'(?:可能|从而|进而|导致)[^，。；;]{2,90}(?=[，。；;]|$)', sentence)
+        separator = r'并且|同时|并(?!行|发|联|集|置)|且'
+    else:
+        effect = re.search(r'\b(?:may|might|can lead to|thereby|resulting in)\s+[^.;]{3,240}(?=[.;]|$)', sentence, re.I)
+        separator = r'\s+\b(?:and|while)\b\s+'
+    if not effect:
+        return {}
+    phrases = [piece.strip(' ,，') for piece in re.split(separator, effect.group(), flags=re.I)]
+    if len(phrases) < 2 or any(len(piece) < 2 for piece in phrases) or len(set(phrases)) != len(phrases):
+        return {}
+    return {'focus': effect.group(), 'focus_facts': phrases}
+
+
+def _alignment_candidates(alignment, chinese, english, *, grounded_pairs=()):
     if not isinstance(alignment, dict):
         raise ValueError('abstract alignment must be an object')
     candidates = []
@@ -1142,9 +1166,37 @@ def _alignment_candidates(alignment, chinese, english):
                 candidates.append({'candidate_id': f'{name}:{sid}', 'direction': name,
                                    'source_id': sid, 'target_ids': tids, 'status': status,
                                    'source_sentence': sources[sid-1],
-                                   'target_sentences': [targets[i-1] for i in tids]})
+                                   'target_sentences': [targets[i-1] for i in tids],
+                                   **_abstract_effect_focus(sources[sid-1], name)})
         if sorted(ids) != list(range(1, len(sources)+1)):
             raise ValueError('abstract alignment has missing or duplicate sentence records: ' + name)
+    # A legal sentence number does not necessarily identify its translation.
+    # If following a matched edge back leads only to sources aligned elsewhere,
+    # the directions disagree; do not trust the initial match without evidence.
+    for direction, reverse, sources, targets in (
+        ('from_chinese', 'from_english', chinese, english),
+        ('from_english', 'from_chinese', english, chinese),
+    ):
+        forward = {row['source_id']: row for row in alignment[direction]}
+        backward = {row['source_id']: row for row in alignment[reverse]}
+        for sid, row in forward.items():
+            if row['status'] != 'matched':
+                continue
+            tids = row['target_ids']
+            displaced = all(
+                backward[tid]['status'] == 'matched' and sid not in backward[tid]['target_ids']
+                and all(forward[other]['status'] == 'matched' and tid not in forward[other]['target_ids']
+                        for other in backward[tid]['target_ids'])
+                for tid in tids)
+            sentence = sources[sid - 1]
+            # A matching high-level constraint can still omit one of its
+            # qualified effects. Isolate the asserted consequence for review.
+            focus = _abstract_effect_focus(sentence, direction)
+            if (displaced and (direction, sid) not in grounded_pairs) or focus:
+                candidates.append(dict(candidate_id=f'{direction}:{sid}', direction=direction,
+                    source_id=sid, target_ids=tids, status='requires_review',
+                    source_sentence=sentence, target_sentences=[targets[i-1] for i in tids],
+                    **focus))
     return candidates
 
 
@@ -1258,6 +1310,27 @@ def _abstract_quote_key(value):
     return re.sub(r'(?<=[\u3400-\u9fff，。！？；：、])\s+|\s+(?=[\u3400-\u9fff，。！？；：、])', '', collapsed)
 
 
+def _grounded_abstract_quote(quote, sentences, wrap_aliases):
+    key = _abstract_quote_key(quote)
+    if not key:
+        return False
+    if key in _abstract_quote_key(' '.join(sentences)):
+        return True
+    if not wrap_aliases or _PDF_WRAP in key or any(_PDF_WRAP in sentence for sentence in sentences):
+        return False
+    marked = _abstract_quote_key(' '.join(wrap_aliases.get(sentence, sentence) for sentence in sentences))
+    if _PDF_WRAP not in marked or len(key) > len(marked):
+        return False
+    # A quote may preserve one line-final hyphen and join the next one.
+    # Only the marked original positions accept this choice.
+    pattern = []
+    for index, char in enumerate(key):
+        if index and key[index-1].isascii() and key[index-1].isalpha() and 'a' <= char <= 'z':
+            pattern.append(_PDF_WRAP + '?')
+        pattern.append(f'[-{_PDF_WRAP}]' if char == '-' else re.escape(char))
+    return re.search(''.join(pattern), marked) is not None
+
+
 def _grounded_alignment_target_repair(response, alignment, repair_rows, chinese, english):
     """Resolve closed source-owned keys or complete quotes; never clamp an ID."""
     import copy
@@ -1364,7 +1437,7 @@ def _alignment_review_request(messages, audit, usage):
         raise
 
 
-def _recover_abstract_reviews(review, candidates, messages, chinese, english, audit, usage):
+def _recover_abstract_reviews(review, candidates, messages, chinese, english, audit, usage, wrap_aliases=None):
     """Keep valid batch answers; verify missing jobs individually with owned IDs."""
     rows = review.get('reviews') if isinstance(review, dict) else None
     expected = {c['candidate_id'] for c in candidates}
@@ -1403,11 +1476,11 @@ def _recover_abstract_reviews(review, candidates, messages, chinese, english, au
                 raise ValueError('invalid single abstract review')
             if answer['verdict']!='uncertain':
                 checks = answer.get('fact_checks')
-                source = _abstract_quote_key(candidate['source_sentence'])
                 if (not isinstance(checks,list) or not checks or any(
                         not isinstance(check,dict) or not str(check.get('source_quote') or '').strip()
                         or not isinstance(check['source_quote'],str)
-                        or _abstract_quote_key(check['source_quote']) not in source for check in checks)):
+                        or not _grounded_abstract_quote(check['source_quote'], [candidate['source_sentence']], wrap_aliases)
+                        for check in checks)):
                     raise ValueError('single abstract review requires evidence from its assigned source')
             accepted[cid] = {**answer,'candidate_id':cid,
                              'target_ids':[] if answer['verdict']=='core_omission' else scope['target_ids']}
@@ -1420,31 +1493,61 @@ def _recover_abstract_reviews(review, candidates, messages, chinese, english, au
     return [accepted[c['candidate_id']] for c in candidates], recovery
 
 
-def _recover_abstract_target_evidence(reviews, candidates, chinese, english, owned_ids, usage):
-    """Recheck untraceable target quotes without relaxing source evidence matching."""
+def _bind_abstract_effects(checks, phrases):
+    """Retain independent checks and assign missing effects to exact source spans."""
+    seen = set()
+    retained = []
+    cores = {phrase: _abstract_quote_key(re.sub(r'^(?:可能|从而|进而|导致|(?:may|might|can lead to|thereby|resulting in)\s+)',
+                                                '', phrase, flags=re.I)) for phrase in phrases}
+    for check in checks:
+        quote = check.get('source_quote') if isinstance(check, dict) else None
+        key = _abstract_quote_key(quote) if isinstance(quote, str) else ''
+        matches = [phrase for phrase, core in cores.items() if core and core in key]
+        if len(matches) > 1:
+            # A single verdict on multiple effects cannot say which one is covered.
+            # The original compound answer remains in raw_candidate_reviews.
+            continue
+        if matches:
+            seen.add(matches[0])
+        retained.append(check)
+    for phrase in phrases:
+        if phrase not in seen:
+            retained.append(dict(source_quote=phrase, relation='uncertain', target_quote=''))
+    return retained
+
+
+def _recover_abstract_target_evidence(reviews, candidates, chinese, english, owned_ids, usage, wrap_aliases=None):
+    """Resolve missing effect checks and untraceable quotes in one bounded request."""
     lookup = {row['candidate_id']: row for row in candidates}
     targets_by_direction = {'from_chinese': english, 'from_english': chinese}
     key_maps = {
         direction: dict(zip(_alignment_sentence_keys(sentences, 'en' if direction == 'from_chinese' else 'zh'), sentences))
         for direction, sentences in targets_by_direction.items()
     }
+    reviews = json.loads(json.dumps(reviews, ensure_ascii=True))
     pending = []
     for review_index, review in enumerate(reviews):
         cid = review.get('candidate_id')
         candidate = lookup.get(cid)
-        if cid not in owned_ids or not candidate or not isinstance(review.get('fact_checks'), list):
+        if not candidate:
             continue
-        source = _abstract_quote_key(candidate['source_sentence'])
-        target = _abstract_quote_key(' '.join(targets_by_direction[candidate['direction']]))
+        phrases = candidate.get('focus_facts', [])
+        if phrases and (review.get('fact_checks') is None or isinstance(review.get('fact_checks'), list)):
+            review['fact_checks'] = _bind_abstract_effects(review.get('fact_checks') or [], phrases)
+        if not isinstance(review.get('fact_checks'), list):
+            continue
+        targets = targets_by_direction[candidate['direction']]
         for index, check in enumerate(review['fact_checks']):
-            if (not isinstance(check, dict) or not isinstance(check.get('relation'), str)
-                    or check['relation'] not in {'covered', 'contradiction'}):
+            if not isinstance(check, dict):
                 continue
             source_quote, target_quote = check.get('source_quote'), check.get('target_quote')
-            if (isinstance(source_quote, str) and _abstract_quote_key(source_quote).strip()
-                    and _abstract_quote_key(source_quote) in source
+            unresolved_effect = check.get('relation') == 'uncertain' and source_quote in phrases
+            invalid_target = (cid in owned_ids and check.get('relation') in ('covered', 'contradiction')
+                    and isinstance(source_quote, str) and _abstract_quote_key(source_quote).strip()
+                    and _grounded_abstract_quote(source_quote, [candidate['source_sentence']], wrap_aliases)
                     and (not isinstance(target_quote, str) or not _abstract_quote_key(target_quote).strip()
-                         or _abstract_quote_key(target_quote) not in target)):
+                         or not _grounded_abstract_quote(target_quote, targets, wrap_aliases)))
+            if unresolved_effect or invalid_target:
                 pending.append(dict(fact_id=f'{cid}:fact:{index+1}', direction=candidate['direction'],
                                     source_sentence=candidate['source_sentence'], source_quote=source_quote,
                                     previous_target_quote=target_quote, review_index=review_index, fact_index=index))
@@ -1455,7 +1558,8 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
                  omitted_count=len(pending)-len(selected), resolved_fact_ids=[])
     jobs = [{k: v for k, v in row.items() if k not in {'review_index', 'fact_index'}} for row in selected]
     messages = [{'role': 'user', 'content': (
-        '重新核实以下源事实在另一语言摘要中的实际表达。上次target_quote未能在原文定位，可能因PDF换行连字符或改写，不能直接沿用。'
+        '重新核实以下源事实在另一语言摘要中的实际表达。初次复核未单独核实该效果，或上次target_quote未能在原文定位。'
+        '分别核实每个source_quote的具体对象和方向。即使同句的另一效果已表达，也不能由此推定本项covered。'
         '每个fact_id恰好返回一条repairs记录。只能重新核对所列source_quote，不能改变源事实或其他已核实事实。'
         'covered表示目标原句实际表达了该事实，contradiction表示有互不兼容的事实；两者必须选择对应方向真实目标句的target_key。'
         'from_chinese只能选择英文目标key，from_english只能选择中文目标key。不得编造key，不要重新抄写目标原句。'
@@ -1476,7 +1580,6 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
     for row in rows if isinstance(rows, list) else []:
         if isinstance(row, dict) and isinstance(row.get('fact_id'), str):
             grouped.setdefault(row['fact_id'], []).append(row)
-    repaired = json.loads(json.dumps(reviews, ensure_ascii=True))
     for job in selected:
         options = grouped.get(job['fact_id'], [])
         if len(options) != 1:
@@ -1493,12 +1596,12 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
             continue
         else:
             quote = ''
-        check = repaired[job['review_index']]['fact_checks'][job['fact_index']]
+        check = reviews[job['review_index']]['fact_checks'][job['fact_index']]
         check.update(relation=relation, target_quote=quote)
         audit['resolved_fact_ids'].append(job['fact_id'])
     audit['status'] = ('completed' if len(audit['resolved_fact_ids']) == len(pending)
                        else 'partial' if audit['resolved_fact_ids'] else 'failed')
-    return repaired, audit
+    return reviews, audit
 
 
 def _run_aligned_abstract(ir, facts):
@@ -1594,9 +1697,14 @@ def _run_aligned_abstract(ir, facts):
             for key in usage:
                 usage[key] += used[key]
             repair_usage_recorded = True
+            grounded_pairs = ()
             if repair_rows:
+                # Rows independently matched using quoted evidence or content
+                # keys have already been rechecked for index displacement.
+                if isinstance(repaired, dict) and isinstance(repaired.get('repairs'), list):
+                    grounded_pairs = {(r['direction'], r['source_id']) for r in repair_rows}
                 repaired = _grounded_alignment_target_repair(repaired, alignment, repair_rows, chinese, english)
-            candidates = _alignment_candidates(repaired, chinese, english)
+            candidates = _alignment_candidates(repaired, chinese, english, grounded_pairs=grounded_pairs)
         except Exception as repair_error:
             if not repair_usage_recorded:
                 known = getattr(repair_error,'known_model_usage',{})
@@ -1614,9 +1722,25 @@ def _run_aligned_abstract(ir, facts):
     reviews = []
     review_recovery = None
     raw_review_response = None
+    wrap_aliases = {}
     if candidates:
-        review_messages = [{'role':'user','content':(
+        for language, sentences in (('chinese', chinese), ('english', english)):
+            source_text = facts[language + '_abstract']
+            if _PDF_WRAP in source_text:
+                continue
+            alternate = _abstract_sentences(source_text, mark_wraps=True)
+            if len(alternate) == len(sentences):
+                for sentence, other in zip(sentences, alternate):
+                    if wrap_aliases.setdefault(sentence, other) != other:
+                        # Identical displayed sentences can have different original
+                        # line boundaries. Only use joins unambiguous in this PDF.
+                        wrap_aliases[sentence] = sentence
+        wrap_aliases = {sentence: other for sentence, other in wrap_aliases.items() if sentence != other}
+        review_instructions = (
             policy + '\n复核以下每个候选，重新搜索另一摘要全文中的等价表达。不得补造新候选。'
+            'requires_review表示对齐编号相互不符或句中含多个独立条件、效果，不能信任预选对应句。'
+            '如有focus_facts，逐项以该完整源短语为source_quote填写独立fact_check，分别核实对象与方向。'
+            '不要用含多个效果的整句合并作答，也不能由一项已涵盖推出另一项已涵盖。'
             'equivalent、detail_difference、uncertain 不报警；detail_difference仅限不损失事实的语言表达差异。'
             'partial_omission用于存在对应句组、但其中部分具体事实没有对应表达的情况。'
             'core_omission 必须是独立核心事实完全缺失；contradiction 必须有两侧不兼容原句。'
@@ -1661,14 +1785,29 @@ def _run_aligned_abstract(ir, facts):
             '"fact_checks":[{"source_quote":"源句中的一项事实",'
             '"relation":"covered|missing|contradiction|uncertain","target_quote":"目标原文或空串"}],'
             '"target_ids":[1],"reason":"依据"}]}。\n'
-            + context + '\n候选：\n' + json.dumps(candidates, ensure_ascii=False))}]
+            + context + '\n候选：\n')
         try:
-            review, used = _alignment_review_request(review_messages, alignment_repair, usage)
-            for key in usage:
-                usage[key] += used[key]
-            raw_review_response = json.loads(json.dumps(review,ensure_ascii=True))
-            reviews, review_recovery = _recover_abstract_reviews(review,candidates,review_messages,
-                chinese,english,alignment_repair,usage)
+            # Long abstracts can contain whole runs of displaced mappings.
+            # Each job needs several quoted facts; bound answer size per call.
+            batches = [candidates[i:i+6] for i in range(0, len(candidates), 6)]
+            raw_batches = []
+            for batch in batches:
+                review_messages = [{'role': 'user', 'content': review_instructions + json.dumps(batch, ensure_ascii=False)}]
+                review, used = _alignment_review_request(review_messages, alignment_repair, usage)
+                for key in usage:
+                    usage[key] += used[key]
+                raw_batches.append(json.loads(json.dumps(review, ensure_ascii=True)))
+                raw_review_response = raw_batches[0] if len(batches) == 1 else raw_batches
+                batch_reviews, recovery = _recover_abstract_reviews(review, batch, review_messages,
+                    chinese, english, alignment_repair, usage, wrap_aliases)
+                reviews.extend(batch_reviews)
+                if recovery and review_recovery:
+                    for key in ('recovered_candidate_ids', 'raw_responses'):
+                        review_recovery[key].extend(recovery[key])
+                    for key in ('attempts', 'initial_record_count'):
+                        review_recovery[key] += recovery[key]
+                elif recovery:
+                    review_recovery = recovery
         except Exception as review_error:
             failed_audit = ({**alignment_repair,'status':'failed','fallback_status':'failed'}
                             if alignment_repair and alignment_repair.get('fallback_mode') else alignment_repair)
@@ -1682,14 +1821,15 @@ def _run_aligned_abstract(ir, facts):
     lookup = {r['candidate_id']:r for r in candidates}
     unresolved_scope = set(alignment_repair.get('unresolved_sources',[])) if alignment_repair else set()
     recovered_scope = set(review_recovery['recovered_candidate_ids']) if review_recovery else set()
+    strict_scope = unresolved_scope | recovered_scope | {r['candidate_id'] for r in candidates
+                    if r['status'] == 'requires_review' or r.get('focus_facts')}
     reviews, fact_evidence_recovery = _recover_abstract_target_evidence(
-        reviews, candidates, chinese, english, unresolved_scope | recovered_scope, usage)
+        reviews, candidates, chinese, english, strict_scope, usage, wrap_aliases)
     mismatches, seen = [], {}
     for review in reviews:
         try:
             candidate = lookup[review['candidate_id']]
             owned_scope = review['candidate_id'] in unresolved_scope | recovered_scope
-            compact = _abstract_quote_key if owned_scope else _compact_claim
             zh = candidate['direction'] == 'from_chinese'
             sources, targets = (chinese,english) if zh else (english,chinese)
             verdict = review.get('verdict')
@@ -1716,8 +1856,6 @@ def _run_aligned_abstract(ir, facts):
             if checks is not None:
                 if not isinstance(checks,list) or not checks:
                     raise ValueError('invalid abstract fact coverage')
-                source_text = compact(sources[candidate['source_id']-1])
-                target_text = compact(' '.join(targets))
                 missing = []
                 conflicts = []
                 uncertain_facts = []
@@ -1729,12 +1867,13 @@ def _run_aligned_abstract(ir, facts):
                         quote = str(check.get('source_quote') or '').strip()
                         target_quote = str(check.get('target_quote') or '').strip()
                         relation = check.get('relation')
-                        if not quote or compact(quote) not in source_text or relation not in {'covered','missing','contradiction','uncertain'}:
+                        if (not _grounded_abstract_quote(quote, [candidate['source_sentence']], wrap_aliases)
+                                or relation not in {'covered','missing','contradiction','uncertain'}):
                             raise ValueError('abstract fact check has invalid source evidence: ' + repr(quote)[:200])
-                        if relation == 'covered' and (not target_quote or compact(target_quote) not in target_text):
+                        if relation == 'covered' and not _grounded_abstract_quote(target_quote, targets, wrap_aliases):
                             raise ValueError('abstract fact check has untraceable target evidence')
                         if relation == 'contradiction':
-                            if not target_quote or compact(target_quote) not in compact(target):
+                            if not _grounded_abstract_quote(target_quote, [targets[i-1] for i in tids], wrap_aliases):
                                 raise ValueError('abstract conflict has no target evidence in aligned sentences')
                             conflicts.append((quote, target_quote) if zh else (target_quote, quote))
                         if relation == 'missing':
@@ -1748,14 +1887,14 @@ def _run_aligned_abstract(ir, facts):
                         diagnostic = dict(candidate_id=review['candidate_id'], stage='fact_evidence', fact_index=fact_index, reason=str(error))
                         validation_diagnostics.append(diagnostic)
                         review.setdefault('validation_errors', []).append(diagnostic)
-                if owned_scope and uncertain_facts:
+                if review['candidate_id'] in strict_scope and uncertain_facts:
                     validation_diagnostics.append(dict(candidate_id=review['candidate_id'],stage='fact_evidence',
                         fact_indices=uncertain_facts,reason='Some source facts remained uncertain after semantic review.'))
                 if conflicts:
                     verdict = 'contradiction'
                     left, right = conflicts[0]
-                    opposite_quote = compact(right if zh else left)
-                    matching_targets = [i for i in tids if opposite_quote in compact(targets[i-1])]
+                    opposite_quote = right if zh else left
+                    matching_targets = [i for i in tids if _grounded_abstract_quote(opposite_quote, [targets[i-1]], wrap_aliases)]
                     if len(matching_targets) == 1:
                         target = targets[matching_targets[0]-1]
                     review.update(verdict=verdict, missing_in=None,
@@ -1764,10 +1903,12 @@ def _run_aligned_abstract(ir, facts):
                     verdict = 'partial_omission'
                     review.update(verdict=verdict,missing_in='english' if zh else 'chinese',
                                   reason=('英文摘要' if zh else '中文摘要')+'未对应说明：'+'；'.join(missing))
-                elif invalid_checks or (owned_scope and uncertain_facts):
+                elif invalid_checks or (review['candidate_id'] in strict_scope and uncertain_facts):
                     verdict = 'uncertain'
                     review['verdict'] = verdict
-                elif all(check['relation']=='covered' for check in checks) and (verdict != 'contradiction' or owned_scope):
+                elif (all(check['relation']=='covered' for check in checks)
+                      and (verdict != 'contradiction' or owned_scope)
+                      and (verdict != 'uncertain' or review['candidate_id'] not in strict_scope)):
                     verdict = 'equivalent'
                     review.update(verdict=verdict,missing_in=None)
             if verdict not in {'core_omission','partial_omission','contradiction'}:
@@ -1805,10 +1946,8 @@ def _run_aligned_abstract(ir, facts):
                 review['verdict'] = 'uncertain'
             continue
     mismatches.sort(key=lambda row: row['mismatch_type'] != 'conflict')
-    unresolved = set(alignment_repair.get('unresolved_sources',[])) if alignment_repair else set()
-    recovered = set(review_recovery['recovered_candidate_ids']) if review_recovery else set()
     for review in reviews:
-        if review['candidate_id'] in unresolved | recovered and review.get('verdict')=='uncertain':
+        if review['candidate_id'] in strict_scope and review.get('verdict')=='uncertain':
             validation_diagnostics.append(dict(candidate_id=review['candidate_id'],stage='semantic_recovery',
                 reason='The source-bound semantic check remained uncertain; no match was inferred.'))
     if alignment_repair and alignment_repair.get('fallback_mode'):
@@ -1826,7 +1965,7 @@ def _run_aligned_abstract(ir, facts):
         outcome='issues_found' if findings else ('inconclusive' if validation_diagnostics else 'passed'),
         message=('摘要对照已完成，部分候选的证据暂未核实。已保留核实通过的结果；可稍后重新检测。'
                  if validation_diagnostics else None),findings=findings,model_usage=usage,
-        params=dict(comparison_mode='full_sentence_alignment_v5.4',alignment=alignment,
+        params=dict(comparison_mode='full_sentence_alignment_v5.5',alignment=alignment,
                     **({'alignment_repair': alignment_repair} if alignment_repair else {}),
                     **({'raw_alignment': raw_alignment} if alignment_repair and alignment_repair.get('fallback_mode') else {}),
                     **({'review_recovery': review_recovery} if review_recovery else {}),

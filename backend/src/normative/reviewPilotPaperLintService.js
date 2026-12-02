@@ -28,6 +28,9 @@ const MAX_CONCURRENT_RUNS = Math.max(1, Number(process.env.REVIEW_PILOT_MAX_CONC
 const bridgeScript = path.resolve(__dirname, '../../scripts/run_review_pilot_deterministic_lint.py');
 const bilingualScript = path.resolve(__dirname, '../../scripts/run_bilingual_semantic_lint.py');
 const BILINGUAL_RULE_IDS = new Set(['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check', 'typo_detection_check', 'abstract_numeric_consistency_check']);
+// These rules make multiple sequential model calls. Give the parent and the
+// semantic subprocess the same bounded allowance for the complete review.
+const LONG_SEMANTIC_RULE_IDS = new Set(['bilingual_abstract_consistency_check', 'typo_detection_check', 'abstract_numeric_consistency_check']);
 const { resolveModelSelection, modelEnvironment } = require('./paperLintModelProfiles');
 
 let catalogPromise = null;
@@ -398,7 +401,7 @@ async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingCons
   // browser request cannot later persist a seemingly successful report.
   const includesSixRules = Array.isArray(selectedRuleIds) &&
     selectedRuleIds.some(ruleId => (isSixRuleId(String(ruleId).trim()) || isCompilerRuleId(String(ruleId).trim()) || String(ruleId).trim()===REFERENCE_RULE_ID));
-  const includesLongLlmRule = Array.isArray(selectedRuleIds) && selectedRuleIds.some(ruleId => ['typo_detection_check', 'abstract_numeric_consistency_check'].includes(String(ruleId).trim()));
+  const includesLongLlmRule = Array.isArray(selectedRuleIds) && selectedRuleIds.some(ruleId => LONG_SEMANTIC_RULE_IDS.has(String(ruleId).trim()));
   const maximumTimeout = background || includesSixRules || includesLongLlmRule ? SIX_RULE_TIMEOUT_MS : ENGINE_TIMEOUT_MS;
   const requestedTimeout = Number(process.env.PAPER_LINT_RUN_TIMEOUT_MS);
   const timeoutMs = Number.isFinite(requestedTimeout) && requestedTimeout > 0
@@ -477,7 +480,7 @@ async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingCons
           await reportProgress(unavailableRuleIds, part);
         }
         if (bilingualRuleIds.length) {
-          const bilingualTimeout = renewableTypo ? maximumRunMs : bilingualRuleIds.some(id => ['typo_detection_check', 'abstract_numeric_consistency_check'].includes(id))
+          const bilingualTimeout = renewableTypo ? maximumRunMs : bilingualRuleIds.some(id => LONG_SEMANTIC_RULE_IDS.has(id))
             ? SIX_RULE_TIMEOUT_MS
             : ENGINE_TIMEOUT_MS;
           tasks.push(runBilingualSemanticRules(pdfPath, bilingualRuleIds, bilingualTimeout, controller.signal, runId,

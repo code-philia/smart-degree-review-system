@@ -1,0 +1,42 @@
+"""Suggest manuscript-internal contrasts for the typo detector to reread."""
+from collections import Counter
+import re
+
+
+# Commonly confused characters are symmetric. Neither member is a correction
+# without an independently attested word in this manuscript and its context.
+_CONFUSABLES = ('部布', '明名', '型形', '辨辩', '未末', '已己', '析祈', '序绪')
+_PEERS = {char: tuple(other for other in group if other != char)
+          for group in _CONFUSABLES for char in group}
+_HAN_PAIR = re.compile(r'(?=([\u3400-\u9fff]{2}))')
+
+
+def manuscript_contrasts(chunks):
+    counts = Counter(match[1] for chunk in chunks
+                     for match in _HAN_PAIR.finditer(chunk['model_text']))
+    contrasts = {}
+    for word, count in counts.items():
+        if count > 2:
+            continue
+        alternatives = []
+        for index, char in enumerate(word):
+            for peer in _PEERS.get(char, ()):
+                other = word[:index] + peer + word[index + 1:]
+                if counts[other] >= max(5, 4 * count):
+                    alternatives.append(other)
+        if len(alternatives) == 1:
+            contrasts[word] = alternatives[0]
+    return contrasts
+
+
+def discovery_hint(text, contrasts):
+    if not contrasts:
+        return ''
+    observed = dict.fromkeys(m[1] for m in _HAN_PAIR.finditer(text) if m[1] in contrasts)
+    if not observed:
+        return ''
+    pairs = '；'.join(f'本段出现「{word}」，正文其他位置多次使用「{contrasts[word]}」'
+                     for word in list(observed)[:8])
+    return ('同一篇正文的用字对照（仅供复读）：' + pairs
+            + '。请逐处检查原句的词界和含义。不同词义、专名、跨词相邻字均合法；频次差异本身不能证明错误。'
+              '确认有错时，original 和 corrected 优先给出完整词形，context 须逐字复制该处原文。\n\n')

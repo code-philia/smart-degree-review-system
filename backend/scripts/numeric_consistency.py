@@ -596,7 +596,80 @@ def narrow_indexed_metric_constraint(row, source_clause):
             row['model_' + field] = value
 
 
-def resolve_structure(data, context, model):
+def method_claim_witness(name, declaration, contribution, primary_abstract, counterpart):
+    for source in (declaration.get('text'), declaration.get('source_context'), contribution.get('text')):
+        if isinstance(source, str) and name.search(source) and grounded_quote(source, primary_abstract):
+            return source
+    # A Chinese abstract may translate the method name. Use the other abstract
+    # only when its named subject reports the same distinctive range and unit.
+    interval = re.fullmatch(r'\s*(\d+(?:\.\d+)?)\s*[-–—∼~～]\s*(\d+(?:\.\d+)?)\s*',
+                            str(declaration.get('number', '')))
+    if not interval or not counterpart:
+        return None
+    lower, upper = map(re.escape, interval.groups())
+    unit = re.escape(declaration['unit'].strip())
+    measurement = re.compile(r'(?<![\d.+-])' + lower + r'\s*[-–—∼~～]\s*' + upper + r'\s*' + unit + r'(?![A-Za-z0-9])')
+    source = declaration.get('text') or ''
+    if not isinstance(source, str) or not measurement.search(source) or len(measurement.findall(primary_abstract)) != 1:
+        return None
+    sentences = re.split(r'(?<=[.!?])\s+|[。！？]', counterpart)
+    matches = [s.strip() for s in sentences if measurement.search(s)]
+    if len(matches) == 1:
+        sentence = matches[0]
+        subject = name.match(sentence)
+        before_value = sentence[:measurement.search(sentence).start()]
+        if (subject and not re.search(r'[,;]|\b(?:while|whereas|but)\b', before_value, re.I)
+                and re.match(r'\s+(?:achiev\w*|reduc\w*|improv\w*|reach\w*|increas\w*|decreas\w*|yield\w*|attain\w*)\b',
+                             before_value[subject.end():], re.I)):
+            return sentence
+    return None
+
+
+def method_owned_experiment(mapping, declaration, model, contribution, primary_abstract, counterpart):
+    """Recover a misplaced scope only when the chosen chapter names and tests this method."""
+    sections = model['sections']
+    chapter, selected = mapping.get('chapter_id'), mapping.get('experiment_section_ids')
+    if (not isinstance(chapter, str) or chapter not in sections or sections[chapter]['parent_id'] is not None
+            or not isinstance(selected, list) or not selected
+            or any(not isinstance(sid, str) or sid not in sections or sections[sid]['parent_id'] is None
+                   or descendant(model, sid, chapter) for sid in selected)
+            or len(set(selected)) != len(selected)):
+        return None
+    method, unit = declaration.get('method'), declaration.get('unit')
+    if (not isinstance(method, str) or not re.fullmatch(r'[A-Z][A-Z0-9]{2,15}', method)
+            or not isinstance(unit, str) or not unit.strip()):
+        return None
+
+    owners = []
+    for sid, section in sections.items():
+        if not descendant(model, sid, chapter):
+            continue
+        title = re.sub(r'^\s*\d+(?:\.\d+)*[.、\s]+', '', section['title']).strip()
+        words = re.findall(r'[A-Za-z0-9]+', title)
+        initials = ''.join(word[0].upper() for word in words)
+        if title == method or (len(words) >= 3 and initials == method):
+            owners.append(sid)
+    if len(owners) != 1 or not experimental_support(model, owners[0]):
+        return None
+
+    owner = owners[0]
+    name = re.compile(r'(?<![A-Za-z0-9_-])' + re.escape(method) + r'(?![A-Za-z0-9_-])')
+    claim_witness = method_claim_witness(name, declaration, contribution, primary_abstract, counterpart)
+    if not claim_witness:
+        return None
+    measurement = re.compile(r'\d\s*' + re.escape(unit.strip()) + r'(?![A-Za-z])')
+    evaluation = re.compile(r'\b(?:measur\w*|achiev\w*|compar\w*|experiment\w*|results?|reduc\w*)\b'
+                            r'|测得|测量|测试|实验|对比|相比|结果', re.I)
+    for block in model['blocks']:
+        if block['section_id'] != owner or block['block_type'] != 'Paragraph':
+            continue
+        text = block['text']
+        if name.search(text) and measurement.search(text) and evaluation.search(text):
+            return owner, block['source_node_id'], claim_witness
+    return None
+
+
+def resolve_structure(data, context, model, scope_recoveries=None, *, counterpart_abstract=''):
     import copy
     resolved = copy.deepcopy(data)
     if not isinstance(resolved, dict):
@@ -631,6 +704,14 @@ def resolve_structure(data, context, model):
                 row.update(text=text, text_origin='program_abstract_span')
                 if field == 'declarations':
                     narrow_indexed_metric_constraint(row, text)
+    declarations = {}
+    if isinstance(resolved.get('declarations'), list):
+        declarations = {row['id']: row for row in resolved['declarations']
+                        if isinstance(row, dict) and isinstance(row.get('id'), str)}
+    contributions = {}
+    if isinstance(resolved.get('contributions'), list):
+        contributions = {row['id']: row for row in resolved['contributions']
+                         if isinstance(row, dict) and isinstance(row.get('id'), str)}
     for mapping in resolved.get('mappings', []) if isinstance(resolved.get('mappings'), list) else []:
         if not isinstance(mapping, dict):
             continue
@@ -653,6 +734,19 @@ def resolve_structure(data, context, model):
                         for block in context.get('blocks', [])) for item in supplied)
             if not program_headings:
                 continue
+        did = mapping.get('declaration_id')
+        declaration = declarations.get(did, {}) if isinstance(did, str) else {}
+        cid = declaration.get('contribution_id')
+        contribution = contributions.get(cid, {}) if isinstance(cid, str) else {}
+        recovery = method_owned_experiment(mapping, declaration, model, contribution,
+                                           context.get('abstract', ''), counterpart_abstract)
+        if recovery:
+            owner, witness, claim_witness = recovery
+            if scope_recoveries is not None:
+                scope_recoveries.append({'declaration_id': did, 'chapter_id': mapping['chapter_id'],
+                    'original_experiment_ids': mapping['experiment_section_ids'], 'section_id': owner,
+                    'witness_node_id': witness, 'abstract_witness': claim_witness})
+            mapping['experiment_section_ids'] = [owner]
         evidence = []
         for sid in mapping.get('experiment_section_ids', []) if isinstance(mapping.get('experiment_section_ids'), list) else []:
             section = model['sections'].get(sid, {}) if isinstance(sid, str) else {}
@@ -2197,7 +2291,9 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
         params['structure_output'] = structure
         if trace:
             trace('structure_output', structure)
-        structure = resolve_structure(structure, context, model)
+        recovered_scopes = []
+        counterpart = (facts.get('english_abstract') or '') if facts.get('chinese_abstract') else ''
+        structure = resolve_structure(structure, context, model, recovered_scopes, counterpart_abstract=counterpart)
         if trace:
             trace('structure_resolved_output', structure)
         structure, excluded = prune_non_numeric_declarations(structure, context)
@@ -2245,7 +2341,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
             params['structure_output'] = structure
             if trace:
                 trace('structure_cleaned_output' if cleanup_used else 'structure_repaired_output', structure)
-            structure = resolve_structure(structure, context, model)
+            structure = resolve_structure(structure, context, model, recovered_scopes, counterpart_abstract=counterpart)
             if trace:
                 trace('structure_resolved_output', structure)
             structure, excluded = prune_non_numeric_declarations(structure, context)
@@ -2259,6 +2355,8 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                 if trace:
                     trace('structure_normalized_output', structure)
             passed = validate_structure(structure, context, model)
+        if recovered_scopes:
+            params['source_backed_experiment_recoveries'] = recovered_scopes
         for mapping in structure['mappings']:
             mapping.setdefault('mapping_mode', 'standard')
             mapping['chapter_title'] = model['sections'][mapping['chapter_id']]['title']

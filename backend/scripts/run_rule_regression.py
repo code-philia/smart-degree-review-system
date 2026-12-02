@@ -155,10 +155,12 @@ def run_case(case: dict[str, Any], pdf: Path, *, live_llm: bool) -> dict[str, An
             for item in case.get("must_find", [])
         ]
 
-        def model_contract(messages):
+        def model_contract(messages, *, response_contract):
             prompt = str(messages[0].get("content") or "")
-            if "候选复核器" in prompt:
+            if response_contract == 'typo-review':
                 return {"accepted": True, "reason": "回归模型契约确认"}, {"input_tokens": 0, "output_tokens": 0}
+            if response_contract != 'typo-discovery':
+                raise ValueError(f'Unexpected typo replay contract: {response_contract}')
             target = prompt.rsplit("目标段落：", 1)[-1]
             rows = []
             for item in expected:

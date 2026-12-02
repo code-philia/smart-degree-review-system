@@ -736,7 +736,7 @@ def test_failed_index_repair_is_verified_against_real_full_target_context(monkey
 
 
 @pytest.mark.parametrize('reply_kind', ['valid', 'unknown_key', 'missing_row'])
-def test_recovered_pdf_wrap_quote_is_rechecked_against_owned_target_sentences(monkeypatch, reply_kind):
+def test_recovered_paraphrased_quote_is_rechecked_against_owned_target_sentences(monkeypatch, reply_kind):
     import copy,json
     lint=module()
     facts={'chinese_abstract':'多层表示连接算子内部计算。',
@@ -745,7 +745,7 @@ def test_recovered_pdf_wrap_quote_is_rechecked_against_owned_target_sentences(mo
          'from_english':[{'source_id':1,'target_ids':[1],'status':'matched'}]}
     review={'candidate_id':'from_chinese:1','verdict':'equivalent','reason':'事实对应。',
             'fact_checks':[{'source_quote':facts['chinese_abstract'],'relation':'covered',
-                            'target_quote':'A multi-level representation connects intra-operator computation.'}]}
+                            'target_quote':'The multilevel framework links internal operator computations.'}]}
     replies=[bad,bad,{'reviews':[review]}];calls=[]
     target=lint._abstract_sentences(facts['english_abstract'])[0]
     key=lint._alignment_sentence_keys([target],'en')[0]
@@ -779,7 +779,7 @@ def test_target_evidence_repair_retains_the_verified_fact_relation(monkeypatch,r
     bad={'from_chinese':[{'source_id':1,'target_ids':[2],'status':'matched'}],
          'from_english':[{'source_id':1,'target_ids':[1],'status':'matched'}]}
     review={'candidate_id':'from_chinese:1','verdict':'equivalent','reason':'核实事实。',
-            'fact_checks':[{'source_quote':'源句事实','relation':'covered','target_quote':'A representation differs.'}]}
+            'fact_checks':[{'source_quote':'源句事实','relation':'covered','target_quote':'A representation has different properties.'}]}
     target=lint._abstract_sentences(facts['english_abstract'])[0]
     key=lint._alignment_sentence_keys([target],'en')[0]
     replies=iter([bad,bad,{'reviews':[review]}, {'repairs':[{'fact_id':'from_chinese:1:fact:1',

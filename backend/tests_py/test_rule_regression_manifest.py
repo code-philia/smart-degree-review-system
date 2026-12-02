@@ -24,6 +24,18 @@ def test_fast_local_contract_uses_rule_token():
     assert mod.evaluate_case(case, result) == []
 
 
+def test_offline_typo_replay_accepts_the_live_discovery_and_review_contracts(monkeypatch):
+    ir = {'nodes': [{'id': 'body', 'kind': 'Body', 'children': ['p']},
+                    {'id': 'p', 'kind': 'Paragraph', 'text': '在一次布署中的相应位置。',
+                     'provenance': [{'page_index': 26, 'bbox': [10, 20, 290, 41]}]}]}
+    monkeypatch.setattr(mod, 'build_paper', lambda *args, **kwargs: ir)
+    monkeypatch.setattr(mod.semantic_lint, '_native_typo_input', lambda source: (source, None))
+    case = {'engine': 'typo', 'must_find': [{'text': '布', 'suggestion': '部', 'source': '布署'}]}
+    result = mod.run_case(case, Path('unused.pdf'), live_llm=False)
+    assert result['execution_status'] == 'completed'
+    assert mod.typo_pairs(result) == [('布', '部')]
+
+
 def test_abstract_contract_requires_the_expected_issue_in_the_report():
     case = {"engine": "bilingual_abstract", "must_find": [{
         "mismatch_type": "missing_in_english",

@@ -144,6 +144,55 @@ def test_no_hardcoded_typo_fallback_when_model_returns_empty(monkeypatch):
     assert mod.run_typo_rule_from_ir(ir_for('系统尚未完成布署。'))['findings'] == []
 
 
+def test_manuscript_spelling_contrast_reaches_discovery_and_exact_source(monkeypatch):
+    ir = ir_for('模型部署。设备部署。现场部署。系统部署。平台部署。')
+    ir['nodes'][0]['children'].append('p27')
+    ir['nodes'].append({'id': 'p27', 'kind': 'Paragraph',
+                        'text': '发布结果。在一次布署中的相应位置。',
+                        'provenance': [{'page_index': 26, 'bbox': [30, 80, 300, 96]}]})
+    calls = []
+
+    def model(messages, **options):
+        prompt = messages[0]['content']
+        calls.append(options['response_contract'])
+        if options['response_contract'] == 'typo-review':
+            return {'accepted': True, 'reason': '此处指安排设备。'}, {'input_tokens': 1, 'output_tokens': 1}
+        # The archived whole-chunk discovery returned an empty array even
+        # though the verb was present in native text and outside the code guard.
+        has_contrast = '本段出现「布署」，正文其他位置多次使用「部署」' in prompt
+        row = {'original': '布署', 'corrected': '部署', 'context': '在一次布署中的相应位置',
+               'reason': '此处指安排设备。'}
+        return {'errors': [row] if has_contrast else []}, {'input_tokens': 1, 'output_tokens': 1}
+
+    monkeypatch.setattr(mod, 'request_json', model)
+    result = mod.run_typo_rule_from_ir(ir)
+    assert [(f['location']['page_number'], f['message'], f['suggestion']) for f in result['findings']] == [
+        (27, '疑似错别字：布', '部')]
+    assert calls == ['typo-discovery', 'typo-review']
+
+
+def test_manuscript_contrast_cannot_override_a_legitimate_term(monkeypatch):
+    ir = ir_for('结果表明。研究表明。实验表明。数据表明。调查表明。此处填写数据库表名。')
+    prompts = []
+    def model(messages, **options):
+        prompts.append(messages[0]['content'])
+        return {'errors': []}, {'input_tokens': 0, 'output_tokens': 0}
+    monkeypatch.setattr(mod, 'request_json', model)
+    assert mod.run_typo_rule_from_ir(ir)['findings'] == []
+    assert len(prompts) == 1 and '本段出现「表名」，正文其他位置多次使用「表明」' in prompts[0]
+
+
+def test_rare_spelling_alone_does_not_generate_manuscript_contrast(monkeypatch):
+    ir = ir_for('设备部署后系统运行正常。研究还讨论了布署一词的历史用法。')
+    prompts = []
+    def model(messages, **options):
+        prompts.append(messages[0]['content'])
+        return {'errors': []}, {'input_tokens': 0, 'output_tokens': 0}
+    monkeypatch.setattr(mod, 'request_json', model)
+    assert mod.run_typo_rule_from_ir(ir)['findings'] == []
+    assert prompts == [mod.typo_prompt(ir['nodes'][1]['text'])]
+
+
 def test_unconfirmed_candidate_is_not_reported(monkeypatch):
     def fake_request(messages, **_options):
         if '候选复核器' in messages[0]['content']:
