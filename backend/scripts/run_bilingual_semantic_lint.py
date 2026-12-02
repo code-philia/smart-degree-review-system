@@ -1331,6 +1331,25 @@ def _grounded_abstract_quote(quote, sentences, wrap_aliases):
     return re.search(''.join(pattern), marked) is not None
 
 
+def _expanded_abstract_quote(quote, sentence):
+    """Locate an abbreviated parenthesis only when the surrounding quote is unique."""
+    short = r'[（(]([A-Z][A-Za-z0-9-]{1,12})[）)]'
+    if not isinstance(quote, str) or len(re.sub(short, '', quote).strip()) < 2:
+        return None
+    forms = {}
+    for match in re.finditer(r'[（(]([A-Za-z][A-Za-z \t\n-]{3,120})[,，]\s*([A-Z][A-Za-z0-9-]{1,12})[）)]', sentence):
+        words = match[1].split()
+        if len(words) >= 2 and all(w[0].isupper() or w in {'of','for','and','to','with','in','the','a','by','on'} for w in words):
+            forms.setdefault(match[2], set()).add(match[0])
+    def replace(match):
+        options = forms.get(match[1], set())
+        return next(iter(options)) if len(options) == 1 else match[0]
+    restored = re.sub(short, replace, quote)
+    if restored != quote and _abstract_quote_key(sentence).count(_abstract_quote_key(restored)) == 1:
+        return restored
+    return None
+
+
 def _grounded_alignment_target_repair(response, alignment, repair_rows, chinese, english):
     """Resolve closed source-owned keys or complete quotes; never clamp an ID."""
     import copy
@@ -1479,7 +1498,8 @@ def _recover_abstract_reviews(review, candidates, messages, chinese, english, au
                 if (not isinstance(checks,list) or not checks or any(
                         not isinstance(check,dict) or not str(check.get('source_quote') or '').strip()
                         or not isinstance(check['source_quote'],str)
-                        or not _grounded_abstract_quote(check['source_quote'], [candidate['source_sentence']], wrap_aliases)
+                        or not (_grounded_abstract_quote(check['source_quote'], [candidate['source_sentence']], wrap_aliases)
+                                or _expanded_abstract_quote(check['source_quote'], candidate['source_sentence']))
                         for check in checks)):
                     raise ValueError('single abstract review requires evidence from its assigned source')
             accepted[cid] = {**answer,'candidate_id':cid,
@@ -1516,6 +1536,18 @@ def _bind_abstract_effects(checks, phrases):
     return retained
 
 
+def _suggest_abstract_targets(candidate, source_count, key_map):
+    """Prioritize shared technical names and their neighbors without deciding equivalence."""
+    symbols = set(re.findall(r'(?<![A-Za-z])[A-Z][A-Za-z0-9-]{1,12}(?![A-Za-z])', candidate['source_sentence']))
+    symbols = {s for s in symbols if sum(c.isupper() for c in s) >= 2}
+    ranked = []
+    for index, (key, sentence) in enumerate(key_map.items(),1):
+        hits = sum(bool(re.search(r'(?<![A-Za-z])' + re.escape(s) + r'(?![A-Za-z])', sentence)) for s in symbols)
+        distance = abs(index / max(1,len(key_map)) - candidate.get('source_id',1) / max(1,source_count))
+        ranked.append((-hits, distance, index, key))
+    return [r[-1] for r in sorted(ranked)[:5]]
+
+
 def _recover_abstract_target_evidence(reviews, candidates, chinese, english, owned_ids, usage, wrap_aliases=None):
     """Resolve missing effect checks and untraceable quotes in one bounded request."""
     lookup = {row['candidate_id']: row for row in candidates}
@@ -1537,25 +1569,52 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         if not isinstance(review.get('fact_checks'), list):
             continue
         targets = targets_by_direction[candidate['direction']]
+        checks = review['fact_checks']
+        restored = {}
+        for index, check in enumerate(checks):
+            if not isinstance(check, dict):
+                continue
+            quote = check.get('source_quote')
+            if isinstance(quote, str) and not _grounded_abstract_quote(quote, [candidate['source_sentence']], wrap_aliases):
+                expanded = _expanded_abstract_quote(quote, candidate['source_sentence'])
+                if expanded:
+                    restored[index] = quote
+                    check['source_quote'] = expanded
+        partial = any(isinstance(c, dict) and c.get('relation') in ('partial','partial_omission') for c in checks)
+        full_search = bool(restored or partial or phrases)
         for index, check in enumerate(review['fact_checks']):
             if not isinstance(check, dict):
                 continue
             source_quote, target_quote = check.get('source_quote'), check.get('target_quote')
             unresolved_effect = check.get('relation') == 'uncertain' and source_quote in phrases
+            source_ok = isinstance(source_quote,str) and _grounded_abstract_quote(source_quote, [candidate['source_sentence']], wrap_aliases)
+            semantic_recheck = source_ok and (
+                index in restored or (full_search and check.get('relation') in ('partial','partial_omission','missing','contradiction','uncertain')))
             invalid_target = (cid in owned_ids and check.get('relation') in ('covered', 'contradiction')
-                    and isinstance(source_quote, str) and _abstract_quote_key(source_quote).strip()
-                    and _grounded_abstract_quote(source_quote, [candidate['source_sentence']], wrap_aliases)
+                    and source_ok
                     and (not isinstance(target_quote, str) or not _abstract_quote_key(target_quote).strip()
                          or not _grounded_abstract_quote(target_quote, targets, wrap_aliases)))
-            if unresolved_effect or invalid_target:
+            if unresolved_effect or invalid_target or semantic_recheck:
+                extra = {}
+                if semantic_recheck:
+                    extra.update(full_abstract_recheck=True, previous_relation=check.get('relation'),
+                                 suggested_target_keys=_suggest_abstract_targets(candidate,
+                                     len(chinese if candidate['direction']=='from_chinese' else english),
+                                     key_maps[candidate['direction']]))
+                    if index in restored:
+                        extra['previous_source_quote'] = restored[index]
+                    # Recovered text is a location only. A missing/covered verdict still
+                    # needs independent full-target review, even on transport failure.
+                    check.update(relation='uncertain',target_quote='')
                 pending.append(dict(fact_id=f'{cid}:fact:{index+1}', direction=candidate['direction'],
                                     source_sentence=candidate['source_sentence'], source_quote=source_quote,
-                                    previous_target_quote=target_quote, review_index=review_index, fact_index=index))
+                                    previous_target_quote=target_quote, review_index=review_index, fact_index=index, **extra))
     if not pending:
         return reviews, None
     selected = pending[:32]
     audit = dict(attempts=1, status='started', requested_fact_ids=[r['fact_id'] for r in selected],
                  omitted_count=len(pending)-len(selected), resolved_fact_ids=[])
+    audit['semantic_candidate_ids'] = sorted({r['fact_id'].rsplit(':fact:',1)[0] for r in pending if r.get('full_abstract_recheck')})
     jobs = [{k: v for k, v in row.items() if k not in {'review_index', 'fact_index'}} for row in selected]
     messages = [{'role': 'user', 'content': (
         '重新核实以下源事实在另一语言摘要中的实际表达。初次复核未单独核实该效果，或上次target_quote未能在原文定位。'
@@ -1564,7 +1623,13 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         'covered表示目标原句实际表达了该事实，contradiction表示有互不兼容的事实；两者必须选择对应方向真实目标句的target_key。'
         'from_chinese只能选择英文目标key，from_english只能选择中文目标key。不得编造key，不要重新抄写目标原句。'
         'missing表示全文没有该事实，uncertain表示无法确认；两者target_key为null。不能为满足格式而强行判covered。'
-        '仅返回JSON：{"repairs":[{"fact_id":"...","relation":"covered|missing|contradiction|uncertain","target_key":"真实key或null"}]}。\n'
+        '对于full_abstract_recheck，以完整目标摘要为依据，先检查suggested_target_keys及相邻句，同一术语要核实其所在方法和语义；'
+        '目标可能跨句、用术语隐含源事实或用等义改写。不能因为首次对齐选错句、措辞不同而断言该事实缺失。'
+        '如果并列事实部分涵盖，只能把确实未表达的具体部分标missing，逐字填写missing_source_quote。'
+        'full_abstract_recheck判missing还须给出全文中最接近的closest_target_key和简短中文reason，说明该句已表达什么、仍缺哪个事实。'
+        '若真的无法确定，返回uncertain，不要照搬上次结论。'
+        '仅返回JSON：{"repairs":[{"fact_id":"...","relation":"covered|missing|contradiction|uncertain","target_key":"真实key或null",'
+        '"missing_source_quote":"missing时逐字摘录","closest_target_key":"missing时最接近的真实key","reason":"判断依据"}]}。\n'
         + json.dumps(dict(jobs=jobs, target_sentences=key_maps), ensure_ascii=False))}]
     try:
         answer, used = request_json(messages)
@@ -1596,7 +1661,23 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
             continue
         else:
             quote = ''
-        check = reviews[job['review_index']]['fact_checks'][job['fact_index']]
+        reviewed = reviews[job['review_index']]
+        check = reviewed['fact_checks'][job['fact_index']]
+        if job.get('full_abstract_recheck') and relation == 'missing':
+            excerpt = row.get('missing_source_quote')
+            closest = row.get('closest_target_key')
+            if (not isinstance(excerpt,str) or not excerpt.strip()
+                    or not _grounded_abstract_quote(excerpt, [job['source_quote']],wrap_aliases)
+                    or not isinstance(closest,str) or closest not in key_maps[job['direction']]
+                    or not isinstance(row.get('reason'),str) or not row['reason'].strip()):
+                continue
+            check['source_quote'] = excerpt
+        if job.get('full_abstract_recheck') and relation == 'contradiction':
+            cid = reviewed['candidate_id']
+            target_ids = reviewed.get('target_ids', lookup[cid].get('target_ids',[]))
+            if isinstance(target_ids,list) and all(type(tid) is int for tid in target_ids):
+                verified_index = list(key_maps[job['direction']]).index(key) + 1
+                reviewed['target_ids'] = list(dict.fromkeys([*target_ids,verified_index]))
         check.update(relation=relation, target_quote=quote)
         audit['resolved_fact_ids'].append(job['fact_id'])
     audit['status'] = ('completed' if len(audit['resolved_fact_ids']) == len(pending)
@@ -1825,6 +1906,8 @@ def _run_aligned_abstract(ir, facts):
                     if r['status'] == 'requires_review' or r.get('focus_facts')}
     reviews, fact_evidence_recovery = _recover_abstract_target_evidence(
         reviews, candidates, chinese, english, strict_scope, usage, wrap_aliases)
+    if fact_evidence_recovery:
+        strict_scope.update(fact_evidence_recovery.get('semantic_candidate_ids', []))
     mismatches, seen = [], {}
     for review in reviews:
         try:
@@ -1867,9 +1950,10 @@ def _run_aligned_abstract(ir, facts):
                         quote = str(check.get('source_quote') or '').strip()
                         target_quote = str(check.get('target_quote') or '').strip()
                         relation = check.get('relation')
-                        if (not _grounded_abstract_quote(quote, [candidate['source_sentence']], wrap_aliases)
-                                or relation not in {'covered','missing','contradiction','uncertain'}):
+                        if not _grounded_abstract_quote(quote, [candidate['source_sentence']], wrap_aliases):
                             raise ValueError('abstract fact check has invalid source evidence: ' + repr(quote)[:200])
+                        if relation not in ('covered','missing','contradiction','uncertain'):
+                            raise ValueError('invalid abstract fact relation: ' + repr(relation)[:60])
                         if relation == 'covered' and not _grounded_abstract_quote(target_quote, targets, wrap_aliases):
                             raise ValueError('abstract fact check has untraceable target evidence')
                         if relation == 'contradiction':

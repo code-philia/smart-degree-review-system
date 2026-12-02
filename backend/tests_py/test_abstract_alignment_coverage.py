@@ -31,6 +31,14 @@ def test_matched_qualified_effect_is_reviewed_even_when_ids_agree(monkeypatch, t
         calls.append(messages)
         if len(calls) == 1:
             return alignment, {}
+        if len(calls) == 3:
+            packet=json.loads(messages[0]['content'].split('\n')[-1])
+            jobs=packet['jobs']
+            assert [j['source_quote'] for j in jobs]==['可能增大流水线启动间隔']
+            return {'repairs':[dict(fact_id=jobs[0]['fact_id'],relation='missing',target_key=None,
+                                    missing_source_quote=jobs[0]['source_quote'],
+                                    closest_target_key=next(iter(packet['target_sentences']['from_chinese'])),
+                                    reason='仅提到算子并行度。')]},{}
         jobs = json.loads(messages[0]['content'].split('\n候选：\n')[-1])
         reviews = []
         for job in jobs:
@@ -46,7 +54,7 @@ def test_matched_qualified_effect_is_reviewed_even_when_ids_agree(monkeypatch, t
         return {'reviews': reviews}, {}
     monkeypatch.setattr(lint, 'request_json', model)
     result = lint._run_aligned_abstract({}, dict(chinese_abstract=source, english_abstract=target))
-    assert len(calls) == 2
+    assert len(calls) == (2 if translated else 3)
     assert result['outcome'] == ('passed' if translated else 'issues_found')
     if not translated:
         assert '启动间隔' in result['findings'][0]['message']
@@ -142,6 +150,9 @@ def test_unchecked_effect_gets_one_source_bound_review(monkeypatch, reply, expec
         jobs = json.loads(messages[0]['content'].split('\n')[-1])['jobs']
         assert [j['source_quote'] for j in jobs] == ['可能增大流水线启动间隔']
         answer = dict(fact_id=jobs[0]['fact_id'], relation=reply if reply != 'duplicate' else 'missing', target_key=None)
+        if answer['relation']=='missing':
+            answer.update(missing_source_quote=jobs[0]['source_quote'],
+                          closest_target_key=lint._alignment_sentence_keys([target],'en')[0],reason='仅提到并行度。')
         return {'repairs': [answer, answer] if reply == 'duplicate' else [answer]}, {}
     monkeypatch.setattr(lint, 'request_json', model)
     result = lint._run_aligned_abstract({}, dict(chinese_abstract=source, english_abstract=target))
@@ -199,3 +210,67 @@ def test_pdf_wraps_vary_independently_and_literal_hyphen_stays(monkeypatch, quot
     monkeypatch.setattr(lint, 'request_json', lambda _: (next(replies), {}))
     run = lint._run_aligned_abstract({}, dict(chinese_abstract=zh, english_abstract=src))
     assert run['outcome'] == expected
+
+
+def test_full_source_form_is_restored_and_reread_with_other_suspected_omissions(monkeypatch):
+    sentence = '该机制结合服务质量（Quality of Experience，QoE）和安全验证（Fast-Secure Validation，FSV），以避免拥塞。'
+    targets = ['An unrelated algorithm.', 'The method combines QoE and FSV to prevent congestion.']
+    cand = dict(candidate_id='from_chinese:1', source_id=1, direction='from_chinese', source_sentence=sentence)
+    condensed = '该机制结合服务质量（QoE）和安全验证（FSV）'
+    orig = [dict(candidate_id=cand['candidate_id'], fact_checks=[
+        dict(source_quote=condensed, relation='missing', target_quote=''),
+        dict(source_quote='避免拥塞', relation='missing', target_quote='')])]
+    calls = []
+    def model(messages):
+        packet = json.loads(messages[0]['content'].split('\n')[-1])
+        jobs = packet['jobs']; calls.append(jobs)
+        assert len(jobs) == 2 and 'Quality of Experience' in jobs[0]['source_quote']
+        key = lint._alignment_sentence_keys(targets,'en')[1]
+        assert key in jobs[0]['suggested_target_keys']
+        return {'repairs':[dict(fact_id=j['fact_id'], relation='covered', target_key=key) for j in jobs]}, {}
+    monkeypatch.setattr(lint, 'request_json',model)
+    result,audit = lint._recover_abstract_target_evidence(orig,[cand],[sentence],targets,set(),{})
+    assert len(calls)==1 and audit['status']=='completed'
+    assert [c['relation'] for c in result[0]['fact_checks']]==['covered','covered']
+    assert orig[0]['fact_checks'][0]['source_quote']==condensed
+
+
+@pytest.mark.parametrize('key', ['partial','partial_omission'])
+def test_partial_fact_rejudged_with_exact_missing_excerpt(monkeypatch, key):
+    src = 'The method improves throughput and reduces jitter.'
+    zh = '该方法提升吞吐量。'
+    candidate=dict(candidate_id='from_english:1',source_id=1,direction='from_english', source_sentence=src)
+    checks=[dict(source_quote=src,relation=key,target_quote='')]
+    calls=[]
+    def model(messages):
+        jobs=json.loads(messages[0]['content'].split('\n')[-1])['jobs'];calls.append(jobs)
+        return {'repairs':[dict(fact_id=jobs[0]['fact_id'],relation='missing',target_key=None,
+                                missing_source_quote='reduces jitter',closest_target_key=lint._alignment_sentence_keys([zh],'zh')[0],
+                                reason='吞吐量在原文中，抖动未表达。')]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    result,audit=lint._recover_abstract_target_evidence([dict(candidate_id=candidate['candidate_id'],fact_checks=checks)],
+                    [candidate],[zh],[src],set(),{})
+    assert len(calls)==1 and audit['status']=='completed'
+    assert result[0]['fact_checks']==[dict(source_quote='reduces jitter',relation='missing',target_quote='')]
+
+
+@pytest.mark.parametrize('quote', ['机制（NOPE）有效', '（CLB）', '新机制（CLB）失效'])
+def test_abbreviation_scope_requires_real_matching_context(quote):
+    assert lint._expanded_abstract_quote(quote,'新机制（Congestion Load Balancing，CLB）有效。') is None
+
+
+@pytest.mark.parametrize('relation,closest,excerpt', [
+    ('missing','invented','真实短语'),('missing',None,'真实短语'),('missing','valid','编造源文'),('partial','valid','真实短语')])
+def test_invalid_partial_repair_remains_uncertain(monkeypatch, relation,closest,excerpt):
+    s='真实短语。'; target='A known fact.'
+    c=dict(candidate_id='from_chinese:1',source_id=1,source_sentence=s,direction='from_chinese')
+    key=lint._alignment_sentence_keys([target],'en')[0]
+    def model(m):
+        return {'repairs':[dict(fact_id='from_chinese:1:fact:1',relation=relation,target_key=None,
+                                closest_target_key=key if closest=='valid' else closest,
+                                missing_source_quote=excerpt,reason='核实') ]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    r,a=lint._recover_abstract_target_evidence([dict(candidate_id=c['candidate_id'],
+                fact_checks=[dict(source_quote=s,relation='partial',target_quote='')])],[c],[s],[target],set(),{})
+    assert r[0]['fact_checks'][0]['relation']=='uncertain'
+    assert a['status']=='failed'
