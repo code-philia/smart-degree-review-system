@@ -31,9 +31,12 @@ def test_matched_qualified_effect_is_reviewed_even_when_ids_agree(monkeypatch, t
         calls.append(messages)
         if len(calls) == 1:
             return alignment, {}
-        if len(calls) == 3:
+        if messages[0]['content'].startswith('重新核实以下源事实'):
             packet=json.loads(messages[0]['content'].split('\n')[-1])
             jobs=packet['jobs']
+            if translated:
+                return {'repairs':[dict(fact_id=j['fact_id'],relation='covered',
+                                        target_key=next(iter(packet['target_sentences'][j['direction']]))) for j in jobs]},{}
             assert [j['source_quote'] for j in jobs]==['可能增大流水线启动间隔']
             return {'repairs':[dict(fact_id=jobs[0]['fact_id'],relation='missing',target_key=None,
                                     missing_source_quote=jobs[0]['source_quote'],
@@ -54,7 +57,7 @@ def test_matched_qualified_effect_is_reviewed_even_when_ids_agree(monkeypatch, t
         return {'reviews': reviews}, {}
     monkeypatch.setattr(lint, 'request_json', model)
     result = lint._run_aligned_abstract({}, dict(chinese_abstract=source, english_abstract=target))
-    assert len(calls) == (2 if translated else 3)
+    assert len(calls) == (4 if translated else 3)
     assert result['outcome'] == ('passed' if translated else 'issues_found')
     if not translated:
         assert '启动间隔' in result['findings'][0]['message']
@@ -225,7 +228,7 @@ def test_full_source_form_is_restored_and_reread_with_other_suspected_omissions(
         packet = json.loads(messages[0]['content'].split('\n')[-1])
         jobs = packet['jobs']; calls.append(jobs)
         assert len(jobs) == 2 and 'Quality of Experience' in jobs[0]['source_quote']
-        key = lint._alignment_sentence_keys(targets,'en')[1]
+        key = 'T2'
         assert key in jobs[0]['suggested_target_keys']
         return {'repairs':[dict(fact_id=j['fact_id'], relation='covered', target_key=key) for j in jobs]}, {}
     monkeypatch.setattr(lint, 'request_json',model)
@@ -274,3 +277,197 @@ def test_invalid_partial_repair_remains_uncertain(monkeypatch, relation,closest,
                 fact_checks=[dict(source_quote=s,relation='partial',target_quote='')])],[c],[s],[target],set(),{})
     assert r[0]['fact_checks'][0]['relation']=='uncertain'
     assert a['status']=='failed'
+
+
+@pytest.mark.parametrize('target,answer,want', [
+    ('The dependencies constrain pipelining and parallel execution.', 'covered', 'inconclusive'),
+    ('The design requires more cycles between consecutive starts.', 'covered', 'passed'),
+    ('The design requires fewer cycles between consecutive starts.', 'contradiction', 'issues_found'),
+])
+def test_quantitative_effect_requires_both_metric_and_direction(monkeypatch,target,answer,want):
+    zh='任务依赖可能增大流水线启动间隔并限制算子并行度。'
+    target += ' It limits operator parallelism.'
+    alignment=dict(from_chinese=[matched(1,1)],from_english=[matched(1,1),matched(2,1)])
+    first='可能增大流水线启动间隔';second='限制算子并行度'
+    calls=[]
+    def model(messages):
+        calls.append(messages)
+        if len(calls)==1:return alignment,{}
+        if len(calls)==2:
+            return {'reviews':[dict(candidate_id='from_chinese:1',verdict='equivalent',target_ids=[1,2],
+                fact_checks=[dict(source_quote=first,relation='covered',target_quote=target.split('. ')[0]),
+                             dict(source_quote=second,relation='covered',target_quote='limits operator parallelism')])]},{}
+        packet=json.loads(messages[0]['content'].split('\n')[-1]); jobs=packet['jobs']
+        assert len(jobs)==1 and jobs[0]['source_quote']==first
+        key=next(iter(packet['target_sentences']['from_chinese']))
+        return {'repairs':[dict(fact_id=jobs[0]['fact_id'],relation=answer,target_key=key)]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    r=lint._run_aligned_abstract({},dict(chinese_abstract=zh,english_abstract=target))
+    assert r['outcome']==want
+    assert len(calls)==(4 if want=='inconclusive' else 3)
+
+
+def test_unfocused_missing_must_search_full_abstract_and_uses_reverse_evidence(monkeypatch):
+    zh=['在容器中验证原型。'];en=['The authors compared architectures.', 'A prototype was tested in a container.']
+    cs=[dict(candidate_id='from_chinese:1',source_id=1,direction='from_chinese',source_sentence=zh[0]),
+        dict(candidate_id='from_english:2',source_id=2,direction='from_english',source_sentence=en[1])]
+    reviews=[dict(candidate_id=cs[0]['candidate_id'],fact_checks=[dict(source_quote=zh[0],relation='missing',target_quote='')]),
+             dict(candidate_id=cs[1]['candidate_id'],fact_checks=[dict(source_quote=en[1],relation='covered',target_quote=zh[0])])]
+    k='T2'
+    def model(messages):
+        jobs=json.loads(messages[0]['content'].split('\n')[-1])['jobs']
+        assert len(jobs)==1 and k in jobs[0]['reverse_evidence_keys']
+        return {'repairs':[dict(fact_id=jobs[0]['fact_id'],relation='covered',target_key=k)]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    rs,a=lint._recover_abstract_target_evidence(reviews,cs,zh,en,set(),{})
+    assert rs[0]['fact_checks'][0]['relation']=='covered' and a['status']=='completed'
+
+
+@pytest.mark.parametrize('explanation,expected',[('unique','missing'),('multiple','uncertain'),('invented','uncertain')])
+def test_misplaced_source_key_needs_one_explicit_real_target_in_reason(monkeypatch,explanation,expected):
+    zh='研究核实电压增加。'; en=['It discusses the method.','It outlines the data.']
+    ks=lint._alignment_sentence_keys(en,'en'); source=lint._alignment_sentence_keys([zh],'zh')[0]
+    reason=f'源句{source}已描述，最接近目标{ks[0]}仅讨论方法。'
+    if explanation=='multiple':reason+=ks[1]
+    if explanation=='invented':reason+='en_7_badf00d0'
+    c=dict(candidate_id='from_chinese:1',source_id=1,direction='from_chinese',source_sentence=zh)
+    def model(_):
+        return {'repairs':[dict(fact_id='from_chinese:1:fact:1',relation='missing',target_key=None,
+                    closest_target_key=source,reason=reason,missing_source_quote='电压增加')]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    rs,a=lint._recover_abstract_target_evidence([dict(candidate_id=c['candidate_id'],fact_checks=[
+           dict(source_quote='电压增加',relation='missing',target_quote='')])],[c],[zh],en,set(),{})
+    assert rs[0]['fact_checks'][0]['relation']==expected
+    assert bool(a.get('closest_key_repairs')) == (expected=='missing')
+
+
+@pytest.mark.parametrize('changed,want',[('none',True),('wrong-number',False),('wrong-index',False),
+    ('duplicate',False),('no-reverse-evidence',False),('paraphrase',False)])
+def test_wrong_primary_key_requires_independent_binding_and_exact_measured_quote(changed,want):
+    source='该算法使耗电量下降10-15%，且存储需求下降5-8%。'
+    text='The algorithm reduces energy consumption by 10-15% and storage requirements by 5-8%.'
+    candidates=[text,'Another sentence.' if changed!='duplicate' else text]
+    keys=lint._alignment_sentence_keys(candidates,'en'); mapping=dict(zip(keys,candidates))
+    job={'direction':'from_chinese','source_quote':source,'reverse_evidence_keys':[] if changed=='no-reverse-evidence' else [keys[0]]}
+    cited='en_2_12345678' if changed=='wrong-index' else 'en_1_12345678'
+    reason='目标句明确说明：'+text
+    if changed=='wrong-number':reason=reason.replace('5-8%', '8-10%')
+    if changed=='paraphrase':reason='Energy use and space both fell.'
+    result=lint._grounded_abstract_target_key(job,cited,reason,mapping)
+    assert bool(result)==want
+    if want:assert result[0]==keys[0] and '10-15%' in result[1]
+
+
+@pytest.mark.parametrize('fallback,expected',[('NOT_STATED','missing'),('UNCERTAIN','uncertain'),
+                                             ('invented','uncertain'),('T1','covered')])
+def test_directional_closed_set_review_retries_only_invalid_citations(monkeypatch,fallback,expected):
+    zh=['同源电压指标。','进行真实验证。']
+    en=['The authors verify the design.', 'They also evaluate its cost.']
+    candidates=[dict(candidate_id='from_chinese:1',source_id=1,source_sentence=zh[0],direction='from_chinese'),
+                dict(candidate_id='from_english:1',source_id=1,source_sentence=en[0],direction='from_english')]
+    rows=[dict(candidate_id=c['candidate_id'],fact_checks=[
+        dict(source_quote=c['source_sentence'],relation='missing',target_quote='')]) for c in candidates]
+    calls=[]
+    def model(messages):
+        prompt=messages[0]['content']
+        packet=json.loads(prompt.split('\n')[-1])
+        job,=packet['jobs']
+        direction=job['direction']
+        target=en if direction=='from_chinese' else zh
+        assert packet['target_sentences']=={direction:dict(zip(('T1','T2'),target))}
+        assert all(key in ('T1','T2') for key in job.get('suggested_target_keys',[]))
+        calls.append(direction)
+        if direction=='from_english':
+            return {'repairs':[dict(fact_id=job['fact_id'],relation='covered',target_key='T2')]},{}
+        if calls.count(direction)==1:
+            return {'repairs':[dict(fact_id=job['fact_id'],relation='missing',target_key=None,
+                missing_source_quote=zh[0],closest_target_key='zh_1_deadbeef',reason='源句包含这个事实。')]},{}
+        return {'choices':[dict(fact_id=job['fact_id'],choice=fallback,relation='covered' if fallback=='T1' else None,
+                                missing_source_quote=zh[0],reason='核实了指定目标侧的完整原文。')]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    verified,audit=lint._recover_abstract_target_evidence(rows,candidates,zh,en,set(),{})
+    assert calls==['from_chinese','from_english','from_chinese']
+    assert verified[0]['fact_checks'][0]['relation']==expected
+    assert verified[1]['fact_checks'][0]['target_quote']==zh[1]
+    assert audit['target_only_recovery']['requested_fact_ids']==['from_chinese:1:fact:1']
+
+
+def test_closed_set_retry_budget_keeps_unverified_facts_uncertain(monkeypatch):
+    source=[f'实验检验了条件{i}。' for i in range(30)]
+    target=['The method is discussed.']
+    candidates=[dict(candidate_id=f'from_chinese:{i}', source_id=i, direction='from_chinese',
+                     source_sentence=s) for i,s in enumerate(source,1)]
+    rows=[dict(candidate_id=c['candidate_id'],fact_checks=[dict(source_quote=c['source_sentence'],
+                  relation='missing',target_quote='')]) for c in candidates]
+    sizes=[]
+    def model(messages):
+        prompt=messages[0]['content']
+        jobs=json.loads(prompt.split('\n')[-1])['jobs']
+        sizes.append(len(jobs))
+        if prompt.startswith('目标侧闭集复核'):
+            return {'choices':[dict(fact_id=j['fact_id'],choice='NOT_STATED',
+                         missing_source_quote='虚构的源文片段',reason='已阅读译文。') for j in jobs]},{}
+        return {'repairs':[dict(fact_id=j['fact_id'],relation='missing',target_key=None,
+                     missing_source_quote=j['source_quote'],closest_target_key='T999',reason='未定位。') for j in jobs]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    verified,audit=lint._recover_abstract_target_evidence(rows,candidates,source,target,set(),{})
+    assert sizes==[24,6,8] and audit['attempts']==3
+    assert all(row['fact_checks'][0]['relation']=='uncertain' for row in verified)
+    assert audit['resolved_fact_ids']==[]
+
+
+@pytest.mark.parametrize('mode,want', [('same-generic','comparison_needed'),
+    ('other-target','inconclusive'),('explicit-synonym','passed'),('unknown-term','inconclusive')])
+def test_twice_selected_general_target_reports_only_a_local_comparison(monkeypatch,mode,want):
+    zh='任务依赖可能增大流水线启动间隔并限制算子并行度。'
+    en='Loop-carried dependencies constrain pipelining and parallel execution.'
+    if mode=='explicit-synonym':
+        en='The design requires more cycles between consecutive starts.'
+    elif mode=='unknown-term':
+        en='Loop-carried dependencies constrain pipelining by delaying the next work launch.'
+    en+=' They limit operator parallelism.'
+    src='可能增大流水线启动间隔'
+    counted=[]
+    def model(messages):
+        counted.append(messages)
+        if len(counted)==1:
+            return dict(from_chinese=[matched(1,1)],from_english=[matched(1,1),matched(2,1)]),{}
+        if len(counted)==2:
+            return {'reviews':[dict(candidate_id='from_chinese:1',verdict='partial_omission',target_ids=[1],
+                reason='对应句仅有泛义描述。',missing_in='english',fact_checks=[
+                    dict(source_quote=src,relation='missing',target_quote=''),
+                    dict(source_quote='限制算子并行度',relation='covered',target_quote='limit operator parallelism')])]},{}
+        job,=json.loads(messages[0]['content'].split('\n')[-1])['jobs']
+        if len(counted)==3:
+            return {'repairs':[dict(fact_id=job['fact_id'],relation='covered',target_key='T1',reason='Implied by constrained pipelining.')]},{}
+        return {'choices':[dict(fact_id=job['fact_id'],choice='T2' if mode=='other-target' else 'T1',
+                                relation='covered',reason='It mentions the same context.')]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    run=lint._run_aligned_abstract({},dict(chinese_abstract=zh,english_abstract=en))
+    if want=='comparison_needed':
+        assert run['outcome']=='issues_found' and len(run['findings'])==1
+        assert run['findings'][0]['severity']==run['severity']=='info'
+        assert run['params']['mismatches'][0]['mismatch_type']=='comparison_needed'
+        message=run['findings'][0]['message']
+        assert src in message and en.split('. ')[0] in message
+        assert '核对' in message and '英文摘要缺失' not in message and '限制算子并行度' not in message
+    else:
+        assert run['outcome']==want and not run['findings']
+    assert len(counted)==(3 if mode=='explicit-synonym' else 4)
+
+
+def test_local_comparison_requires_an_initial_source_grounded_omission(monkeypatch):
+    zh='该设计可能增大流水线启动间隔。'
+    en='Loop-carried dependencies constrain pipelining and parallel execution.'
+    candidate=dict(candidate_id='from_chinese:1',source_id=1,direction='from_chinese',source_sentence=zh)
+    def model(messages):
+        if messages[0]['content'].startswith('目标侧闭集复核'):
+            return {'choices':[dict(fact_id='from_chinese:1:fact:1',relation='covered',choice='T1')]},{}
+        return {'repairs':[dict(fact_id='from_chinese:1:fact:1',relation='covered',target_key='T1')]},{}
+    monkeypatch.setattr(lint,'request_json',model)
+    for initial,checked in [('equivalent','missing'),('partial_omission','uncertain')]:
+        before=[dict(candidate_id=candidate['candidate_id'],verdict=initial,fact_checks=[
+            dict(source_quote='可能增大流水线启动间隔',relation=checked,target_quote='')])]
+        rows,audit=lint._recover_abstract_target_evidence(before,[candidate],[zh],[en],set(),{})
+        assert not audit.get('localized_comparisons')
+        assert rows[0]['fact_checks'][0]['relation']=='uncertain'

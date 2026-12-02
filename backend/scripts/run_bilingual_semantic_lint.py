@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 import json
@@ -22,6 +23,7 @@ from pdf_evidence_locations import quote_rects as _quote_rects, quote_location, 
 from paper_compiler.frontend import build_paper
 from paper_compiler.campus_requests import campus_request
 from paper_compiler.semantic_cache import SemanticResponseCache
+from paper_compiler.abstract_metric_evidence import generic_metric_context, metric_evidence
 from paper_compiler.typo_spelling import manuscript_contrasts, discovery_hint
 from paper_compiler.storage import json_bytes
 from paper_compiler.account_credit import bill_model_request, billing_rule
@@ -434,6 +436,7 @@ def _abstract_mismatch_summary(mismatches: list[dict[str, Any]]) -> str:
         "missing_in_english": "英文摘要缺失",
         "missing_in_chinese": "中文摘要缺失",
         "conflict": "中英文摘要冲突",
+        "comparison_needed": "摘要对应句需核对",
     }
     details = []
     for row in mismatches:
@@ -1548,14 +1551,60 @@ def _suggest_abstract_targets(candidate, source_count, key_map):
     return [r[-1] for r in sorted(ranked)[:5]]
 
 
+def _reverse_abstract_evidence(reviews, lookup, key_maps):
+    pairs = {'from_chinese': [], 'from_english': []}
+    for review in reviews:
+        candidate = lookup.get(review.get('candidate_id'))
+        if not candidate or type(candidate.get('source_id')) is not int or not isinstance(review.get('fact_checks'), list):
+            continue
+        opposite = 'from_english' if candidate['direction']=='from_chinese' else 'from_chinese'
+        keys = list(key_maps[opposite])
+        sid = candidate['source_id']
+        if not 1 <= sid <= len(keys):
+            continue
+        for check in review['fact_checks']:
+            if not isinstance(check, dict) or check.get('relation') != 'covered':
+                continue
+            source, target = check.get('source_quote'), check.get('target_quote')
+            if (isinstance(source,str) and isinstance(target,str) and len(target.strip()) >= 6
+                    and _grounded_abstract_quote(source, [candidate['source_sentence']], None)):
+                pairs[opposite].append((_abstract_quote_key(target), keys[sid-1]))
+    return pairs
+
+
+def _grounded_abstract_target_key(job, invalid_key, reason, sentences):
+    """Repair a mistyped digest only with independent reverse evidence and a unique literal quote."""
+    if (not isinstance(invalid_key,str) or not re.fullmatch(r'(?:en|zh)_[0-9a-f]+_[0-9a-f]{8}',invalid_key)
+            or not isinstance(reason,str)):
+        return None
+    allowed = [key for key in job.get('reverse_evidence_keys',[]) if key in sentences
+               and key.rsplit('_',1)[0]==invalid_key.rsplit('_',1)[0]]
+    if len(allowed)!=1:
+        return None
+    target = _abstract_quote_key(sentences[allowed[0]])
+    # Locate consecutive original characters. No similarity threshold or
+    # edit-distance approximation can establish that a statement was quoted.
+    match = difflib.SequenceMatcher(None, _abstract_quote_key(reason), target, autojunk=False).find_longest_match()
+    excerpt = target[match.b:match.b+match.size].strip()
+    if len(excerpt)<36 or sum(excerpt in _abstract_quote_key(s) for s in sentences.values())!=1:
+        return None
+    def percentages(value):
+        return re.findall(r'\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?%',re.sub(r'\s+', '', value).translate(str.maketrans('–—−％','---%')))
+    amounts = percentages(job['source_quote'])
+    if not amounts or amounts!=percentages(excerpt):
+        return None
+    return allowed[0],excerpt
+
+
 def _recover_abstract_target_evidence(reviews, candidates, chinese, english, owned_ids, usage, wrap_aliases=None):
-    """Resolve missing effect checks and untraceable quotes in one bounded request."""
+    """Check alleged omissions against both abstracts, with bounded, source-owned requests."""
     lookup = {row['candidate_id']: row for row in candidates}
     targets_by_direction = {'from_chinese': english, 'from_english': chinese}
     key_maps = {
         direction: dict(zip(_alignment_sentence_keys(sentences, 'en' if direction == 'from_chinese' else 'zh'), sentences))
         for direction, sentences in targets_by_direction.items()
     }
+    reverse = _reverse_abstract_evidence(reviews,lookup,key_maps)
     reviews = json.loads(json.dumps(reviews, ensure_ascii=True))
     pending = []
     for review_index, review in enumerate(reviews):
@@ -1564,6 +1613,11 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         if not candidate:
             continue
         phrases = candidate.get('focus_facts', [])
+        if review.get('fact_checks') is None and review.get('verdict') in ('partial_omission','core_omission'):
+            source = review.get('source_fact')
+            if not isinstance(source,str) or not _grounded_abstract_quote(source, [candidate['source_sentence']],wrap_aliases):
+                source = candidate['source_sentence']
+            review['fact_checks'] = [dict(source_quote=source,relation='missing',target_quote='')]
         if phrases and (review.get('fact_checks') is None or isinstance(review.get('fact_checks'), list)):
             review['fact_checks'] = _bind_abstract_effects(review.get('fact_checks') or [], phrases)
         if not isinstance(review.get('fact_checks'), list):
@@ -1588,8 +1642,13 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
             source_quote, target_quote = check.get('source_quote'), check.get('target_quote')
             unresolved_effect = check.get('relation') == 'uncertain' and source_quote in phrases
             source_ok = isinstance(source_quote,str) and _grounded_abstract_quote(source_quote, [candidate['source_sentence']], wrap_aliases)
+            measure = metric_evidence(source_quote, targets, candidate['direction']) if source_ok else None
             semantic_recheck = source_ok and (
-                index in restored or (full_search and check.get('relation') in ('partial','partial_omission','missing','contradiction','uncertain')))
+                measure or check.get('relation') == 'missing' or index in restored
+                or (full_search and check.get('relation') in ('partial','partial_omission','contradiction','uncertain')))
+            if check.get('relation') == 'missing' and target_quote:
+                # Keep this self-contradictory answer for the evidence validator.
+                semantic_recheck = False
             invalid_target = (cid in owned_ids and check.get('relation') in ('covered', 'contradiction')
                     and source_ok
                     and (not isinstance(target_quote, str) or not _abstract_quote_key(target_quote).strip()
@@ -1597,10 +1656,21 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
             if unresolved_effect or invalid_target or semantic_recheck:
                 extra = {}
                 if semantic_recheck:
+                    direction = candidate['direction']
+                    source_key = _abstract_quote_key(source_quote)
+                    reverse_keys = list(dict.fromkeys(key for quote,key in reverse[direction]
+                                      if len(source_key)>=6 and (source_key in quote or quote in source_key)
+                                      and _grounded_abstract_quote(quote, [candidate['source_sentence']], wrap_aliases)))
                     extra.update(full_abstract_recheck=True, previous_relation=check.get('relation'),
                                  suggested_target_keys=_suggest_abstract_targets(candidate,
                                      len(chinese if candidate['direction']=='from_chinese' else english),
-                                     key_maps[candidate['direction']]))
+                                     key_maps[direction]),reverse_evidence_keys=reverse_keys)
+                    if measure:
+                        keys = list(key_maps[direction])
+                        extra['metric_check'] = dict(metric=measure['metric'],direction=measure['direction'],
+                            supporting_keys=[keys[i-1] for i in measure['supporting_indices']],
+                            opposing_keys=[keys[i-1] for i in measure['opposing_indices']],
+                            other_metric_keys=[keys[i-1] for i in measure.get('other_metric_indices',[])])
                     if index in restored:
                         extra['previous_source_quote'] = restored[index]
                     # Recovered text is a location only. A missing/covered verdict still
@@ -1611,54 +1681,93 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
                                     previous_target_quote=target_quote, review_index=review_index, fact_index=index, **extra))
     if not pending:
         return reviews, None
-    selected = pending[:32]
-    audit = dict(attempts=1, status='started', requested_fact_ids=[r['fact_id'] for r in selected],
+    # Long abstracts may contain dozens of purported omissions; never duplicate
+    # a fact between batches or turn an unverified overflow item into a finding.
+    has_semantic_jobs = any(row.get('full_abstract_recheck') for row in pending)
+    pending.sort(key=lambda row: not bool(row.get('metric_check')))
+    batch_size = 24 if has_semantic_jobs else 32
+    selected = pending[:batch_size * (2 if has_semantic_jobs else 1)]
+    audit = dict(attempts=0, status='started', requested_fact_ids=[r['fact_id'] for r in selected],
                  omitted_count=len(pending)-len(selected), resolved_fact_ids=[])
     audit['semantic_candidate_ids'] = sorted({r['fact_id'].rsplit(':fact:',1)[0] for r in pending if r.get('full_abstract_recheck')})
-    jobs = [{k: v for k, v in row.items() if k not in {'review_index', 'fact_index'}} for row in selected]
-    messages = [{'role': 'user', 'content': (
+    instruction = (
         '重新核实以下源事实在另一语言摘要中的实际表达。初次复核未单独核实该效果，或上次target_quote未能在原文定位。'
         '分别核实每个source_quote的具体对象和方向。即使同句的另一效果已表达，也不能由此推定本项covered。'
         '每个fact_id恰好返回一条repairs记录。只能重新核对所列source_quote，不能改变源事实或其他已核实事实。'
         'covered表示目标原句实际表达了该事实，contradiction表示有互不兼容的事实；两者必须选择对应方向真实目标句的target_key。'
         'from_chinese只能选择英文目标key，from_english只能选择中文目标key。不得编造key，不要重新抄写目标原句。'
         'missing表示全文没有该事实，uncertain表示无法确认；两者target_key为null。不能为满足格式而强行判covered。'
-        '对于full_abstract_recheck，以完整目标摘要为依据，先检查suggested_target_keys及相邻句，同一术语要核实其所在方法和语义；'
+        '对于full_abstract_recheck，以完整目标摘要为依据，先检查reverse_evidence_keys中反向已有对应证据，再核对suggested_target_keys及相邻句。'
+        '不要把不同贡献的方法互换。另一语言中已写出的实验平台、方法、机制或用途，不能因位置移位而称缺失。'
         '目标可能跨句、用术语隐含源事实或用等义改写。不能因为首次对齐选错句、措辞不同而断言该事实缺失。'
+        '如果有metric_check，源事实明确断言一个具体度量及其增减。笼统的性能受限、并行受限、效率提高都不能证明某具体量的变化。'
+        '逐句寻找明确量与方向的对应，包括同义、反向指标。只可选supporting_keys中的句作covered，opposing_keys中的句作contradiction。'
+        '这些key只帮助定位，仍需确认同一对象与条件。两者均空须再通读目标全文；仅有推理推测时不能判covered。'
+        '若确无该具体事实应返回missing；如果全文有词表外可能表达但难以可靠对应，给uncertain。'
         '如果并列事实部分涵盖，只能把确实未表达的具体部分标missing，逐字填写missing_source_quote。'
         'full_abstract_recheck判missing还须给出全文中最接近的closest_target_key和简短中文reason，说明该句已表达什么、仍缺哪个事实。'
         '若真的无法确定，返回uncertain，不要照搬上次结论。'
         '仅返回JSON：{"repairs":[{"fact_id":"...","relation":"covered|missing|contradiction|uncertain","target_key":"真实key或null",'
         '"missing_source_quote":"missing时逐字摘录","closest_target_key":"missing时最接近的真实key","reason":"判断依据"}]}。\n'
-        + json.dumps(dict(jobs=jobs, target_sentences=key_maps), ensure_ascii=False))}]
-    try:
-        answer, used = request_json(messages)
-        for key in usage:
-            usage[key] += used[key]
-    except Exception as error:
-        for key in usage:
-            usage[key] += getattr(error, 'known_model_usage', {}).get(key, 0)
-        return reviews, {**audit, 'status': 'failed', 'error_type': type(error).__name__}
-    audit['raw_response'] = answer
-    rows = answer.get('repairs') if isinstance(answer, dict) else None
-    grouped = {}
-    for row in rows if isinstance(rows, list) else []:
-        if isinstance(row, dict) and isinstance(row.get('fact_id'), str):
-            grouped.setdefault(row['fact_id'], []).append(row)
-    for job in selected:
-        options = grouped.get(job['fact_id'], [])
-        if len(options) != 1:
-            continue
-        row = options[0]
+    )
+    short_maps = {direction: {f'T{i}': key for i,key in enumerate(mapping,1)}
+                  for direction,mapping in key_maps.items()}
+
+    def request_batch(batch, prompt, field, responses):
+        direction=batch[0]['direction']
+        short=short_maps[direction]
+        aliases={key:alias for alias,key in short.items()}
+        ids = {row['fact_id'] for row in batch}
+        jobs=[]
+        for row in batch:
+            job={k:v for k,v in row.items() if k not in ('review_index','fact_index','previous_target_quote','previous_source_quote')}
+            for name in ('suggested_target_keys','reverse_evidence_keys'):
+                if name in job:
+                    job[name]=[aliases[k] for k in job[name]]
+            if 'metric_check' in job:
+                job['metric_check']={k:([aliases[x] for x in v] if k.endswith('_keys') else v)
+                                     for k,v in job['metric_check'].items()}
+            jobs.append(job)
+        targets={direction:{alias:key_maps[direction][key] for alias,key in short.items()}}
+        messages = [{'role':'user','content': prompt + json.dumps(dict(jobs=jobs,target_sentences=targets),ensure_ascii=False)}]
+        audit['attempts'] += 1
+        try:
+            answer, used = request_json(messages)
+            for key in usage:
+                usage[key] += used.get(key,0)
+        except Exception as error:
+            for key in usage:
+                usage[key] += getattr(error,'known_model_usage',{}).get(key,0)
+            audit['error_type'] = type(error).__name__
+            responses.append(None)
+            return {}
+        responses.append(answer)
+        rows = answer.get(field) if isinstance(answer, dict) else None
+        grouped={}
+        for row in rows if isinstance(rows,list) else []:
+            if isinstance(row,dict) and isinstance(row.get('fact_id'),str) and row['fact_id'] in ids:
+                grouped.setdefault(row['fact_id'],[]).append(row)
+        return grouped
+
+    def apply_row(job,row,absence_checked=False):
         relation, key = row.get('relation'), row.get('target_key')
+        short=short_maps[job['direction']]
         if not isinstance(relation, str) or relation not in {'covered', 'missing', 'contradiction', 'uncertain'}:
-            continue
+            return False
         if relation in {'covered', 'contradiction'}:
+            key=short.get(key,key) if isinstance(key,str) else None
             if not isinstance(key, str) or key not in key_maps[job['direction']]:
-                continue
+                grounded = _grounded_abstract_target_key(job,key,row.get('reason'),key_maps[job['direction']])
+                if grounded is None:
+                    return False
+                key, excerpt = grounded
+                audit.setdefault('grounded_target_keys',[]).append(dict(fact_id=job['fact_id'],target_key=key,target_quote=excerpt))
+            if job.get('metric_check') and key not in job['metric_check'][
+                    'supporting_keys' if relation == 'covered' else 'opposing_keys']:
+                return False
             quote = key_maps[job['direction']][key]
         elif key not in (None, ''):
-            continue
+            return False
         else:
             quote = ''
         reviewed = reviews[job['review_index']]
@@ -1666,11 +1775,27 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
         if job.get('full_abstract_recheck') and relation == 'missing':
             excerpt = row.get('missing_source_quote')
             closest = row.get('closest_target_key')
+            closest = short.get(closest,closest) if isinstance(closest,str) else None
+            reason = row.get('reason')
+            # A provider may put the assigned source's key in the nearest-target
+            # field while explicitly naming the only true target in its reason.
+            # This repairs a supporting citation only, never a semantic judgment.
+            if isinstance(closest,str) and closest not in key_maps[job['direction']] and isinstance(reason,str):
+                candidate = lookup[reviewed['candidate_id']]
+                other = 'from_english' if job['direction']=='from_chinese' else 'from_chinese'
+                sid = candidate.get('source_id')
+                sources = list(key_maps[other])
+                mentions = set(re.findall(r'(?<![A-Za-z0-9_])(?:zh|en)_[0-9a-f]+_[0-9a-f]{8}(?![A-Za-z0-9_])',reason))
+                cited = mentions.intersection(key_maps[job['direction']])
+                if (type(sid) is int and 1 <= sid <= len(sources) and closest == sources[sid-1]
+                        and len(cited)==1 and mentions==cited|{closest}):
+                    closest = next(iter(cited))
+                    audit.setdefault('closest_key_repairs',[]).append(dict(fact_id=job['fact_id'],target_key=closest))
             if (not isinstance(excerpt,str) or not excerpt.strip()
                     or not _grounded_abstract_quote(excerpt, [job['source_quote']],wrap_aliases)
-                    or not isinstance(closest,str) or closest not in key_maps[job['direction']]
-                    or not isinstance(row.get('reason'),str) or not row['reason'].strip()):
-                continue
+                    or (not absence_checked and closest not in key_maps[job['direction']])
+                    or not isinstance(reason,str) or not reason.strip()):
+                return False
             check['source_quote'] = excerpt
         if job.get('full_abstract_recheck') and relation == 'contradiction':
             cid = reviewed['candidate_id']
@@ -1680,6 +1805,79 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
                 reviewed['target_ids'] = list(dict.fromkeys([*target_ids,verified_index]))
         check.update(relation=relation, target_quote=quote)
         audit['resolved_fact_ids'].append(job['fact_id'])
+        return True
+
+    responses=[]
+    retry_by_direction={}
+    first_covered_targets={}
+    for direction in key_maps:
+        direction_jobs=[job for job in selected if job['direction']==direction]
+        retry=[]
+        for start in range(0,len(direction_jobs),batch_size):
+            batch=direction_jobs[start:start+batch_size]
+            grouped=request_batch(batch,instruction,'repairs',responses)
+            for job in batch:
+                rows=grouped.get(job['fact_id'],[])
+                if len(rows)==1 and not apply_row(job,rows[0]) and job.get('full_abstract_recheck'):
+                    retry.append(job)
+                    target_key=rows[0].get('target_key')
+                    if rows[0].get('relation')=='covered' and isinstance(target_key,str) and target_key in short_maps[direction]:
+                        first_covered_targets[job['fact_id']]=target_key
+        if retry:
+            retry_by_direction[direction]=retry[:8]
+    audit['raw_response'] = responses[0] if len(responses)==1 else responses
+    if retry_by_direction:
+        selection_prompt=(
+            '目标侧闭集复核。请独立通读 target_sentences 中的全部目标原句，逐项核查每个 source_quote。'
+            'source_sentence 是待核查的源文，不能用来证明译文已经表达。每个 fact_id 必须返回唯一选择。'
+            '确实表达了同一对象与变化方向，选择 T 编号并给 relation=covered；相互矛盾则选择 T 编号并给 contradiction。'
+            '若有 metric_check，covered/contradiction 仅可分别选 supporting_keys/opposing_keys 中的原句；'
+            '若发现未收录的可疑表达，用 UNCERTAIN。相同的主题、技术原理推测或笼统的效果不足以证明具体度量的变化。'
+            '逐句核查后确实没有该事实，选 NOT_STATED，逐字摘录缺失事实为 missing_source_quote，说明目标文本实际覆盖了什么。'
+            '无法可靠判断选 UNCERTAIN。后二者均不需要目标句编号或 relation。仅返回 JSON：'
+            '{"choices":[{"fact_id":"...","choice":"T编号|NOT_STATED|UNCERTAIN","relation":"covered|contradiction",'
+            '"missing_source_quote":"...","reason":"简短证据"}]}。\n')
+        attempts=dict(requested_fact_ids=[],resolved_fact_ids=[],raw_responses=[])
+        audit['target_only_recovery']=attempts
+        for direction,batch in retry_by_direction.items():
+            attempts['requested_fact_ids'].extend(job['fact_id'] for job in batch)
+            grouped=request_batch(batch,selection_prompt,'choices',attempts['raw_responses'])
+            for job in batch:
+                rows=grouped.get(job['fact_id'],[])
+                if len(rows)!=1:
+                    continue
+                row=rows[0].copy()
+                choice=row.get('choice')
+                if not isinstance(choice,str) or row.get('target_key') or row.get('closest_target_key'):
+                    continue
+                absent=choice=='NOT_STATED'
+                if absent or choice=='UNCERTAIN':
+                    if row.get('relation') not in (None,'', 'missing' if absent else 'uncertain'):
+                        continue
+                    row.update(relation='missing' if absent else 'uncertain',target_key=None)
+                elif choice in short_maps[direction] and row.get('relation') in ('covered','contradiction'):
+                    row['target_key']=choice
+                else:
+                    continue
+                if apply_row(job,row,absence_checked=absent):
+                    attempts['resolved_fact_ids'].append(job['fact_id'])
+                elif row.get('relation')=='covered' and choice==first_covered_targets.get(job['fact_id']):
+                    metric=job.get('metric_check')
+                    review=reviews[job['review_index']]
+                    if (not metric or job.get('previous_relation')!='missing'
+                            or review.get('verdict') not in ('partial_omission','core_omission')
+                            or any(metric[k] for k in ('supporting_keys','opposing_keys','other_metric_keys'))):
+                        continue
+                    target=key_maps[direction][short_maps[direction][choice]]
+                    if not generic_metric_context(metric['metric'],target):
+                        continue
+                    # Both reviews located this actual sentence. Only report its
+                    # observable wording, never infer absence from the entire abstract.
+                    audit.setdefault('localized_comparisons',[]).append(dict(
+                        fact_id=job['fact_id'],candidate_id=review['candidate_id'],direction=direction,
+                        source_quote=job['source_quote'],target_quote=target))
+                    attempts['resolved_fact_ids'].append(job['fact_id'])
+                    audit['resolved_fact_ids'].append(job['fact_id'])
     audit['status'] = ('completed' if len(audit['resolved_fact_ids']) == len(pending)
                        else 'partial' if audit['resolved_fact_ids'] else 'failed')
     return reviews, audit
@@ -1909,6 +2107,17 @@ def _run_aligned_abstract(ir, facts):
     if fact_evidence_recovery:
         strict_scope.update(fact_evidence_recovery.get('semantic_candidate_ids', []))
     mismatches, seen = [], {}
+    local_comparisons={row['fact_id']:row for row in (fact_evidence_recovery or {}).get('localized_comparisons',[])}
+    for row in local_comparisons.values():
+        zh=row['direction']=='from_chinese'
+        left,right=('中文','英文') if zh else ('英文','中文')
+        source,target=row['source_quote'],row['target_quote']
+        pair=(source,target) if zh else (target,source)
+        signature=('comparison_needed',*pair)
+        if signature not in seen:
+            seen[signature]=len(mismatches)
+            mismatches.append(dict(mismatch_type='comparison_needed',chinese_claim=pair[0],english_claim=pair[1],
+                reason=f'{left}写到「{source}」，{right}对应句为「{target}」。该句未明确说明这一指标如何变化，请核对'))
     for review in reviews:
         try:
             candidate = lookup[review['candidate_id']]
@@ -1942,6 +2151,7 @@ def _run_aligned_abstract(ir, facts):
                 missing = []
                 conflicts = []
                 uncertain_facts = []
+                local_review=False
                 invalid_checks = False
                 for fact_index, check in enumerate(checks, 1):
                     try:
@@ -1965,7 +2175,10 @@ def _run_aligned_abstract(ir, facts):
                                 raise ValueError('missing abstract fact cannot have target evidence')
                             missing.append(quote)
                         if relation == 'uncertain':
-                            uncertain_facts.append(fact_index)
+                            if f"{review['candidate_id']}:fact:{fact_index}" in local_comparisons:
+                                local_review=True
+                            else:
+                                uncertain_facts.append(fact_index)
                     except (ValueError, TypeError, KeyError) as error:
                         invalid_checks = True
                         diagnostic = dict(candidate_id=review['candidate_id'], stage='fact_evidence', fact_index=fact_index, reason=str(error))
@@ -1990,6 +2203,9 @@ def _run_aligned_abstract(ir, facts):
                 elif invalid_checks or (review['candidate_id'] in strict_scope and uncertain_facts):
                     verdict = 'uncertain'
                     review['verdict'] = verdict
+                elif local_review:
+                    verdict='comparison_needed'
+                    review.update(verdict=verdict,missing_in=None)
                 elif (all(check['relation']=='covered' for check in checks)
                       and (verdict != 'contradiction' or owned_scope)
                       and (verdict != 'uncertain' or review['candidate_id'] not in strict_scope)):
@@ -2029,7 +2245,7 @@ def _run_aligned_abstract(ir, facts):
             if review['candidate_id'] in unresolved_scope | recovered_scope:
                 review['verdict'] = 'uncertain'
             continue
-    mismatches.sort(key=lambda row: row['mismatch_type'] != 'conflict')
+    mismatches.sort(key=lambda row: (row['mismatch_type']=='comparison_needed', row['mismatch_type']!='conflict'))
     for review in reviews:
         if review['candidate_id'] in strict_scope and review.get('verdict')=='uncertain':
             validation_diagnostics.append(dict(candidate_id=review['candidate_id'],stage='semantic_recovery',
@@ -2040,11 +2256,16 @@ def _run_aligned_abstract(ir, facts):
     findings = []
     for index,row in enumerate(mismatches[:3],1):
         anchors,evidence = _abstract_issue_anchors(ir,facts,row)
+        local_hint=row['mismatch_type']=='comparison_needed'
         findings.append(dict(finding_id=f'{rule_id}_{index}',rule_id=rule_id,
+            **({'severity':'info'} if local_hint else {}),
             message=_abstract_mismatch_summary([row]),
-            suggestion='请结合正文核实该处差异，再调整对应摘要，使两种语言准确表达同一内容。',
+            suggestion=('请核对两侧关于该指标的原句，确认是否需要在对应句中明确写出其变化。'
+                        if local_hint else
+                        '请结合正文核实该处差异，再调整对应摘要，使两种语言准确表达同一内容。'),
             anchors=anchors,evidence=evidence,location=anchors[0]['location'] if anchors else None))
-    return dict(rule_run_id=f'run_{rule_id}',rule_id=rule_id,severity='warning',
+    only_hints=bool(findings) and all(f.get('severity')=='info' for f in findings)
+    return dict(rule_run_id=f'run_{rule_id}',rule_id=rule_id,severity='info' if only_hints else 'warning',
         execution_status='completed',evidence_mode='derived',
         outcome='issues_found' if findings else ('inconclusive' if validation_diagnostics else 'passed'),
         message=('摘要对照已完成，部分候选的证据暂未核实。已保留核实通过的结果；可稍后重新检测。'

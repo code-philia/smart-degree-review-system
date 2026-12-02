@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import threading
 import pytest
@@ -12,6 +13,23 @@ def module():
     # Concurrency fixtures supply synthetic chunks, after the native-input gate.
     result._native_typo_input = lambda ir: (ir, None)
     return result
+
+
+def omission_answer(messages, expected_quotes):
+    """The supplemental model verifies only the omissions specified by this fixture."""
+    packet = json.loads(messages[0]['content'].split('\n')[-1])
+    assert {j['source_quote'] for j in packet['jobs']} == set(expected_quotes)
+    return {'repairs': [dict(fact_id=j['fact_id'], relation='missing', target_key=None,
+        closest_target_key=next(iter(packet['target_sentences'][j['direction']])),
+        missing_source_quote=j['source_quote'], reason='目标摘要未提及此项独立事实。') for j in packet['jobs']]}
+
+
+def replay_with_omissions(replies, expected_quotes):
+    def request(messages):
+        if messages[0]['content'].startswith('重新核实以下源事实'):
+            return omission_answer(messages, expected_quotes),dict(input_tokens=1,output_tokens=1)
+        return next(replies),dict(input_tokens=1,output_tokens=1)
+    return request
 
 
 def test_independent_semantic_rules_overlap_and_preserve_selected_order(monkeypatch):
@@ -172,13 +190,23 @@ def test_sentence_candidates_require_structured_full_review(monkeypatch,directio
     prompts=[]
     def request(messages):
         prompts.append(messages[0]['content'])
+        if messages[0]['content'].startswith('重新核实以下源事实'):
+            quote='本文提出可复用框架。' if direction=='from_chinese' else 'We propose a reusable framework.'
+            return omission_answer(messages, [quote]), {'input_tokens':2,'output_tokens':1}
         return next(replies),{'input_tokens':2,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
-    result=lint._run_semantic_rule({}, {'chinese_abstract':'本文提出可复用框架。','english_abstract':'We propose a reusable framework.'},'bilingual_abstract_consistency_check')
+    facts={'chinese_abstract':'本文提出可复用框架。','english_abstract':'We propose a reusable framework.'}
+    omission=verdict in {'core_omission','partial_omission'}
+    if omission:
+        if direction=='from_chinese':
+            facts['english_abstract']='We analyze a control system.'
+        else:
+            facts['chinese_abstract']='本文分析控制系统。'
+    result=lint._run_semantic_rule({},facts,'bilingual_abstract_consistency_check')
     assert len(result['findings'])==expected
-    assert len(prompts)==2
-    assert all('中文摘要全文' in p and '英文摘要全文' in p for p in prompts)
-    assert result['model_usage']=={'input_tokens':4,'output_tokens':2}
+    assert len(prompts)==(3 if omission else 2)
+    assert all('中文摘要全文' in p and '英文摘要全文' in p for p in prompts[:2])
+    assert result['model_usage']=={'input_tokens':2*len(prompts),'output_tokens':len(prompts)}
     assert result['params']['candidate_reviews']
 
 
@@ -225,7 +253,7 @@ def test_grounded_fact_conflict_survives_omissions_and_invalid_checks(monkeypatc
             dict(source_quote='编造的片段', relation='missing', target_quote=''),
         ]))
     replies = iter([alignment, {'reviews': reviews}])
-    monkeypatch.setattr(lint, 'request_json', lambda _: (next(replies), dict(input_tokens=1, output_tokens=1)))
+    monkeypatch.setattr(lint, 'request_json', replay_with_omissions(replies, ['研究背景甲。','研究背景乙。','研究背景丙。']))
     result = lint._run_semantic_rule({}, dict(chinese_abstract=zh, english_abstract=en),
                                      'bilingual_abstract_consistency_check')
     assert len(result['findings']) == 3
@@ -242,7 +270,7 @@ def test_verified_omissions_stay_independent_and_capped(monkeypatch):
                'from_english':[dict(source_id=1,status='matched',target_ids=[1])]}
     reviews={'reviews':[dict(candidate_id=f'from_chinese:{i}',accepted=True,verdict='core_omission',target_ids=[],reason=f'缺少第{i}项独立贡献。') for i in range(1,5)]}
     replies=iter([alignment,reviews])
-    monkeypatch.setattr(lint,'request_json',lambda _:(next(replies),{'input_tokens':1,'output_tokens':1}))
+    monkeypatch.setattr(lint,'request_json',replay_with_omissions(replies,zh))
     result=lint._run_semantic_rule({},dict(chinese_abstract=''.join(zh),english_abstract='A study.'),'bilingual_abstract_consistency_check')
     assert len(result['findings'])==3
     assert len({f['finding_id'] for f in result['findings']})==3
@@ -278,7 +306,7 @@ def test_partial_fact_gap_cannot_be_dismissed_by_whole_sentence_equivalence(monk
         {'reviews':[dict(candidate_id='from_chinese:1',verdict='equivalent',target_ids=[1],reason='主题一致。',
             fact_checks=[dict(source_quote='设备受到带宽限制',relation='covered',target_quote='The device is bandwidth constrained.'),
                          dict(source_quote='使响应时间增长',relation='missing',target_quote='')])]}])
-    monkeypatch.setattr(lint,'request_json',lambda _:(next(replies),dict(input_tokens=1,output_tokens=1)))
+    monkeypatch.setattr(lint,'request_json',replay_with_omissions(replies,['使响应时间增长']))
     result=lint._run_semantic_rule({},facts,'bilingual_abstract_consistency_check')
     assert len(result['findings'])==1
     assert result['params']['candidate_reviews'][0]['verdict']=='partial_omission'
@@ -328,7 +356,7 @@ def test_invalid_fact_evidence_is_isolated_without_losing_verified_findings(monk
             dict(candidate_id='from_chinese:1',verdict='partial_omission',missing_in='english',target_ids=[1],reason='响应时间事实缺失。',fact_checks=checks),
             dict(candidate_id='from_chinese:2',verdict='core_omission',target_ids=[],reason='第二项缺失。',
                  fact_checks=[dict(source_quote='第二项结论',relation='missing',target_quote='The device is bandwidth constrained.')])]}])
-    monkeypatch.setattr(lint,'request_json',lambda _:(next(replies),dict(input_tokens=1,output_tokens=1)))
+    monkeypatch.setattr(lint,'request_json',replay_with_omissions(replies,['使响应时间增长'] if include_valid else []))
     result=lint._run_semantic_rule({},dict(chinese_abstract='设备受到带宽限制，并使响应时间增长。第二项结论。',english_abstract='The device is bandwidth constrained.'),'bilingual_abstract_consistency_check')
     assert result['execution_status']=='completed'
     assert result['outcome']==('issues_found' if include_valid else 'inconclusive')
@@ -986,6 +1014,8 @@ def test_verified_recovered_findings_survive_other_uncertain_facts(monkeypatch,r
     calls=[]
     def request(messages):
         calls.append(messages)
+        if messages[0]['content'].startswith('重新核实以下源事实'):
+            return omission_answer(messages,['method B']),dict(input_tokens=1,output_tokens=1)
         return (copy.deepcopy(bad) if len(calls)<=2 else {'reviews':[copy.deepcopy(answer)]}),{'input_tokens':1,'output_tokens':1}
     monkeypatch.setattr(lint,'request_json',request)
     result=lint._run_aligned_abstract({},facts)
