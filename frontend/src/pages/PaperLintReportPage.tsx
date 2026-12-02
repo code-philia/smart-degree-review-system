@@ -155,9 +155,6 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
               <time dateTime={report.created_at} className="whitespace-nowrap text-xs text-slate-500">
                 {formatChinaDateTime(report.created_at, { includeSeconds: true })}
               </time>
-                <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-500">
-                  {report.result.model_selection?.provider === 'external' ? '校外' : '校内'}
-                </span>
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-3">
