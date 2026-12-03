@@ -13,7 +13,7 @@ from typing import Any
 RULE = 'abstract_numeric_consistency_check'
 CONTEXT_VERSION = 'numeric-context/4.5'
 CONTRACT_VERSION = 'numeric-contract/3.2'
-RETRIEVAL_VERSION = 'numeric-lexical/1.8'
+RETRIEVAL_VERSION = 'numeric-lexical/1.9'
 TABLE_RECOVERY_VERSION = 'native-table-recovery/1.1'
 CONDITIONS = {'abstract_numeric', 'contribution_mapping', 'experiment_subsection'}
 FIXED_PRECONDITION_SUGGESTIONS = {
@@ -1333,6 +1333,34 @@ def lexical(text):
     return re.sub(r'\s+', '', text).casefold()
 
 
+_SAMPLE_METRIC = re.compile(
+    r'(?:样本|应用)(?:数(?:量|目)?|总数|规模)|(?:sample|application|dataset)(?:count|size)'
+    r'|numberof(?:[a-z]{0,20})(?:samples|applications)')
+_COUNT_NOUN = re.compile(
+    r'\s*(?:(?:个|份|例|条)\s*(?:[\u3400-\u9fffA-Za-z\s]{0,18}?)(?:样\s*本|应\s*用)'
+    r'|\s+(?:(?!(?:and|or|of|per)\b)[a-z-]+\s+){0,3}(?:samples?|applications?|apps?)(?![a-z]))', re.I)
+_SAMPLE_GROUPS = (re.compile(r'正样本|阳性|positive', re.I), re.compile(r'负样本|良性|阴性|negative|benign', re.I))
+
+
+def sample_count_signal(metric, source, numbers):
+    """Rank scoped corpus evidence, including conflicting counts; leave verdicts to the verifier."""
+    if not _SAMPLE_METRIC.search(metric):
+        return 0
+    group = next((pattern for pattern in _SAMPLE_GROUPS if pattern.search(metric)), None)
+    best = 0
+    for token in _NUMBER.finditer(source):
+        if '.' in token.group() or (token.start() and re.match(r'[A-Za-z0-9_.]', source[token.start()-1])):
+            continue
+        unit = _COUNT_NOUN.match(source, token.end())
+        if not unit:
+            continue
+        # Limit group matching to this count phrase and its immediate qualifier.
+        phrase = lexical(re.split(r'[，,。；;！？\d]', source[token.end():unit.end()+10], maxsplit=1)[0])
+        weight = 5 + (8 if group and group.search(phrase) else 0) + (8 if number_value(token) in numbers else 0)
+        best = max(best, weight)
+    return best
+
+
 def retrieval_signals(declaration, block):
     text = lexical(block['text'])
     metric = lexical(declaration.get('metric', ''))
@@ -1358,6 +1386,10 @@ def retrieval_signals(declaration, block):
             score += weight
             signals.append({'kind': field, 'terms': matches, 'weight': weight})
     numbers = [number_value(m) for m in _NUMBER.finditer(str(declaration.get('number', '')))]
+    count_weight = sample_count_signal(metric, block['text'], numbers) if numbers else 0
+    if count_weight:
+        score += count_weight
+        signals.append({'kind': 'sample_count', 'weight': count_weight})
     if numbers and any(number_value(m) in numbers for m in _NUMBER.finditer(block['text'])):
         score += 1
         signals.append({'kind': 'number', 'terms': numbers, 'weight': 1})
