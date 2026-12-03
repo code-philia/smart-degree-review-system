@@ -285,21 +285,21 @@
   .campus-signin .reference-description,
   html[lang=en] .campus-signin .reference-description {
     grid-area: 5 / 1;
+    justify-self: center;
     margin: 16px var(--right) 0 var(--left);
-    max-width: none;
+    width: calc(100% - var(--left) - var(--right) - 24px);
+    max-width: 340px;
     color: #4e544e;
-    text-align: left;
+    text-align: start;
     font-size: 14px;
     line-height: 1.75;
     letter-spacing: 0;
     white-space: normal;
-    text-wrap: pretty;
+    text-wrap: wrap;
     overflow-wrap: break-word;
   }
-  .campus-signin .reference-description br {
-    display: block;
-    content: "";
-    margin-bottom: 6px;
+  .campus-signin .reference-description .system-description-paragraph:last-child {
+    margin-block-start: 6px;
   }
   .campus-signin .filing-footer {
     grid-area: 7 / 1;
@@ -315,6 +315,12 @@
 
 @media (pointer: coarse) and (hover: none) and (orientation: landscape) and (max-width: 1024px) and (max-height: 540px),
        (pointer: coarse) and (hover: none) and (orientation: portrait) and (max-width: 704px) {
+  .campus-signin .system-description-paragraph {
+    display: block;
+    text-indent: 2em;
+  }
+  .campus-signin .system-description-paragraph + br { display: none; }
+
   /* The two invisible targets meet halfway across the existing 2px gap.
      Expand toward the outside so neighbouring targets never overlap. */
   .campus-signin .i18n-languages button { position: relative; }

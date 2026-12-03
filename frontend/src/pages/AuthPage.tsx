@@ -7,7 +7,13 @@ import { canonicalReviewUrl } from '../nav/reviewRoutes';
 import './auth-campus.css';
 
 function SystemDescription({className}: {className: string}) {
-  return <p className={className} aria-label="系统说明">本系统依托人工智能技术，对照国家标准与学校规范，为学位论文提供格式排版、文字表述、语言规范等自动化检测，并给出修改建议。<br /><RichMessage name="login-description-rest">论文数据均在校内处理，保障信息安全。检测结果仅供参考，系统尚在测试中，欢迎通过“使用反馈”提出建议，我们将持续优化。</RichMessage></p>;
+  return (
+    <p className={className} aria-label="系统说明">
+      <span className="system-description-paragraph">本系统依托人工智能技术，对照国家标准与学校规范，为学位论文提供格式排版、文字表述、语言规范等自动化检测，并给出修改建议。</span>
+      <br />
+      <span className="system-description-paragraph"><RichMessage name="login-description-rest">论文数据均在校内处理，保障信息安全。检测结果仅供参考，系统尚在测试中，欢迎通过“使用反馈”提出建议，我们将持续优化。</RichMessage></span>
+    </p>
+  );
 }
 
 function JaccountEntry({returnTo}:{returnTo?:string|null}) {
