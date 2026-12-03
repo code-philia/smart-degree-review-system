@@ -290,6 +290,61 @@ def test_same_page_ancestry_recovery_preserves_competing_heading_and_next_chapte
     assert unresolved and not actions
 
 
+def redundant_experiment_mapping(*, supported_parent=True):
+    ir, facts, structure = fixture()
+    nodes = {row['id']: row for row in ir['nodes']}
+    if not supported_parent:
+        nodes['eh']['text'] = '3.4 模型参数'
+        nodes['eh']['provenance'][0]['node_text_end'] = len(nodes['eh']['text'])
+    nodes['exp']['children'].append('nested')
+    nodes['ch']['children'].append('peer')
+    for sid, title in (
+        ('nested', '3.4.1 模型配置' if supported_parent else '3.4.1 实验评估'),
+        ('peer', '3.5 独立实验'),
+    ):
+        ir['nodes'].extend([
+            {'id': sid, 'kind': 'Section', 'children': [sid + '_heading']},
+            {'id': sid + '_heading', 'kind': 'Heading', 'text': title, 'children': [],
+             'provenance': [{'page_index': 7, 'node_text_start': 0, 'node_text_end': len(title)}]},
+        ])
+    model = n.source_model(ir)
+    context = n.structure_context(facts, model)
+    structure['mappings'][0]['experiment_section_ids'] = ['peer', 'exp', 'nested']
+    return structure, context, model
+
+
+def test_scope_recovery_removes_only_descendants_covered_by_supported_selected_ancestors():
+    structure, context, model = redundant_experiment_mapping()
+    original = copy.deepcopy(structure)
+    before, before_diagnostics = n.retrieve_candidates(structure['declarations'], structure['mappings'], model)
+    recovered, final_model, unresolved, actions = n.recover_structure_subset([structure], context, model)
+    assert not unresolved and final_model is model
+    assert recovered['declarations'] == original['declarations']
+    assert recovered['mappings'][0] == {**original['mappings'][0], 'experiment_section_ids': ['peer', 'exp']}
+    assert actions and structure == original
+    assert n.validate_structure(recovered, context, model)
+    after, after_diagnostics = n.retrieve_candidates(recovered['declarations'], recovered['mappings'], model)
+    assert before_diagnostics[0]['scope_block_ids'] == after_diagnostics[0]['scope_block_ids']
+    assert before == after
+
+
+def test_scope_recovery_does_not_prune_a_supported_child_under_an_unsupported_parent():
+    structure, context, model = redundant_experiment_mapping(supported_parent=False)
+    assert not n.experimental_support(model, 'exp')
+    assert n.experimental_support(model, 'nested')
+    recovered, final_model, unresolved, actions = n.recover_structure_subset([structure], context, model)
+    assert not recovered['declarations'] and final_model is model
+    assert unresolved and not actions
+
+
+def test_scope_recovery_keeps_cross_chapter_mapping_invalid():
+    structure, context, model = redundant_experiment_mapping()
+    structure['mappings'][0]['experiment_section_ids'].append('other')
+    recovered, _, unresolved, actions = n.recover_structure_subset([structure], context, model)
+    assert not recovered['declarations'] and not actions
+    assert 'experiment is not a descendant of chapter' in unresolved[0]['reason']
+
+
 def test_truncated_locator_gets_one_compact_retry_and_keeps_token_usage():
     from test_numeric_consistency import valid_output
     class Truncation(ValueError):

@@ -2382,6 +2382,34 @@ def _rows_by_id(data, name, key):
     return grouped
 
 
+def _remove_redundant_experiment_descendants(mapping, model):
+    """Keep the complete ordered source range of already-selected experiments."""
+    chapter = mapping.get('chapter_id')
+    selected = mapping.get('experiment_section_ids')
+    sections = model['sections']
+    if (not isinstance(chapter, str) or chapter not in sections or sections[chapter]['parent_id'] is not None
+            or mapping.get('mapping_mode', 'standard') != 'standard'
+            or not isinstance(selected, list) or len(selected) < 2
+            or not all(isinstance(sid, str) and descendant(model, sid, chapter) for sid in selected)
+            or len(set(selected)) != len(selected)):
+        return None
+    retained = [sid for sid in selected if not any(descendant(model, sid, other) for other in selected)]
+    if len(selected) == len(retained) or not all(experimental_support(model, sid) for sid in retained):
+        return None
+
+    def source_blocks(scope):
+        return [block for block in model['blocks'] if any(
+            block['section_id'] == sid or descendant(model, block['section_id'], sid) for sid in scope)]
+
+    if source_blocks(selected) != source_blocks(retained):
+        return None
+    removed = [sid for sid in selected if sid not in retained]
+    return {**mapping, 'experiment_section_ids': retained}, {
+        'kind': 'redundant_experiment_descendants', 'chapter_id': chapter,
+        'experiment_section_ids': retained, 'removed_experiment_section_ids': removed,
+    }
+
+
 def _numbered_experiment_scope(mapping, context, model):
     """Recover experiment ownership from genuine headings and page order."""
     from numeric_navigation import _numbered, title_key
@@ -2522,12 +2550,20 @@ def recover_structure_subset(outputs, context, model, *, counterpart_abstract=''
                     validate_structure(candidate, context, model, check_coverage=False)
                     checked_model = model
                     pair_actions = []
-                except ContractError:
-                    repaired, checked_model, pair_actions = _numbered_experiment_scope(mappings[0], context, model)
-                    if not pair_actions:
-                        raise
-                    candidate['mappings'] = [repaired]
-                    candidate = resolve_structure(candidate, context, checked_model, counterpart_abstract=counterpart_abstract)
+                except ContractError as initial_error:
+                    canonical = None
+                    if str(initial_error).startswith('mapped experiment classification lacks supporting source text'):
+                        canonical = _remove_redundant_experiment_descendants(mappings[0], model)
+                    if canonical:
+                        repaired, action = canonical
+                        checked_model, pair_actions = model, [action]
+                        candidate['mappings'] = [repaired]
+                    else:
+                        repaired, checked_model, pair_actions = _numbered_experiment_scope(mappings[0], context, model)
+                        if not pair_actions:
+                            raise
+                        candidate['mappings'] = [repaired]
+                        candidate = resolve_structure(candidate, context, checked_model, counterpart_abstract=counterpart_abstract)
                     validate_structure(candidate, context, checked_model, check_coverage=False)
                 # With legacy rows that supplied only a quote, require a unique
                 # real abstract span and a source-admitted value for salvage.
@@ -2547,8 +2583,14 @@ def recover_structure_subset(outputs, context, model, *, counterpart_abstract=''
     if model is not original_model:
         # Later repairs can change ownership relied on by a previously
         # accepted pair. Only expose mappings that validate in the final tree.
+        canonicalizations = {action['declaration_id']: action for action in actions
+                             if action['kind'] == 'redundant_experiment_descendants'}
         for did, candidate in list(accepted.items()):
             try:
+                if proof := canonicalizations.get(did):
+                    require(all(any(descendant(model, sid, root) for root in proof['experiment_section_ids'])
+                                for sid in proof['removed_experiment_section_ids']),
+                            'reparented experiment no longer belongs to the retained source scope')
                 validate_structure(candidate, context, model, check_coverage=False)
             except ContractError as error:
                 unresolved[did] = {'declaration_id': did, 'reason': str(error)}
