@@ -131,6 +131,83 @@ def test_beta_validation_preserves_sign_and_requires_coverage():
         n.validate_structure(resolved, context, model)
 
 
+def test_operating_reserve_and_comparison_baseline_are_not_independent_claims():
+    text = '本文比较运输方案。按惯例预留20%余量后，所需存储单元约203个，较现行215个减少5.58%。'
+    _, model, context, structure = source_structure(text)
+    assert [(c['value'], c.get('role')) for c in context['numeric_candidates']] == [
+        ('20', 'comparison_condition'), ('203', None), ('215', 'comparison_condition'), ('5.58', None)]
+    first = structure['declarations'][0]
+    first.update(number=203, metric='存储单元数量', unit='个')
+    structure['declarations'].append({**first, 'id': 'd2', 'number': 5.58, 'metric': '减少比例', 'unit': '%'})
+    structure['mappings'].append({**structure['mappings'][0], 'declaration_id': 'd2'})
+    resolved = n.resolve_structure(structure, context, model)
+    assert n.validate_structure(resolved, context, model)
+    assert n._uncovered_structure_candidates(resolved['declarations'], context) == []
+    resolved['declarations'].pop()
+    resolved['mappings'].pop()
+    with pytest.raises(n.ContractError, match='missing abstract percentage'):
+        n.validate_structure(resolved, context, model)
+
+
+def test_topical_result_child_requires_quantitative_native_prose():
+    sections = {
+        'results': {'title': '4.3 结果与分析', 'parent_id': None, 'page': 60, 'heading_line_ids': ['number', 'title']},
+        'width': {'title': '4.3.5 不同草坪叶片宽度', 'parent_id': 'results'},
+        'groups': {'title': '4.3.5.1 不同组别', 'parent_id': 'width'},
+    }
+    lines = [{'id': 'number', 'text': '4.3'}, {'id': 'title', 'text': '结果与分析'}]
+    prose = {'section_id': 'groups', 'block_type': 'Paragraph', 'text': '两组叶片宽度分别为 1.17 mm 和 3.90 mm。',
+             'page': 69, 'source_node_id': 'paragraph'}
+    model = {'sections': sections, 'blocks': [prose], 'pages': {60: {'lines': lines}},
+             'navigation': {'version': 'numeric-navigation/1.4'}}
+    assert n.experimental_support(model, 'width')[0]['source_node_id'] == 'paragraph'
+    assert not n.experimental_support({**model, 'blocks': [{**prose, 'block_type': 'Caption'}]}, 'width')
+    assert not n.experimental_support({**model, 'blocks': [{**prose, 'text': '预计叶片宽度达到 3.90 mm。'}]}, 'width')
+    assert not n.experimental_support({**model, 'pages': {60: {'lines': lines[:1]}}}, 'width')
+    assert not n.experimental_support({**model, 'navigation': None}, 'width')
+
+
+def test_tensile_measurement_prose_can_support_topical_materials_section():
+    model = {'sections': {'mechanics': {'title': '5.3.1 合金的拉伸性能及加工硬化', 'parent_id': None}},
+             'blocks': [{'section_id': 'mechanics', 'block_type': 'Paragraph', 'page': 137, 'source_node_id': 'measurement',
+                         'text': '室温拉伸试验实测抗拉强度分别为 490 MPa 和 510 MPa。'}]}
+    assert n.experimental_support(model, 'mechanics')[0]['source_node_id'] == 'measurement'
+
+
+
+@pytest.mark.parametrize(('number', 'expected'), [('9', '矮生百慕大'), ('13', '海滨雀稗')])
+def test_ordered_duration_comparison_binds_each_amount_to_its_written_baseline(number, expected):
+    abstract = '本文进行了草坪观测。假俭草平均绿期为233 d，比矮生百慕大和海滨雀稗分别长9 和13 d。'
+    _, model, context, structure = source_structure(abstract)
+    claim = structure['declarations'][0]
+    claim.update(number=number, unit='d', metric='绿期差值', text='比矮生百慕大和海滨雀稗分别长9 和13 d',
+                 baseline='矮生百慕大', comparison='vs 矮生百慕大', condition='假俭草')
+    resolved = n.resolve_structure(structure, context, model)['declarations'][0]
+    assert resolved['baseline'] == expected
+    assert resolved['comparison'] == 'vs ' + expected
+    assert resolved['condition'] == '假俭草'
+    assert claim['baseline'] == '矮生百慕大'
+
+
+def test_group_results_at_observed_timepoints_support_a_topic_named_section():
+    section = 'biomass'
+    title = '3.2 林木生物炭对东方杉生物量的影响'
+    model = {'sections': {section: {'title': title, 'parent_id': None, 'page': 42, 'heading_line_ids': ['heading']}},
+             'navigation': {'version': 'test'}, 'pages': {42: {'lines': [{'id': 'heading', 'text': title}]}},
+             'blocks': [{'section_id': section, 'block_type': 'Paragraph', 'page': 43, 'source_node_id': 'observed',
+                         'text': '7个观测时点中，处理组和对照组的总生物量分别为322.99、469.24 g/株。'}]}
+    assert n.experimental_support(model, section)[0]['source_node_id'] == 'observed'
+    assert not n.experimental_support({**model, 'pages': {}}, section)
+    model['blocks'][0]['text'] = '7个观测时点中，处理组均高于对照组。两组生物量分别为322.99、469.24 g/株。'
+    assert n.experimental_support(model, section)[0]['source_node_id'] == 'observed'
+    model['blocks'][0]['text'] = '7个观测时点中，两组差异较小。另有条件。两组用量分别为322.99、469.24 g/株。'
+    assert not n.experimental_support(model, section)
+    model['blocks'][0]['text'] = '计划在7个观测时点中，用量分别为322.99、469.24 g/株。'
+    assert not n.experimental_support(model, section)
+    model['blocks'][0]['text'] = '7个观测时点中，每个时点施加3.0 g/株以观察变化。'
+    assert not n.experimental_support(model, section)
+
+
 @pytest.mark.parametrize('method', ['二倍稀释法', '两倍稀\n释法', '二 倍\n稀释法'])
 def test_named_dilution_method_is_not_a_numeric_result(method):
     ir, _, _ = fixture()

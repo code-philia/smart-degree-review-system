@@ -58,6 +58,35 @@ def test_native_outline_accepts_a_numbered_chapter_with_pdf_whitespace(monkeypat
     assert witness['section_id'] == sections[1]['section_id'] and witness['page'] == 4
 
 
+@pytest.mark.parametrize(('prefix', 'prefix_size', 'bookmark', 'accepted'), [
+    ('第二章 ', 0.96, '第2章 融合模型', True),
+    ('第二章 ', 16, '第2章 融合模型', False),
+    ('第三章 ', 0.96, '第2章 融合模型', False),
+    ('第二章 ', 0.96, '第3章 融合模型', False),
+])
+def test_outline_recovers_only_tiny_matching_duplicate_chapter_labels(
+        monkeypatch, prefix, prefix_size, bookmark, accepted):
+    visible = '第2 章 融合模型'
+    rows = [row(3, prefix + visible), row(3, '2.1 实验结果', y=220, size=14),
+            row(3, '实验测得准确率为95%。', y=260, size=12, font='FandolSong-Regular')]
+    ir = native_ir(monkeypatch, rows, [(1, bookmark, 3), (2, '2.1 实验结果', 3)])
+    chapter_line = ir['layout']['pages'][0]['lines'][0]
+    for char in chapter_line['chars'][:len(prefix)]:
+        char['size'] = prefix_size
+
+    attach_navigation('unused.pdf', ir)
+
+    assert ('numeric_navigation' in ir) == accepted
+    if accepted:
+        model = navigation_model(ir)
+        chapter, experiment = model['sections'].values()
+        assert chapter['title'] == visible
+        assert experiment['parent_id'] == chapter['section_id']
+        assert any(block['section_id'] == experiment['section_id'] and '95%' in block['text']
+                   for block in model['blocks'])
+        assert chapter_line['text'] == prefix + visible
+
+
 @pytest.mark.parametrize(('native_title', 'bookmark'), [
     ('2.1 实验结果', '2.1 实验结果'),
     ('第 2 章 实验结果', '第3章 实验结果'),
@@ -200,6 +229,19 @@ def test_native_mixed_latin_and_cjk_font_sizes_preserve_numbered_heading(monkeyp
     attach_navigation('unused.pdf', ir)
     assert any(s['title'] == '2.1 Postman 协议概述' for s in ir['numeric_navigation']['sections'])
 
+
+
+def test_outline_toc_keeps_section_entries_and_filters_numbered_figure_and_table_lists(monkeypatch):
+    entries = [row(1, '目录'), row(1, '2.1 图像实验............3', y=180),
+               row(2, '图2-1 图像实验流程............4', y=180),
+               row(2, 'Table 2-1 Experimental results............4', y=200),
+               row(3, '第2章 图像分析'), row(3, '2.1 图像实验', y=190, size=14)]
+    outline = [(1, '第2章 图像分析', 3), (2, '2.1 图像实验', 3)]
+    ir = native_ir(monkeypatch, entries, outline)
+
+    attach_navigation('unused.pdf', ir)
+
+    assert [line['text'] for line in navigation_model(ir)['toc']] == ['2.1 图像实验............3']
 
 
 def test_visible_toc_page_without_dot_leaders_cannot_supply_body_chapters(monkeypatch):

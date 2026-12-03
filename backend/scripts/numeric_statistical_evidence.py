@@ -1,8 +1,8 @@
 """Conservative statistical checks using native definitions and table coverage.
 
-This guard can only retain a model's consistent result or downgrade it. It
-cannot resolve a model conflict, supply missing measurements, or assume a
-metric's arithmetic definition.
+This guard can retain a model verdict or downgrade it to uncertainty. It
+cannot resolve a conflict, supply missing measurements, or assume a metric's
+arithmetic definition.
 """
 from __future__ import annotations
 
@@ -43,7 +43,37 @@ _ALIASES = (
 _AVERAGE_GAP = '已定位相关数值，但引用原文未明确该指标的平均统计口径，需要核实统计范围。'
 _MAXIMUM_GAP = '已定位某个实验数值，但引用原文不足以证明它是摘要所述范围内的最高值。'
 _ROUNDING_GAP = '模型将不同数值视为近似，但引用证据不能按声明精度四舍五入得到该值，需要作者确认数值精度。'
+_CONFLICT_SOURCE_GAP = '所引原文未包含用于判定不一致的实验百分比，需要核实对应的实验数据。'
 _SUGGESTION = '请作者结合相应实验表格核实指标、基线和统计范围。'
+_PERCENT_SUFFIX = r'\s*(?:[%％]|percent\b)'
+_PERCENT_VALUE = re.compile(r'(?<![A-Za-z\d.])(' + _NUMBER.pattern + r')' + _PERCENT_SUFFIX, re.I)
+_BODY_RESULT = re.compile(
+    r'实测|实际测得|实验结果|(?:正文|原文|文中|引文|证据)[^。！？]{0,32}(?:实验|表明|显示|报告|给出)|'
+    r'\b(?:experimental results?|measurements?|measured|observed)\b', re.I)
+_PERCENT_DERIVATION = re.compile(r'换算|折算|推算|计算(?:得|出|为)|\b(?:convert|calculat|deriv)\w*\b', re.I)
+_SENTENCE_END = re.compile(r'[。！？!?]|(?<!\d)\.|\.(?!\d)')
+_MODAL_ERROR_CLAIM = re.compile(
+    r'(?:(?:所测|实测)模态的理论值[与和]实验(?:结果|值)|理论值[与和]模态实验(?:结果|值)|'
+    r'模态实验(?:结果|值)[与和]理论值)(?:的)?最大(?:相对)?误差(?:仅)?(?:为|是)('
+    + _NUMBER.pattern + r')[%％]')
+_MODAL_ERROR_HEADER = re.compile(r'理论值[-−–—]模态实验(?:结果|值)?(?:相对)?误差(?:[（(][%％][）)])?')
+_MODAL_OPERAND_HEADERS = (
+    re.compile(r'理论值[（(]([kmg]?hz)[）)]'),
+    re.compile(r'模态实验(?:结果|值)?[（(]([kmg]?hz)[）)]'),
+)
+_UNAVAILABLE_CELL = {'-', '−', '–', '—', '－'}
+_TEMPERATURE_BOUND = re.compile(r'实测温升曲线[与和]仿真结果(?:的)?最大误差(?:不超过|不高于|≤|<=|至多)(\d+(?:\.\d+)?)[%％]')
+_TEMPERATURE_COMPARISON = r'实测(?:数据|值)?[与和]仿真(?:结果|值)'
+_TEMPERATURE_COORT = r'(?P<{name}>空气中|水下)(?:的)?最大(?:误差|偏差)(?:为|是|达(?:到)?)(?P<{name}_value>\d+(?:\.\d+)?)[%％]'
+_JOINT_TEMPERATURE_ERRORS = re.compile(
+    rf'实时温度(?:值)?(?:的)?{_TEMPERATURE_COMPARISON}(?:在)?'
+    + _TEMPERATURE_COORT.format(name='first') + r'[，,、]'
+    + _TEMPERATURE_COORT.format(name='second'))
+_BODY_TEMPERATURE_ERROR = re.compile(r'(?:实时温度(?:值)?|温度值)(?:的)?最大(?:误差|偏差)(?:为|是|达(?:到)?)([-+]?\d+(?:\.\d+)?)[%％]')
+_TEMPERATURE_EXPERIMENT = re.compile(r'温升(?:实验|测试)|温升测量')
+_CHAPTER_SUMMARY = re.compile(r'本章小结|章节小结')
+_TEMPERATURE_COMPARISON_HEADING = re.compile(r'实测(?:数据|结果)?[与和](?:仿真|计算)(?:结果)?(?:对比|比较)')
+_TABLE_TEMPERATURE_ERROR = re.compile(r'(?:空气中|水下)?(?:实时温度(?:值)?|温度值)(?:的)?最大(?:误差|偏差)(?:[（(][%％][）)])?')
 
 
 def _key(value):
@@ -652,6 +682,93 @@ def _prose_maximum_support(row, model, mapping):
     return None
 
 
+def _temperature_section_scope(model, section_id, chapter_id):
+    temperature, comparison, cohorts = False, False, set()
+    if not _under(model, section_id, chapter_id):
+        return temperature, cohorts, comparison
+    while section_id != chapter_id:
+        section = model['sections'][section_id]
+        title = _key(section.get('title'))
+        if _TEMPERATURE_COMPARISON_HEADING.search(title):
+            comparison = True
+        if _TEMPERATURE_EXPERIMENT.search(title):
+            temperature = True
+            cohorts.update(cohort for cohort in ('空气中', '水下') if cohort in title)
+        section_id = section.get('parent_id')
+    return temperature, cohorts, comparison
+
+
+def _higher_native_temperature_table(model, chapter, declaration, bound):
+    for table in model.get('tables') or []:
+        temperature, _, comparison = _temperature_section_scope(model, table.get('section_id'), chapter)
+        if (not temperature or not _safe_table(table) or not _native_caption_sources(table, model)
+                or not (comparison or re.search(_TEMPERATURE_COMPARISON, _key(table.get('caption'))))):
+            continue
+        for column, header in enumerate(_headers(table)):
+            if not _TABLE_TEMPERATURE_ERROR.fullmatch(_key(header.replace(' / ', ''))):
+                continue
+            for index in range(_header_count(table), len(table['matrix'])):
+                value = _measurement(_cell(table, index, column), header, declaration)
+                if value is not None and abs(value) > bound:
+                    return True
+    return False
+
+
+def _temperature_upper_bound_support(row, model, mapping, bound):
+    chapter = mapping['chapter_id']
+    if not any(_temperature_section_scope(model, sid, chapter)[0] for sid in mapping['experiment_section_ids']):
+        return None
+    evidence = {item.get('block_id'): item for item in row.get('evidence') or []}
+    summaries, measurements = [], []
+    for block in model.get('blocks') or []:
+        sid, page = block.get('section_id'), block.get('page')
+        if (block.get('block_type') != 'Paragraph' or not block.get('source_node_id') or type(page) is not int
+                or not _under(model, sid, chapter) or not any(
+                    span.get('kind') == 'source' and span.get('source_id') == 'pdf'
+                    and span.get('page_index') == page - 1 and span.get('bbox') and span.get('line_id')
+                    for span in block.get('provenance') or [])):
+            continue
+        text = block.get('text') or ''
+        citation = evidence.get(block['block_id']) or {}
+        quote = citation.get('quote') or ''
+        cited = (quote and quote in text and citation.get('page') == page and citation.get('section_id') == sid
+                 and citation.get('source_node_id') == block['source_node_id'])
+        compact = _key(text)
+        section = model['sections'][sid]
+        if _CHAPTER_SUMMARY.search(_key(section.get('title'))):
+            for match in _JOINT_TEMPERATURE_ERRORS.finditer(compact):
+                values = {match[name]: Decimal(match[name + '_value']) for name in ('first', 'second')}
+                if len(values) != 2 or max(values.values()) > bound:
+                    return None
+                if cited and section.get('parent_id') == chapter and match[0] in _key(quote):
+                    summaries.append((values, {'block_id': block['block_id'], 'page': page, 'quote': match[0]}))
+            continue
+        temperature, cohorts, comparison_heading = _temperature_section_scope(model, sid, chapter)
+        compares_results = re.search(_TEMPERATURE_COMPARISON, compact)
+        if (temperature or '温升曲线' in compact) and (compares_results or comparison_heading):
+            compact = compact.replace('−', '-')
+            if any(abs(Decimal(match[1])) > bound for match in _BODY_TEMPERATURE_ERROR.finditer(compact)):
+                return None
+            if cited and temperature and len(cohorts) == 1:
+                for sentence in _SENTENCE_END.split(_key(quote)):
+                    comparator = re.search(_TEMPERATURE_COMPARISON, sentence)
+                    if not comparator or '温升曲线' not in sentence[:comparator.start()]:
+                        continue
+                    for match in _BODY_TEMPERATURE_ERROR.finditer(sentence, comparator.end()):
+                        measurements.append((next(iter(cohorts)), Decimal(match[1]),
+                                             {'block_id': block['block_id'], 'page': page, 'quote': sentence}))
+    if len(summaries) != 1 or _higher_native_temperature_table(model, chapter, row['declaration'], bound):
+        return None
+    values, summary = summaries[0]
+    worst = {cohort for cohort, value in values.items() if value == max(values.values())}
+    supported = {cohort: source for cohort, value, source in measurements if cohort in worst and value == values[cohort]}
+    if supported.keys() != worst:
+        return None
+    return {'kind': 'native_joint_temperature_error_upper_bound', 'upper_bound': str(bound),
+            'cohort_maxima': {cohort: str(value) for cohort, value in values.items()},
+            'summary': summary, 'measurements': list(supported.values())}
+
+
 def _native_sources(table):
     cells = [cell for row in table.get('rows') or [] for cell in row.get('cells') or []]
     cells += table.get('native_spanning_cells') or []
@@ -737,6 +854,74 @@ def _non_table_alternative(table, complete, model, mapping):
             'role': 'native_prose_outside_closed_table', 'source_preserved_for_verifier': True}
 
 
+def _modal_error_rows(table, headers, error_column):
+    operands = [[(index, match[1]) for index, header in enumerate(headers) if (match := pattern.fullmatch(header))]
+                for pattern in _MODAL_OPERAND_HEADERS]
+    if any(len(matches) != 1 for matches in operands):
+        return None
+    ((theory_column, theory_unit),), ((measured_column, measured_unit),) = operands
+    if theory_unit != measured_unit or not _safe_table(table):
+        return None
+    start = _header_count(table)
+    if not 0 < start < len(table['matrix']):
+        return None
+    values, unavailable = [], []
+    for index, row in enumerate(table['matrix'][start:], start):
+        if any(not _key(cell) for cell in row):
+            return None
+        theory_text, error_text = _key(row[theory_column]), _key(row[error_column])
+        measured = _expected({'number': row[measured_column]})
+        if measured is None or measured <= 0:
+            return None
+        if theory_text in _UNAVAILABLE_CELL and error_text in _UNAVAILABLE_CELL:
+            unavailable.append(index)
+            continue
+        theory = _expected({'number': theory_text})
+        percent = _PERCENT_VALUE.fullmatch(error_text)
+        error = _expected({'number': percent[1]}) if percent else None
+        if theory is None or theory <= 0 or error is None:
+            return None
+        with localcontext() as context:
+            context.prec = 120
+            computed = (theory - measured) * 100 / measured
+        if not _rounded(computed, error):
+            return None
+        values.append(abs(error))
+    return values, {'table_id': table['table_id'], 'page': table['page'], 'rows_checked': len(values),
+                    'theory_column': theory_column, 'measured_column': measured_column,
+                    'metric_columns': [error_column], 'unavailable_rows': unavailable}
+
+
+def _modal_maximum_support(declaration, expected, tables, selected, model):
+    if (declaration.get('unit') not in {'%', '％'} or declaration.get('comparison') != 'absolute'
+            or any(declaration.get(field) for field in ('dataset', 'method', 'baseline', 'condition'))):
+        return None
+    if not any(match and _expected({'number': match[1]}) == expected
+               for clause in re.split(r'[。；;，,]', declaration['text'])
+               for match in [_MODAL_ERROR_CLAIM.fullmatch(_key(clause))]):
+        return None
+    values, used, cited = [], [], []
+    for table in tables:
+        headers = [_key(''.join(path)) for path in table.get('native_header_paths') or []]
+        columns = [index for index, header in enumerate(headers) if _MODAL_ERROR_HEADER.fullmatch(header)]
+        if not columns:
+            continue
+        if (len(columns) != 1 or not table.get('caption') or not _native_caption_sources(table, model)):
+            return None
+        proof = _modal_error_rows(table, headers, columns[0])
+        if proof is None:
+            return None
+        observed, source = proof
+        values.extend(observed)
+        used.append(source)
+        if (table['table_id'], table['page']) in selected:
+            cited.extend(observed)
+    if len(values) < 2 or expected not in cited or max(values) != expected:
+        return None
+    return {'kind': 'complete_native_modal_error_maximum', 'tables': used,
+            'comparison_count': len(values), 'maximum': str(max(values))}
+
+
 def _maximum_support(row, model, mapping):
     if not mapping:
         return None
@@ -744,6 +929,11 @@ def _maximum_support(row, model, mapping):
     expected = _expected(declaration)
     if expected is None:
         return None
+    bound = _TEMPERATURE_BOUND.fullmatch(_key(declaration['text']).rstrip('。'))
+    if (bound and declaration.get('unit') in {'%', '％'} and declaration.get('comparison') == 'absolute'
+            and _expected({'number': bound[1]}) == expected
+            and not any(declaration.get(field) for field in ('dataset', 'method', 'baseline', 'condition'))):
+        return _temperature_upper_bound_support(row, model, mapping, expected)
     selected = {(e.get('block_id'), e.get('page')) for e in row.get('evidence') or []}
     reference_sources = {}
     table_number = re.compile(r'(?:表|\bTable\s*)\s*(\d+\s*[.\-]\s*\d+)', re.I)
@@ -779,11 +969,15 @@ def _maximum_support(row, model, mapping):
             excluded_scope.append({'table_id': table['table_id'], 'reason': 'native_ablation_scope_not_representative_baseline_class', **boundary})
             continue
         views.append(_caption_metric_view(table, model, declaration))
-    tables = [table for table in views if (any(
+    scoped_tables = [table for table in views if any(
         _under(model, table.get('section_id'), sid) for sid in mapping['experiment_section_ids'])
-        or (table.get('table_id') in references and _under(model, table.get('section_id'), mapping['chapter_id'])))
-        and _metric_columns(table, declaration)]
+        or (table.get('table_id') in references and _under(model, table.get('section_id'), mapping['chapter_id']))]
     from numeric_native_tables import preferred_table_alternatives
+    tables = [table for table in scoped_tables if _metric_columns(table, declaration)]
+    if not tables:
+        proof = _modal_maximum_support(declaration, expected, preferred_table_alternatives(scoped_tables), selected, model)
+        if proof:
+            return proof
     tables = preferred_table_alternatives(tables)
     classified, comparisons = [], []
     for table in tables:
@@ -937,8 +1131,39 @@ def _derived_ratio_support(row, model, mapping):
     return None
 
 
+def _uncited_experimental_percentage(row):
+    """Check percentages attributed to body results against the cited excerpts."""
+    declaration = row['declaration']
+    abstract_values = {Decimal(m[1].replace('−', '-')) for m in _PERCENT_VALUE.finditer(declaration['text'])}
+    expected = _expected(declaration)
+    if expected is not None and declaration.get('unit') in {'%', '％', 'percent'}:
+        abstract_values = {expected}
+    source = '\n'.join(e['quote'] for e in row['evidence']
+                       if e.get('evidence_role') not in {'metric_definition', 'experiment_context'})
+    observed = []
+    for match in re.finditer(r'(?<![A-Za-z\d.])' + _NUMBER.pattern + r'(?![A-Za-z\d.])', source):
+        value = Decimal(match[0].replace('−', '-'))
+        if abs(value.adjusted()) <= 100:
+            observed.append(value)
+            # Fractional metrics and percentage-formatted table columns can
+            # cite a bare value. Percent-marked source values use their unit.
+            if abs(value) <= 1 and not re.match(_PERCENT_SUFFIX, source[match.end():], re.I):
+                observed.append(value * 100)
+    for sentence in _SENTENCE_END.split(row['reason']):
+        attribution = _BODY_RESULT.search(sentence)
+        if not attribution:
+            continue
+        for match in _PERCENT_VALUE.finditer(sentence, attribution.end()):
+            value = Decimal(match[1].replace('−', '-'))
+            clause = re.split(r'[；;，,]', sentence[:match.start()])[-1]
+            if (value not in abstract_values and not _PERCENT_DERIVATION.search(clause)
+                    and not any(_rounded(cited, value) for cited in observed)):
+                return True
+    return False
+
+
 def conservative_guard(results, *, model=None, mappings=None):
-    """Preserve legacy output absent context; admit only grounded semantics/coverage."""
+    """Admit only grounded contradictory measurements and statistical scope."""
     limitations = []
     for row in results:
         status = row['status']
@@ -956,7 +1181,9 @@ def conservative_guard(results, *, model=None, mappings=None):
         source = '\n'.join(e['quote'] for e in row['evidence'] if e.get('evidence_role') != 'experiment_context')
         gap = None
         mapping = _mapping(row, model, mappings)
-        if status == 'consistent' and re.search(r'近似|舍入|四舍五入|概数|approximately|rounding', reason, re.I):
+        if status == 'inconsistent' and _uncited_experimental_percentage(row):
+            gap = _CONFLICT_SOURCE_GAP
+        elif status == 'consistent' and re.search(r'近似|舍入|四舍五入|概数|approximately|rounding', reason, re.I):
             values = [Decimal(v) for v in re.findall(r'\d+(?:\.\d+)?', str(row['declaration'].get('number', '')))]
             observed = [Decimal(v) for v in re.findall(r'(?<![\d.])\d+(?:\.\d+)?(?![\d.])', source)]
             if values and not all(any(v.quantize(Decimal(1).scaleb(expected.as_tuple().exponent), rounding=ROUND_HALF_UP) == expected for v in observed) for expected in values):

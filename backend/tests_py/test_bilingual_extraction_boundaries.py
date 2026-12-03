@@ -51,6 +51,29 @@ def test_keywords_stop_before_classification_metadata():
     assert facts["english_keywords"]["match_values"] == ["Large Language Models", "Knowledge Enhancement"]
 
 
+def test_wrapped_index_terms_are_keywords_and_end_the_english_abstract():
+    facts = _facts(
+        _page(0, [
+            ("Abstract", [250, 115, 350, 129]),
+            ("This study develops integrated sensing and communications.", [56, 145, 500, 155]),
+        ]),
+        _page(1, [
+            ("The results support future wireless networks.", [56, 430, 250, 441]),
+            ("Index Terms: Integrated sensing and communications, sixth generation wireless networks, information", [76, 460, 538, 470]),
+            ("theory, statistical signal processing.", [56, 475, 211, 485]),
+        ]),
+    )
+    assert facts["english_keywords"]["values"] == [
+        "Integrated sensing and communications", "sixth generation wireless networks",
+        "information theory", "statistical signal processing.",
+    ]
+    assert facts["locations"]["english_keywords"]["page_number"] == 2
+    assert facts["english_abstract"] == (
+        "This study develops integrated sensing and communications.\n"
+        "The results support future wireless networks."
+    )
+
+
 def test_keywords_stop_at_separate_section_on_same_page():
     facts = _facts(_page(0, [
         ("Keywords: compiler testing", [80, 120, 400, 132]),

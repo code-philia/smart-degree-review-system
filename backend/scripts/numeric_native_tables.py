@@ -115,8 +115,32 @@ def _fragments(page):
     return fragments
 
 
+def _join_segmented_rulings(segments):
+    """Join adjacent thin fills on one baseline, as used by cell-painted rules."""
+    baselines = []
+    for segment in sorted(segments, key=lambda item: item[1]):
+        if not baselines or segment[1] - baselines[-1][0][1] > .25:
+            baselines.append([])
+        baselines[-1].append(segment)
+    joined = []
+    for row in baselines:
+        runs = []
+        right = float('-inf')
+        for segment in sorted(row):
+            if segment[0] > right + 1.75:
+                runs.append([])
+                right = segment[2]
+            runs[-1].append(segment)
+            right = max(right, segment[2])
+        for run in runs:
+            left, right = run[0][0], max(segment[2] for segment in run)
+            if len(run) >= 3 and right - left >= 100:
+                joined.append([left, median(segment[1] for segment in run), right])
+    return joined
+
+
 def _rules(page):
-    horizontal, vertical = [], []
+    horizontal, vertical, segments = [], [], []
     for drawing in page.get_drawings():
         for item in drawing.get('items', []):
             if item[0] == 'l':
@@ -127,9 +151,14 @@ def _rules(page):
                     vertical.append([(x0 + x1) / 2, min(y0, y1), max(y0, y1)])
             elif item[0] == 're':
                 box = _rect(item[1])
-                if box and box[2] - box[0] >= 40 and box[3] - box[1] <= 2:
-                    horizontal.append([box[0], (box[1] + box[3]) / 2, box[2]])
-    return horizontal, vertical
+                if box and box[3] - box[1] <= 2:
+                    width = box[2] - box[0]
+                    rule = [box[0], (box[1] + box[3]) / 2, box[2]]
+                    if width >= 40:
+                        horizontal.append(rule)
+                    if drawing.get('fill') is not None and width >= max(8, 10 * (box[3] - box[1])):
+                        segments.append(rule)
+    return horizontal, vertical, _join_segmented_rulings(segments)
 
 
 def _regions(horizontal, fragments):
@@ -249,7 +278,7 @@ def _column_coverage(fragment, columns, siblings, bbox, vertical, horizontal):
     return coverage
 
 
-def _native_grid(bbox, full_rules, fragments, vertical, horizontal):
+def _native_grid(bbox, full_rules, fragments, vertical, horizontal, *, require_complete_body=False):
     inside = [f for f in fragments if _inside(f['bbox'], bbox)]
     physical = _physical_rows(inside)
     data = [r for r in physical if sum(_numeric(f) for f in r['fragments']) >= 2]
@@ -337,8 +366,10 @@ def _native_grid(bbox, full_rules, fragments, vertical, horizontal):
     represented = {(f['text'], tuple(f['bbox'])) for row in cells for f in row if f}
     represented.update((f['text'], tuple(f['bbox'])) for f in spanning)
     missing_source = any((f['text'], tuple(f['bbox'])) not in represented for f in inside)
-    return proxy, cells, paths, spanning, (uncertain_headers or missing_source
-                                          or not header_rows or any(not path for path in paths))
+    uncertain = uncertain_headers or missing_source or not header_rows or any(not path for path in paths)
+    if require_complete_body and (uncertain or not all(all(row) for row in cells[len(header_rows):])):
+        return None
+    return proxy, cells, paths, spanning, uncertain
 
 
 def _bind_source(structure, model, fragments):
@@ -583,9 +614,16 @@ def recover_native_tables(pdf_path, model, structure_builder, *, version):
             page_number, page_tables = page_index + 1, []
             try:
                 fragments = _fragments(page)
-                horizontal, vertical = _rules(page)
-                for bbox, rules in _regions(horizontal, fragments):
-                    grid = _native_grid(bbox, rules, fragments, vertical, horizontal)
+                horizontal, vertical, segmented = _rules(page)
+                regions = [(bbox, rules, False) for bbox, rules in _regions(horizontal, fragments)]
+                joined_horizontal = horizontal + segmented
+                if segmented:
+                    segmented_ids = {id(rule) for rule in segmented}
+                    regions.extend((bbox, rules, True) for bbox, rules in _regions(joined_horizontal, fragments)
+                                   if any(id(rule) in segmented_ids for rule in rules))
+                for bbox, rules, joined in regions:
+                    grid = _native_grid(bbox, rules, fragments, vertical, joined_horizontal if joined else horizontal,
+                                        require_complete_body=joined)
                     if not grid:
                         continue
                     proxy, cells, paths, spanning, uncertain = grid
@@ -598,6 +636,10 @@ def recover_native_tables(pdf_path, model, structure_builder, *, version):
                         native_rulings=[list(rule) for rule in rules])
                     _attach_native(structure, fragments, cells)
                     _bind_source(structure, model, fragments)
+                    if joined and (not _CAPTION.match(structure['caption'].strip())
+                                   or not structure['section_id'] or not structure['source_node_ids']
+                                   or not structure['native_cells_grounded']):
+                        continue
                     if uncertain:
                         _limit(structure, 'ambiguous_native_header_relationships')
                     page_tables.append(structure)

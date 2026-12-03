@@ -341,6 +341,41 @@ def _descriptive_statistics_support(model, blocks):
     return []
 
 
+_NATIVE_RESULTS_HEADING = re.compile(
+    r'(?:\d+(?:\.\d+)*[.、]?\s*)?(?:(?:实验)?结\s*果\s*与\s*(?:分\s*析|讨\s*论)|results(?: and (?:analysis|discussion))?)',
+    re.I,
+)
+_OBSERVED_MEASUREMENT = re.compile(r'实\s*测|测\s*得|观\s*测\s*到')
+_OBSERVATION_TIMEPOINTS = re.compile(r'\d+\s*个?\s*观\s*测\s*时\s*点\s*中')
+_QUANTITATIVE_RESULT = re.compile(r'分别为|约为|达到|高于|低于|增加|降低|提高|下降|最[高低大小]|相比|平均|差异|显著')
+_PROSE_MEASUREMENT = re.compile(r'\d\s*(?:[%％°]|(?i:MPa|GPa|dB|mm|cm|kg)(?![A-Za-z])|[dD](?![A-Za-z])|g\s*[/／]\s*株|天|分(?!钟)|株\s*[·⋅])')
+
+
+def _has_native_heading(model, section):
+    heading_lines = section.get('heading_line_ids')
+    if not model.get('navigation') or not heading_lines:
+        return False
+    page = model.get('pages', {}).get(section.get('page'), {})
+    lines = {line['id']: line['text'].strip() for line in page.get('lines', [])}
+    if not all(lines.get(line_id) for line_id in heading_lines):
+        return False
+    heading = ' '.join(lines[line_id] for line_id in heading_lines)
+    return normalized(heading) == normalized(section['title'])
+
+
+def _within_native_results(model, section_id):
+    if not model.get('navigation'):
+        return False
+    sections = model['sections']
+    parent_id = sections[section_id].get('parent_id')
+    while parent_id in sections:
+        parent = sections[parent_id]
+        if _NATIVE_RESULTS_HEADING.fullmatch(parent['title'].strip()) and _has_native_heading(model, parent):
+            return True
+        parent_id = parent.get('parent_id')
+    return False
+
+
 def experimental_support(model, section_id):
     """Require source corroboration for an LLM's experimental-section classification.
 
@@ -361,13 +396,27 @@ def experimental_support(model, section_id):
         return support
     # A results subsection may have a topical title and describe the measured
     # comparisons directly. Keep treatment, effect size and p-value together.
+    within_native_results = _within_native_results(model, section_id)
+    native_heading = _has_native_heading(model, model['sections'][section_id])
     for block in blocks:
         if block['block_type'] != 'Paragraph':
             continue
-        for sentence in re.split(r'[。；;！？]', block['text']):
+        sentences = re.split(r'[。；;！？]', block['text'])
+        for index, sentence in enumerate(sentences):
             match = _STATISTICAL_COMPARISON.search(sentence)
-            if (match and _TREATMENT_COMPARISON.search(sentence) and _P_VALUE.search(sentence)
-                    and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())):
+            if _HYPOTHETICAL_RESULT.match(sentence.lstrip()):
+                continue
+            if not (match and _TREATMENT_COMPARISON.search(sentence) and _P_VALUE.search(sentence)):
+                match = _OBSERVED_MEASUREMENT.search(sentence)
+                observed_timepoints = (native_heading and block.get('section_id') == section_id and any(
+                    _OBSERVATION_TIMEPOINTS.search(neighbor) and _QUANTITATIVE_RESULT.search(neighbor)
+                    and not _HYPOTHETICAL_RESULT.match(neighbor.lstrip())
+                    for neighbor in sentences[max(0, index - 1):index + 2]))
+                if not match and (within_native_results or observed_timepoints):
+                    match = _QUANTITATIVE_RESULT.search(sentence)
+                if not match or not _PROSE_MEASUREMENT.search(sentence):
+                    continue
+            if match:
                 support.append({'kind': 'section_text', 'source_node_id': block['source_node_id'],
                                 'page': block['page'], 'matched_signal': match.group(0)})
                 break
@@ -507,6 +556,15 @@ def number_value(match):
     return format(Decimal(match.group().replace(',', '')).normalize(), 'f')
 
 
+def _comparison_condition(before, after):
+    # Retain explicitly stated operating allowances and baseline counts as
+    # comparison context. The measured outcome still needs its own declaration.
+    reserve = re.search(r'预留\s*$', before) and re.match(r'\s*[%％]\s*(?:的\s*)?(?:余量|裕量)', after)
+    baseline = (re.search(r'(?:较|相较于)\s*(?:现行|原有|基准)\s*$', before)
+                and re.match(r'\s*(?:个|台|套|件)\s*(?:减少|增加|降低|提高)', after))
+    return reserve or baseline
+
+
 def _signed_coefficient(value, sign):
     return '-' + value if value != '0' and sign in {'-', '−', '－'} else value
 
@@ -541,6 +599,23 @@ _NATIVE_RESULT_UNIT = re.compile(
     r'(?![A-Za-z0-9_²³]|\s*[/／])')
 _NATIVE_RESULT_UNITS = {'mm³', 'g/株'}
 _SHARED_UNIT_NUMBER = re.compile(r'\s*(?:和|以及|及|与|、|(?i:and)\b)\s*' + _NUMBER.pattern)
+_CONTEXTUAL_MEASUREMENT = re.compile(
+    rf'(?<![A-Za-z0-9_.])(?P<values>{_NUMBER.pattern}(?:\s*(?:以及|和|与|及|[、,，])\s*{_NUMBER.pattern})*)'
+    r'\s*(?:(?P<days>d(?![A-Za-z0-9_])|天(?![气然]))|(?P<score>分(?![钟之组级层段析布配]))'
+    r'|(?P<density>株\s*(?:[·⋅]\s*(?:[cd]?m)\s*(?:\^\s*)?[⁻−-]\s*[²2]'
+    r'|[/／]\s*(?:[cd]?m)\s*(?:\^\s*)?[²2]))(?![A-Za-z0-9_²³]))')
+_DURATION_ASSERTION = re.compile(
+    r'(?:(?:提早|提前|推迟|延后|延长|缩短)|'
+    r'(?:时间|时长|历时|耗时|绿期|生长期|恢复期|周期)\s*(?:分别|平均|均)?\s*(?:达到?|为|是)|'
+    r'(?:比|较)[^，,；;。！？\d]{1,60}(?:早|晚|长|短))\s*(?:了|约)?\s*[:：]?\s*$')
+_SCORE_METRIC = re.compile(r'评分|得分|分数|分值|景观质量')
+_SCORE_TIMING = re.compile(r'等待时间|用时|耗时|时长|历时|所需时间')
+_SCORE_ASSERTION = re.compile(
+    r'(?:达到?|为|获(?:得|评)?|得分|由|(?:高于|低于|超过)[^，,；;。！？]{1,60}[（(])\s*(?:约|仅)?\s*$')
+_DENSITY_ASSERTION = re.compile(r'(?:密度\s*(?:分别|平均|均)?\s*(?:达到?|为)|高于|低于|超过)')
+_DENSITY_SETTING = re.compile(r'(?:设定|设置|预设|规定|控制)[^，,；;。！？]{0,16}密度')
+_CALENDAR_DATE = re.compile(r'(?<!\d)\d{1,2}\s*月\s*\d{1,2}\s*[日号]')
+_PERIOD_DEFINITION = re.compile(r'以[^，,。！？；;]{1,100}?之间的\s*(?:天数|时间|时长|间隔)\s*(?:计算|计为|表示|表征|作为)')
 _RNA_IDENTIFIER_TAIL = re.compile(r'\s*S\s*rRNA(?![A-Za-z0-9_])', re.I)
 _INTERVAL_TAIL = re.compile(r'\s*[-–—−~～∼至到]\s*\d+(?:\.\d+)?')
 _CHINESE_MULTIPLIER = re.compile(
@@ -577,16 +652,78 @@ def chinese_multiplier_tokens(text):
 
 
 def numeric_values(text):
-    """Return existing Arabic tokens plus source-explicit Chinese multipliers."""
+    """Return numeric values, retaining explicitly stated ratios as single tokens."""
+    value = text.strip()
+    if _EXACT_PROPORTION.fullmatch(value):
+        return {_proportion_value(value)}
+    proportions = list(_proportional_result_tokens(text))
+    components = {match.span() for token in proportions
+                  for match in _NUMBER.finditer(text, token['start'], token['end'])}
     values = {number_value(m) for m in _NUMBER.finditer(text)
-              if not m.start() or not re.match(r'[A-Za-z0-9]', text[m.start()-1])}
-    return values | {token['value'] for token in chinese_multiplier_tokens(text)}
+              if m.span() not in components and (not m.start() or not re.match(r'[A-Za-z0-9]', text[m.start()-1]))}
+    return values | {token['value'] for token in chinese_multiplier_tokens(text)} | {token['value'] for token in proportions}
 
 
 def _canonical_result_unit(match):
     if match:
         return 'mm³' if match['cubic'] is not None else 'g/株'
     return None
+
+
+def _contextual_measurements(source):
+    """Bind literal units to reported results, preserving exact source offsets."""
+    units, exclusions = {}, {}
+    for date in _CALENDAR_DATE.finditer(source):
+        for number in _NUMBER.finditer(source, date.start(), date.end()):
+            exclusions[number.span()] = 'calendar_date'
+    for definition in _PERIOD_DEFINITION.finditer(source):
+        for number in _NUMBER.finditer(source, definition.start(), definition.end()):
+            if re.match(r'\s*[%％]', source[number.end():definition.end()]):
+                exclusions[number.span()] = 'measurement_definition'
+    for match in _CONTEXTUAL_MEASUREMENT.finditer(source):
+        kind = match.lastgroup
+        preceding = source[max(0, match.start() - 110):match.start()]
+        clause = re.split(r'[，,；;。！？]', preceding)[-1]
+        if kind == 'days':
+            asserted = _DURATION_ASSERTION.search(clause)
+        elif kind == 'score':
+            if re.match(r'\s*(?:以|将)', clause) and re.match(r'\s*(?:时\s*)?(?:作为|计为)', source[match.end():]):
+                for number in _NUMBER.finditer(source, match.start('values'), match.end('values')):
+                    exclusions[number.span()] = 'measurement_definition'
+                continue
+            asserted = (_SCORE_METRIC.search(preceding) and _SCORE_ASSERTION.search(clause)
+                        and not _SCORE_TIMING.search(clause))
+        else:
+            for exponent in _NUMBER.finditer(source, match.start(kind), match.end(kind)):
+                exclusions[exponent.span()] = 'identifier_or_metric_index'
+            asserted = ('密度' in preceding and _DENSITY_ASSERTION.search(clause)
+                        and not _DENSITY_SETTING.search(clause))
+        if asserted:
+            unit = re.sub(r'\s+', '', match[kind])
+            for number in _NUMBER.finditer(source, match.start('values'), match.end('values')):
+                units[number.span()] = unit
+    return units, exclusions
+
+
+_EXACT_PROPORTION = re.compile(r'(?<![A-Za-z0-9@._/／])\d+\s*[/／]\s*[1-9]\d*(?![A-Za-z0-9_./／])')
+_PROPORTIONAL_MEASUREMENT = re.compile(
+    r'(?:证明(?:长度|大小)|计算开销|运行开销|运行时间|时延|延迟|耗时)\s*(?:分别\s*)?'
+    r'(?:(?:约\s*)?(?:为|是)|相当于)\s*[A-Za-z\u3400-\u9fff]'
+    r'[A-Za-z0-9_\u3400-\u9fff+.()（）\-\s]{0,42}?\s*的\s*'
+    rf'(?P<values>{_EXACT_PROPORTION.pattern}(?:\s*(?:以及|和|及|与|、)\s*{_EXACT_PROPORTION.pattern})*)'
+    r'(?=\s*(?:$|[，,。.!！？?；;）)]|左右|之间|倍|以下|以上))')
+
+
+def _proportion_value(text):
+    return re.sub(r'\s+', '', unicodedata.normalize('NFKC', text))
+
+
+def _proportional_result_tokens(source):
+    """Keep explicit body-comparable proportions intact at their source offsets."""
+    for assertion in _PROPORTIONAL_MEASUREMENT.finditer(source):
+        for match in _EXACT_PROPORTION.finditer(source, *assertion.span('values')):
+            yield {'value': _proportion_value(match[0]), 'start': match.start(), 'end': match.end(),
+                   'source_text': match[0], 'normalization': 'source-proportion/1.0'}
 
 
 def numeric_candidates(text):
@@ -596,6 +733,10 @@ def numeric_candidates(text):
     for span in abstract_spans(text):
         source = span['text']
         coefficients = _coefficient_tokens(source)
+        contextual_units, contextual_exclusions = _contextual_measurements(source)
+        proportions = list(_proportional_result_tokens(source))
+        proportion_components = {match.span() for token in proportions
+                                 for match in _NUMBER.finditer(source, token['start'], token['end'])}
         # Normalize metric glyphs only for recognition, never source or offsets.
         metric_source = unicodedata.normalize('NFKC', source)
         additional_metric = (_METRIC_EXTENSION.search(metric_source) and
@@ -607,8 +748,11 @@ def numeric_candidates(text):
         unit_exponents = {unit.span('exponent') for unit in _NATIVE_RESULT_UNIT.finditer(source)
                           if unit['exponent'] is not None}
         for match in _NUMBER.finditer(source):
+            if match.span() in proportion_components:
+                continue
             before, after = source[:match.start()], source[match.end():]
             reason = None
+            contextual_unit = contextual_units.get(match.span())
             data_unit = _DATA_SIZE_UNIT.match(after)
             scientific_unit = _SCIENTIFIC_UNIT.match(after)
             native_unit = _NATIVE_RESULT_UNIT.match(after)
@@ -620,7 +764,7 @@ def numeric_candidates(text):
             if interval_tail and not scientific_unit:
                 scientific_unit = _SCIENTIFIC_UNIT.match(after[interval_tail.end():])
             measured_unit = (_MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after)
-                             or data_unit or scientific_unit or native_unit)
+                             or data_unit or scientific_unit or native_unit or contextual_unit)
             # A measured interval's right endpoint is not an identifier suffix.
             # Require a source-admitted left endpoint, an explicit unit, and no
             # identifier/formula prefix; keep original values and offsets.
@@ -637,7 +781,9 @@ def numeric_candidates(text):
                 and not re.search(r'[A-Za-z0-9@/_+\-=<>]-$', before)
                 and not re.search(r'[@/_]\s*-$', before)
                 and not re.search(r'(?:(?<![A-Za-z0-9_])[A-Za-z]|[=<>+*/^])\s*-$', before))
-            if re.match(r'\s*年', after):
+            if match.span() in contextual_exclusions:
+                reason = contextual_exclusions[match.span()]
+            elif re.match(r'\s*年', after):
                 reason = 'year'
             elif re.search(r'第\s*$', before) and re.match(r'\s*[章节部分项]', after):
                 reason = 'section_or_ordinal'
@@ -671,9 +817,16 @@ def numeric_candidates(text):
                     row.update(source_text=match.group(), unit=data_unit.group(1))
                 elif native_unit:
                     row.update(source_text=match.group(), unit=_canonical_result_unit(native_unit))
+                elif contextual_unit:
+                    row.update(source_text=match.group(), unit=contextual_unit)
                 if match.span() in coefficients:
                     row['signed_coefficient'] = coefficients[match.span()]
+                if _comparison_condition(before, after):
+                    row['role'] = 'comparison_condition'
                 candidates.append(row)
+        candidates.extend({**token, 'abstract_span_id': span['id'],
+                           'start': span['start'] + token['start'], 'end': span['start'] + token['end']}
+                          for token in proportions)
         for token in chinese_multiplier_tokens(source):
             row = {**token, 'abstract_span_id': span['id'],
                    'start': span['start'] + token['start'], 'end': span['start'] + token['end']}
@@ -815,6 +968,36 @@ def method_owned_experiment(mapping, declaration, model, contribution, primary_a
     return None
 
 
+_ORDERED_DURATION_COMPARISON = re.compile(
+    r'(?:比|较)\s*(?P<groups>[\u3400-\u9fff\s]{4,64}?)\s*分别\s*(?:长|短|早|晚|提前|提早|推迟|延后|延长|缩短)\s*'
+    rf'(?P<amounts>{_NUMBER.pattern}(?:\s*(?:以及|和|与|及|、)\s*{_NUMBER.pattern})+)\s*(?P<unit>[dD](?![A-Za-z0-9])|天)'
+)
+
+
+def _bind_ordered_duration_baseline(row, span):
+    baseline = row.get('baseline')
+    quote = row.get('text')
+    unit = str(row.get('unit') or '').strip().lower()
+    if not isinstance(baseline, str) or not baseline or unit not in {'d', '天'}:
+        return
+    if not isinstance(quote, str) or not grounded_quote(quote, span['text']):
+        return
+    expected = numeric_values(str(row.get('number', '')))
+    ordered_baselines = []
+    for match in _ORDERED_DURATION_COMPARISON.finditer(quote):
+        groups = [normalized(group) for group in re.split(r'以及|[和与及、]', match['groups'])]
+        amounts = [number_value(number) for number in _NUMBER.finditer(match['amounts'])]
+        if (len(groups) != len(amounts) or len(set(groups)) != len(groups) or normalized(baseline) not in groups):
+            continue
+        ordered_baselines.extend(group for group, amount in zip(groups, amounts) if expected == {amount})
+    if len(ordered_baselines) != 1 or ordered_baselines[0] == normalized(baseline):
+        return
+    row['baseline'] = ordered_baselines[0]
+    comparison = row.get('comparison')
+    if isinstance(comparison, str):
+        row['comparison'] = comparison.replace(baseline, ordered_baselines[0])
+
+
 def resolve_structure(data, context, model, scope_recoveries=None, *, counterpart_abstract=''):
     import copy
     resolved = copy.deepcopy(data)
@@ -859,6 +1042,8 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
                 row.update(text=text, text_origin='program_abstract_span')
                 if field == 'declarations':
                     narrow_indexed_metric_constraint(row, text)
+            if span and field == 'declarations':
+                _bind_ordered_duration_baseline(row, span)
     declarations = {}
     if isinstance(resolved.get('declarations'), list):
         declarations = {row['id']: row for row in resolved['declarations']
@@ -984,6 +1169,9 @@ def prune_non_numeric_declarations(data, context):
     return output, removed
 
 
+_PERCENTAGE_INTERVAL = re.compile(r'\d+(?:\.\d+)?\s*[%％]?\s*[—–\-~至到]\s*\d+(?:\.\d+)?\s*[%％]')
+
+
 def merge_duplicate_ranges(data):
     """Canonicalize identical interval claims split into one row per bound."""
     import copy
@@ -1000,13 +1188,16 @@ def merge_duplicate_ranges(data):
         experiments = mapping.get('experiment_section_ids')
         key = tuple(normalized(str(d.get(k, ''))) for k in ('text', 'metric', 'unit', 'comparison', 'condition', 'method', 'baseline'))
         key += (str(mapping.get('chapter_id')), tuple(str(sid) for sid in experiments) if isinstance(experiments, list) else ())
-        is_range = isinstance(text, str) and re.search(r'\d+(?:\.\d+)?\s*[%％]\s*[—–\-~至到]\s*\d+(?:\.\d+)?\s*[%％]', text)
-        if is_range and key in seen:
-            seen[key]['number'] = '—'.join(sorted(percentage_values(text), key=Decimal))
+        intervals = _PERCENTAGE_INTERVAL.findall(text) if isinstance(text, str) else []
+        bounds = {number_value(m) for m in _NUMBER.finditer(intervals[0])} if len(intervals) == 1 else set()
+        declared = numeric_values(str(d.get('number', '')))
+        eligible = len(bounds) == 2 and bool(declared) and declared <= bounds
+        if eligible and key in seen and declared | numeric_values(str(seen[key]['number'])) == bounds:
+            seen[key]['number'] = '—'.join(sorted(bounds, key=Decimal))
             merged.append({'kept_id': seen[key]['id'], 'removed_id': d['id'], 'reason': 'identical_interval_source_and_scope'})
         else:
             kept.append(d)
-            if is_range:
+            if eligible:
                 seen[key] = d
     removed = {m['removed_id'] for m in merged}
     output['declarations'] = kept
@@ -1104,10 +1295,11 @@ def structure_prompt(context):
             'numeric_candidates中normalization=chinese-integer-multiplier/1.0表示有精确原文范围的中文倍数；'
             '保留该原文对应的数值number和倍数unit，不能因原文使用中文数字而遗漏。'
             'signed_coefficient标记摘要原文中明确列出的回归系数；number保留其正负号，不含单位，按原文区分对象和交互项。'
+            'role=comparison_condition只描述原文中的预留余量或比较基准，写入相关声明的condition，不需要单列为实验结论。'
             'declarations还可提供dataset、method、baseline字符串，便于本地检索。只使用给定真实section_id和source_node_id。每项声明必须关联贡献、正文主要研究章节和其下级实验子章节；'
             'condition只填写区分实验数值的具体设置，如硬件、数据、负载或工作模式；一般设计目标或方法性质不单独作为实验条件，没有具体设置时填空字符串，原文限定仍保留在摘要上下文中。'
             '输出前逐项核对declarations的每个id在mappings中恰好出现一次；新增或保留声明时不得漏掉其映射。'
-            'chapter_id必须从main_chapter_ids选择，即parent_id为null的章；禁止用3.3、4.3等设计与实现小节作为chapter_id。各小节main_chapter_id给出了所属章。experiment_section_ids必须选该章下真正的实验小节，可包含实验设置和实验结果两个并列小节，避免只选设置而遗漏结果。'
+            'chapter_id必须从main_chapter_ids选择，即parent_id为null的章；禁止用3.3、4.3等设计与实现小节作为chapter_id。各小节main_chapter_id给出了所属章。experiment_section_ids必须选该章下真正支撑这条声明的实验小节，优先选最相关的一至三个结果小节。只有声明涉及的条件确实依赖设置小节时才同时选择设置，避免整章照抄或只选设置而遗漏结果。'
             'chapter_id表示实际承载核验实验的主章，不一定是方法设计主章。若论文把多个方法的实验放在独立评估章，须核对评估正文确实包含该方法与目标条件，并选择该评估主章；禁止把方法章ID与另一评估章的实验子节混配。'
             '按每条数值声明的具体方法定位研究章，而不是只按贡献的大主题；同一贡献可能涉及多个研究章。命名方法必须在所选章正文中实际出现，不能把防御方法的效果映射到只研究缺陷形成机理的前一章。'
             '实验子章节必须属于对应研究章节。映射只返回真实section_id，标题引用和原文页码由程序根据所选章节回填。'
@@ -1225,7 +1417,8 @@ def structure_failure_diagnostics(data, context, model):
     if (isinstance(conditions, list) and len(conditions) == 3 and
             all(isinstance(c, dict) and c.get('passed') is True for c in conditions)):
         for sid, candidates in by_span.items():
-            missing = [c for c in candidates if sid not in legacy_wrong_value_spans and
+            missing = [c for c in candidates if c.get('role') != 'comparison_condition'
+                and sid not in legacy_wrong_value_spans and
                 ((c['value'] not in percentage_covered and re.match(r'\s*[%％]', context['abstract'][c['end']:]))
                  or (source_repair_context and c['value'] not in covered.get(sid, set())))]
             if missing and sid in spans:
@@ -1464,7 +1657,7 @@ def validate_structure(data, context, model, *, check_coverage=True):
                 covered.update(percentage_values(d['text']))
         # Only source-classified result percentages belong to the coverage contract.
         candidate_percentages = {c['value'] for c in context.get('numeric_candidates', [])
-            if re.match(r'\s*[%％]', context['abstract'][c['end']:])}
+            if c.get('role') != 'comparison_condition' and re.match(r'\s*[%％]', context['abstract'][c['end']:])}
         missing = (candidate_percentages if 'numeric_candidates' in context
                    else percentage_values(context['abstract'])) - covered
         require(not missing, 'missing abstract percentage declarations: ' + ', '.join(sorted(missing)))
@@ -1584,6 +1777,19 @@ def retrieval_signals(declaration, block):
     return score, signals
 
 
+_PHYSICAL_COMPARISON_TERMS = (
+    (re.compile(r'温升|温度'), '%'),
+    (re.compile(r'(?<![A-Za-z0-9_])tvr(?![A-Za-z0-9_])', re.I), 'db'),
+    (re.compile(r'带宽'), '%'),
+)
+_MEASURED_COMPARISON = re.compile(r'实\s*测|测\s*得')
+_SIMULATED_COMPARISON = re.compile(r'仿\s*真|模\s*拟|计\s*算\s*(?:值|结果)')
+_REPORTED_DIFFERENCE = re.compile(r'偏\s*差|误\s*差')
+_CAPACITY_RESERVE = re.compile(r'预留\s*\d+(?:\.\d+)?\s*[%％]\s*(?:的\s*)?(?:余量|裕量)')
+_CURRENT_CAPACITY = re.compile(r'(?:较|相对|相比于?)\s*(?:现行|原有|基准)\s*\d+\s*(?:个|箱)')
+_STORAGE_COUNT = re.compile(r'\d+\s*箱')
+
+
 def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars=8000):
     """Bound sibling results by native experiment scope and method/dataset anchors.
 
@@ -1603,7 +1809,17 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
                'theproposedmodel', 'theproposedapproach', 'ourmethod', 'ourmodel', 'ourapproach',
                'thismethod', 'thismodel', 'thisapproach', 'thiswork', 'ourwork'}
     terms = [term for term in terms if lexical(term) not in generic]
-    if not terms:
+    metric = declaration.get('metric') or ''
+    claim = metric + ' ' + (declaration.get('text') or '')
+    unit = (declaration.get('unit') or '').lower().replace('％', '%')
+    physical_anchor = next((anchor for anchor, expected_unit in _PHYSICAL_COMPARISON_TERMS
+                            if unit == expected_unit and anchor.search(claim)), None)
+    native_navigation = bool(model.get('navigation'))
+    physical_recall = native_navigation and physical_anchor and _REPORTED_DIFFERENCE.search(metric)
+    capacity_recall = (native_navigation and '存储单元' in lexical(sections[chapter]['title'])
+                       and (_CURRENT_CAPACITY.search(claim) or ('存储单元' in lexical(metric)
+                            and _CAPACITY_RESERVE.search(declaration.get('condition') or ''))))
+    if not terms and not physical_recall and not capacity_recall:
         return [], audit
     dataset = declaration.get('dataset')
     dataset = normalized(dataset) if isinstance(dataset, str) else ''
@@ -1613,6 +1829,8 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
                                 r'\b(?:our|this|the(?:\s+proposed)?)\s+(?:system|method|model|framework|approach)\b', re.I)
     experimental = re.compile(r'实验|评估|评测|性能|结果|experiment|evaluat|performance|results|findings', re.I)
     background = re.compile(r'引言|绪论|相关工作|综述|结论|小结|参考文献|\bintroduction\b|\bbackground\b|related work|literature review|\bconclusions?\b|\breferences\b|\bbibliography\b', re.I)
+    chapter_summary = re.compile(r'(?:\d+(?:\.\d+)*\s*)?本章小结')
+    unit_pattern = re.compile(r'\d\s*[%％]' if unit == '%' else r'\d\s*dB(?![A-Za-z0-9_])', re.I)
     def anchored(text, term):
         pattern = re.escape(term).replace(r'\ ', r'\s*').replace(r'\-', r'-\s*')
         if re.match(r'[A-Za-z0-9]', term): pattern = r'(?<![A-Za-z0-9_-])' + pattern
@@ -1629,22 +1847,34 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
             seen.add(current); path.append(sections[current].get('title', ''))
             source_path.append({'section_id': current, 'title': sections[current].get('title', '')})
             current = sections[current].get('parent_id')
-        if current != chapter or any(background.search(title) for title in path) or not any(experimental.search(title) for title in path):
+        if current != chapter:
             continue
-        native_paths[sid] = [{'section_id': chapter, 'title': sections[chapter].get('title', '')}] + list(reversed(source_path))
+        ordinary_scope = not any(background.search(title) for title in path) and any(experimental.search(title) for title in path)
+        measurement_scope = ordinary_scope or (len(path) == 1 and chapter_summary.fullmatch(path[0].strip()))
+        source = block['text']
+        measured_comparison = (physical_recall and measurement_scope and physical_anchor.search(source)
+                               and _MEASURED_COMPARISON.search(source) and _SIMULATED_COMPARISON.search(source)
+                               and _REPORTED_DIFFERENCE.search(source) and unit_pattern.search(source))
+        capacity_result = (capacity_recall and ordinary_scope and _STORAGE_COUNT.search(source)
+                           and (_CAPACITY_RESERVE.search(source) or (_CURRENT_CAPACITY.search(source)
+                                and re.search(r'减少|增加|降低|提高', source))))
+        native_result = measured_comparison or capacity_result
         score, signals = retrieval_signals(declaration, block)
-        if not any(s['kind'] == 'metric' for s in signals):
+        if not native_result and (not ordinary_scope or not any(s['kind'] == 'metric' for s in signals)):
             continue
-        method_match = any(anchored(block['text'], term) for term in terms)
+        method_match = any(anchored(source, term) for term in terms)
         # A result paragraph may call the abstract's long method name "系统".
-        # Recall it only with the explicit dataset AND complete target metric in
-        # that same native paragraph. Equal numbers never establish this link.
-        text_key = lexical(block['text'])
-        metric_key = lexical(declaration.get('metric', ''))
-        dataset_match = bool(dataset and anchored(normalized(block['text']), dataset) and metric_key and metric_key in text_key
-                             and self_reference.search(block['text']))
-        if not method_match and not dataset_match:
+        # Require its explicit dataset and target metric when the name is abbreviated.
+        text_key = lexical(source)
+        metric_key = lexical(metric)
+        dataset_match = bool(dataset and anchored(normalized(source), dataset) and metric_key and metric_key in text_key
+                             and self_reference.search(source))
+        if not native_result and not method_match and not dataset_match:
             continue
+        if native_result:
+            score += 6
+            signals.append({'kind': 'measured_comparison' if measured_comparison else 'capacity_comparison', 'weight': 6})
+        native_paths[sid] = [{'section_id': chapter, 'title': sections[chapter].get('title', '')}] + list(reversed(source_path))
         ranked.append((score, index, signals))
     ranked.sort(key=lambda item: (-item[0], item[1]))
     selected, per_section = [], {}
@@ -1673,6 +1903,44 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
                 include(neighbor, False)
     audit.update(primary_block_ids=[b['block_id'] for b in output if b['is_primary']], characters=size)
     return output, audit
+
+
+_RESULT_DEVIATION = rf'(?:\s*±\s*{_NUMBER.pattern})?'
+_RESULT_MEAN = _NUMBER.pattern + _RESULT_DEVIATION
+_RESULT_MEANS = re.compile(rf'({_NUMBER.pattern}){_RESULT_DEVIATION}')
+_RESULT_SERIES = rf'(?<![\d.±])(?P<series>{_RESULT_MEAN}(?:\s*(?:、|和|与|及|,|，)\s*{_RESULT_MEAN})*)'
+_RESULT_SCORE = re.compile(_RESULT_SERIES + r'\s*分(?![钟之组级层段析布配])')
+_DENSITY_UNITS = r'株\s*(?:[·⋅]\s*[cd]?m\s*(?:\^\s*)?[⁻−-]\s*[²2]|[/／]\s*[cd]?m\s*(?:\^\s*)?[²2])'
+_RESULT_DENSITY = re.compile(_RESULT_SERIES + r'\s*(?P<unit>' + _DENSITY_UNITS + r')(?![A-Za-z0-9_²³])')
+
+
+def _section_quantity_match(declaration, model, scoped, index):
+    block = scoped[index]
+    if block['block_type'] != 'Paragraph' or not model.get('navigation'):
+        return False
+    unit = declaration.get('unit') or ''
+    metric = lexical(declaration.get('metric') or '')
+    text = block['text']
+    title = lexical(model['sections'][block['section_id']]['title'])
+    pattern = None
+    if unit == '分' and metric.endswith('评分') and len(metric) > 4 and metric[:-2] in title and _SCORE_METRIC.search(text):
+        pattern = _RESULT_SCORE
+    elif re.fullmatch(_DENSITY_UNITS, unit) and metric.endswith('密度') and metric in title and not _DENSITY_SETTING.search(text):
+        pattern = _RESULT_DENSITY
+        if index + 1 < len(scoped):
+            continuation = scoped[index + 1]
+            if continuation['page'] == block['page'] and continuation['section_id'] == block['section_id']:
+                exponent = re.match(r'\s*[⁻−-]\s*[²2]', continuation['text'])
+                if exponent:
+                    text += exponent[0]
+    if not pattern:
+        return False
+    expected = numeric_values(str(declaration.get('number', '')))
+    return bool(expected) and any(
+        (pattern == _RESULT_SCORE or re.search(r'[cd]?m', unit)[0] == re.search(r'[cd]?m', match['unit'])[0])
+        and expected <= {number_value(_NUMBER.match(value[1])) for value in _RESULT_MEANS.finditer(match['series'])}
+        for match in pattern.finditer(text)
+    )
 
 
 def retrieve_candidates(declarations, mappings, model, top_k=6):
@@ -1709,6 +1977,12 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
             # Include table/numerical-only hits and expand within all mapped experiments.
             fallback = 'expanded_experiment_scope' if ranked else 'empty_experiment_scope'
             selected = ranked[:top_k * 2]
+        # Leave higher-ranked comparisons in place and also expose one
+        # measurement supported by the local heading and literal quantity.
+        source_quantity = next((row for row in ranked if any(s['kind'] == 'number' for s in row[2])
+                                and _section_quantity_match(d, model, scoped, row[1])), None)
+        if source_quantity and source_quantity not in selected:
+            selected = [*selected, source_quantity]
         chosen = {index for _, index, _ in selected}
         # Text rows may be siblings of a table, not children. Preserve captions/labels and neighbors.
         for _, index, _ in selected:
@@ -2687,7 +2961,7 @@ def _uncovered_structure_candidates(declarations, context):
     uncovered = []
     for sid, value, unit in dict.fromkeys(
         (row['abstract_span_id'], row['value'], row.get('unit') if row.get('unit') in _NATIVE_RESULT_UNITS else None)
-        for row in context['numeric_candidates']
+        for row in context['numeric_candidates'] if row.get('role') != 'comparison_condition'
     ):
         if unit:
             if (sid, value, unit) not in native_measurements:

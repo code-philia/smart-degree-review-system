@@ -21,6 +21,7 @@ def title_key(text):
 _CHAPTER = re.compile(r'^(?:第\s*([一二三四五六七八九十百\d]+)\s*章|chapter\s+(\d+))\s*[:：.、]?\s*(.*)$', re.I)
 _SUBSECTION = re.compile(r'^(\d+(?:\.\d+){1,3})(?:\s+|(?=[\u3400-\u9fff“‘「『\x22\x27]))(.*)$')
 _LEADER = re.compile(r'(?:\.\s*){3,}|…{2,}|⋯')
+_FIGURE_TABLE_LIST_ENTRY = re.compile(r'^\s*(?:[图表]\s*|(?:fig(?:ure)?\.?|table)\s+)\d', re.I)
 _END_TITLE = re.compile(r'^(?:参考文献|致谢|附录(?:\s*[A-Z一二三四五六七八九十\d])?|Bibliography|References|Acknowledg(?:e)?ments|Appendix(?:\s+[A-Z])?)$', re.I)
 
 
@@ -46,6 +47,26 @@ def _numbered(text):
         numbers = tuple(int(n) for n in subsection[1].split('.'))
         if all(0 < n < 100 for n in numbers):
             return numbers, subsection[2]
+    return None
+
+
+def _visible_chapter_heading(line, expected_number):
+    text = line.get('text', '')
+    prefix = _CHAPTER.fullmatch(text)
+    visible = _CHAPTER.fullmatch(prefix[3]) if prefix else None
+    if (not visible or _chapter_number(prefix[1] or prefix[2]) != expected_number
+            or _chapter_number(visible[1] or visible[2]) != expected_number):
+        return None
+    chars = line.get('chars') or []
+    if len(chars) != len(text) or ''.join(c.get('text', '') for c in chars) != text:
+        return None
+    start = prefix.start(3)
+    prefix_sizes = [c.get('size', 0) for c in chars[:start] if c['text'].strip()]
+    visible_sizes = [c.get('size', 0) for c in chars[start:start + visible.start(3)]
+                     if c['text'].strip()]
+    # Require native glyph evidence of a much smaller label and full-sized repetition.
+    if prefix_sizes and visible_sizes and 0 < min(prefix_sizes) <= max(prefix_sizes) <= min(visible_sizes) * .2:
+        return prefix[3]
     return None
 
 
@@ -258,8 +279,11 @@ def attach_navigation(pdf, ir):
         # Named destinations in some PDFs expose bottom-origin coordinates.
         target_positions = [target_y, float(pages.get(page, {}).get('height', 0)) - target_y] if target_y is not None else []
         wanted = title_key(title)
+        expected = _numbered(title) if level == 1 else None
+        chapter_number = expected[0][0] if expected and len(expected[0]) == 1 else None
         options = []
         for i, line in enumerate(lines):
+            visible = _visible_chapter_heading(line, chapter_number) if chapter_number else None
             for count in (1, 2, 3):
                 group = lines[i:i+count]
                 if len(group) != count or not wanted:
@@ -271,7 +295,11 @@ def attach_navigation(pdf, ir):
                     continue
                 text = ' '.join(g.get('text', '') for g in group)
                 if title_key(text) != wanted:
-                    continue
+                    if not visible:
+                        continue
+                    text = ' '.join([visible, *(g.get('text', '') for g in group[1:])])
+                    if title_key(text) != wanted:
+                        continue
                 y = min(g['bbox'][1] for g in group)
                 distance = min((abs(y - ty) for ty in target_positions), default=0)
                 if target_y is not None and distance > 100:
@@ -366,7 +394,8 @@ def attach_navigation(pdf, ir):
             toc_page = pnum if toc_page is None else toc_page
         if toc_page is not None:
             toc_lines.extend({'node_id': owners.get(l['id']), 'line_id': l['id'], 'page': pnum, 'text': l.get('text', '')}
-                             for l in lines if re.search(r'(?:\.\s*){3,}|…{2,}|⋯', l.get('text', '')))
+                             for l in lines if _LEADER.search(l.get('text', ''))
+                             and not _FIGURE_TABLE_LIST_ENTRY.match(l.get('text', '')))
     ir['numeric_navigation'] = {'version': VERSION, 'sections': admitted, 'toc_visible_page': toc_page,
                                 'toc_lines': toc_lines, 'unresolved': unresolved, 'end_boundaries': end_boundaries}
     return ir

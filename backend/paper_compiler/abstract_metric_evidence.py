@@ -147,6 +147,12 @@ def _trends(text, metric):
 
 
 _NUMBER = r'\d+(?:\.\d+)?'
+_COUNTERPART_MEASURE = re.compile(
+    rf'(?<![A-Za-z0-9_.+-])(?P<value>[+-]?{_NUMBER})\s*(?:'
+    r'(?P<plant>g\s*(?:/\s*(?:株|tree\b)|per\s+tree\b|tree\s*\^?\s*-\s*1\b))'
+    r'|(?P<decibel>dB\b)|(?P<percentage>%))',
+    re.I,
+)
 _PERCENT = re.compile(r'(?<![\d.])(' + _NUMBER + r')\s*(?:(?:%\s*)?'
                       r'(?:[-‐‑‒–—~～至到]|\bto\b)\s*(' + _NUMBER + r')\s*)?%', re.I)
 _ACTOR = re.compile(r'\b([A-Z][A-Z0-9_-]{1,20})\s+(?:(?i:can|may|could|significantly)\s+)*'
@@ -223,6 +229,24 @@ def _measurement_scope(text):
     if re.search(r'端到端|\bend[\s-]+to[\s-]+end\b', text, re.I):
         contexts.add('end-to-end')
     return named, contexts, bool(comparator)
+
+
+def counterpart_measurement_hints(source, targets):
+    """Locate sentences sharing explicit measured values and units for semantic review."""
+    def measurements(text):
+        normalized = normalize('NFKC', text).replace('−', '-')
+        return {(Decimal(match['value']), match.lastgroup)
+                for match in _COUNTERPART_MEASURE.finditer(normalized)}
+
+    source_values = measurements(source)
+    if len(source_values) < 2:
+        return []
+    indices = []
+    for i, target in enumerate(targets, 1):
+        shared = source_values & measurements(target)
+        if len(shared) >= 2 and any(unit != 'percentage' for _, unit in shared):
+            indices.append(i)
+    return indices
 
 
 def _quantified_evidence(source, targets, metrics):

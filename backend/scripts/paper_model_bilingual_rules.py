@@ -11,7 +11,7 @@ from paper_compiler.frontend import build_paper
 from paper_compiler.local_checks import keyword_row_fragments, keyword_row_text
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
-_KEYWORDS = re.compile(r"^\s*(关键词|关键字|key\s*words?|keywords?)\s*[:：]\s*(.*)$", re.I)
+_KEYWORDS = re.compile(r"^\s*(关键词|关键字|key\s*words?|index\s+terms)\s*[:：]\s*(.*)$", re.I)
 _SEPARATOR = re.compile(r"\s*[,，;；、]\s*")
 
 

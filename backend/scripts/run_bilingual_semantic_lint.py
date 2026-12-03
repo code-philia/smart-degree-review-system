@@ -26,7 +26,7 @@ from paper_compiler.frontend import build_paper
 from paper_compiler.campus_requests import campus_request
 from paper_compiler.semantic_cache import SemanticResponseCache
 from paper_compiler.semantic_schemas import campus_response_format
-from paper_compiler.abstract_metric_evidence import generic_metric_context, metric_evidence
+from paper_compiler.abstract_metric_evidence import counterpart_measurement_hints, generic_metric_context, metric_evidence
 from paper_compiler.typo_spelling import manuscript_contrasts, discovery_hint
 from semantic_recovery import is_transient_failure, retry_transient_operation
 from paper_compiler.storage import json_bytes
@@ -2192,7 +2192,10 @@ def _recover_abstract_target_evidence(reviews, candidates, chinese, english, own
 
 def _verify_abstract_counterpart(source, targets, wrap_aliases, usage):
     """Locate the translation independently before publishing a potential conflict."""
-    packet = json.dumps(dict(source_sentence=source, target_sentences=targets), ensure_ascii=False)
+    packet = dict(source_sentence=source, target_sentences=targets)
+    hint_ids = counterpart_measurement_hints(source, targets)
+    if hint_ids:
+        packet['measurement_target_ids'] = hint_ids
     instruction = (
         '独立核对摘要原句。阅读 source_sentence 和另一语言的完整 target_sentences（编号从1开始）。'
         '先按主语、研究对象、条件和具体断言寻找最佳译文，再判断含义。顺序可变化，一句可以拆成多句，'
@@ -2205,9 +2208,13 @@ def _verify_abstract_counterpart(source, targets, wrap_aliases, usage):
         '不要翻译引文。若为 contradiction，reason 用中文说明同一对象的哪两个断言相互矛盾。'
         '返回 JSON：{"relation":"covered|contradiction|missing|uncertain","source_quote":"源文摘录",'
         '"evidence":[{"target_id":1,"quote":"目标原句摘录"}],"reason":"中文依据"}。')
+    if hint_ids:
+        instruction += ('measurement_target_ids 指出至少两项数值和单位相同的候选句，请逐一核对。'
+                        '这些线索不能证明译文对应，仍须核查对象、条件和每项断言，也可使用其他目标句。')
+    serialized = json.dumps(packet, ensure_ascii=False)
     retry_hint = ''
     for _ in range(2):
-        prompt = instruction + retry_hint + '\n' + packet
+        prompt = instruction + retry_hint + '\n' + serialized
         try:
             answer = _request_abstract_json([{'role': 'user', 'content': prompt}], usage,
                 response_contract='abstract-counterpart', target_count=len(targets))

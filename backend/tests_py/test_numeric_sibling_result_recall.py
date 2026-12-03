@@ -83,6 +83,51 @@ def test_named_dataset_prefix_does_not_bind_a_different_dataset():
     assert not any(c['source_node_id'] == 'n1144' for c in candidates)
 
 
+@pytest.mark.parametrize(('metric', 'unit', 'number', 'claim', 'observed'), [
+    ('最大误差', '%', '5', '实测温升曲线与仿真结果最大误差不超过5%',
+     '实时温度的实测数据与仿真结果在空气中最大误差为3.7%，水下最大误差为5.0%。'),
+    ('TVR平均值偏差', 'dB', '1.1', 'TVR平均值偏差为1.1dB',
+     'TVR 实测为149.2dB，仿真值为148.1dB，仿真与实测偏差-1.1dB。'),
+    ('工作带宽偏差', '%', '4.6', '工作带宽偏差为4.6%',
+     '系统对比分析了实测数据与仿真结果。经对比，工作带宽偏差为4.6%。'),
+])
+def test_physical_comparison_recall_preserves_scoped_and_sibling_evidence(metric, unit, number, claim, observed):
+    model, declaration, mapping = repair_experiment()
+    model['navigation'] = {'version': 'test'}
+    result = model['blocks'][1]
+    model['sections'][result['section_id']].update(title='本章小结', parent_id=mapping['chapter_id'])
+    result.update(text=observed, page=87)
+    declaration.update(metric=metric, text=claim, unit=unit, number=number, method='', condition='', dataset='')
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    assert any(c['source_node_id'] == 'detection-data' for c in candidates)
+    assert any(c['source_node_id'] == 'n1144' and c['is_primary'] for c in candidates)
+    result['text'] = observed.replace('仿真', '设计')
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    assert not any(c['source_node_id'] == 'n1144' for c in candidates)
+
+
+@pytest.mark.parametrize(('metric', 'number', 'unit', 'claim', 'condition'), [
+    ('存储单元数量', '203', '个', '所需存储单元约203个', '预留20%余量'),
+    ('减少比例', '5.58', '%', '较现行215个减少5.58%', ''),
+])
+def test_capacity_recall_keeps_final_total_and_margin_outside_mapped_component_trials(metric, number, unit, claim, condition):
+    model, declaration, mapping = repair_experiment()
+    model['navigation'] = {'version': 'test'}
+    model['sections'][mapping['chapter_id']]['title'] = '存储单元配置的仿真评价'
+    result = model['blocks'][1]
+    model['sections'][result['section_id']]['title'] = '分模型结果的合用估算及使用范围'
+    result['text'] = '取整为203箱。相对现行215箱，存储单元数量减少5.58%。'
+    model['blocks'].insert(1, {**result, 'source_node_id': 'margin', 'block_id': 'margin',
+                               'text': '合计169箱。按现场运营惯例预留20%余量。'})
+    declaration.update(metric=metric, text=claim, unit=unit, number=number, method='', condition=condition, dataset='')
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    source_ids = {row['source_node_id'] for row in candidates}
+    assert {'detection-data', 'margin', 'n1144'} <= source_ids
+    model['sections'][mapping['chapter_id']]['title'] = '其他性能的仿真评价'
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    assert not {'n1144', 'margin'} & {row['source_node_id'] for row in candidates}
+
+
 @pytest.mark.parametrize('change', ['dataset', 'metric', 'chapter', 'background', 'method_reference', 'no_dataset'])
 def test_same_number_without_dataset_metric_and_native_experiment_scope_is_not_recalled(change):
     model, declaration, mapping = repair_experiment()

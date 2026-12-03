@@ -56,3 +56,31 @@ def test_report_checks_the_source_against_all_target_sentences(monkeypatch, case
     else:
         assert result['outcome'] == 'passed' and not result['findings']
     assert len(independent) == (2 if case == 'unverified' else 1)
+
+
+@pytest.mark.parametrize('relation', ['covered', 'uncertain'])
+def test_independent_review_gets_same_unit_measurement_hints_without_inferred_verdict(monkeypatch, relation):
+    source = 'Treatment B had the highest total biomass at 977.04 g tree⁻¹, 30.7% above the control.'
+    targets = [
+        '水湿土部分总生物量差异系基于固定根体积乘数得出。',
+        '另一试验的生物量为977.04 kg/株，比对照高30.7%。',
+        '处理B的总生物量最高，为977.04 g/株，比对照高30.7%。',
+        '未处理样地共有977.04个单位，生物量下降30.7%。',
+    ]
+    calls = []
+
+    def model(messages, **options):
+        packet = json.loads(messages[0]['content'].split('\n')[-1])
+        calls.append(packet)
+        assert packet['target_sentences'] == targets
+        if packet.get('measurement_target_ids') != [3] or relation == 'uncertain':
+            return dict(relation='uncertain', source_quote=source, evidence=[], reason='需要进一步核实。'), {}
+        return dict(relation='covered', source_quote=source, evidence=[dict(target_id=3, quote=targets[2])],
+                    reason='同一处理的总生物量和相对对照的增幅均对应。'), {}
+
+    monkeypatch.setattr(lint, 'request_json', model)
+    proof = lint._verify_abstract_counterpart(source, targets, {}, {})
+    if relation == 'covered':
+        assert proof is not None and proof['evidence'] == [dict(target_id=3, quote=targets[2])]
+    else:
+        assert proof is None and len(calls) == 2

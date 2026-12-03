@@ -289,6 +289,33 @@ def test_numeric_match_never_outweighs_metric_condition():
     assert n.retrieval_signals(d, right)[0] > n.retrieval_signals(d, wrong)[0]
 
 
+@pytest.mark.parametrize(('metric', 'unit', 'title', 'value', 'measured', 'continuation'), [
+    ('冬季景观质量评分', '分', '不同交播草坪的冬季景观质量比较', '4.23', '评分分别为4.23±0.06和1.57±0.06 分。', ''),
+    ('黑麦草幼苗密度', '株·dm⁻²', '交播后黑麦草幼苗密度', '5.28', '分别为8.78±0.42 和5.28±0.48 株·dm', '⁻ ²。'),
+])
+def test_retrieval_keeps_source_bound_result_despite_stronger_lexical_matches(metric, unit, title, value,
+                                                                            measured, continuation):
+    ir, _, structure = fixture()
+    model = n.source_model(ir)
+    model['navigation'] = {'version': 'test'}
+    model['sections']['exp']['title'] = title
+    structure['declarations'][0].update(metric=metric, unit=unit, number=value, condition='指定对照组')
+    template = dict(model['blocks'][-1], section_id='exp', block_type='Paragraph', page=8)
+    def block(node, text, **fields):
+        return {**template, 'source_node_id': node, 'block_id': node, 'text': text, **fields}
+    model['blocks'] = [block('other-1', metric + '在指定对照组的设置。'), block('other-2', metric + '在指定对照组的定义。'),
+                       block('filler-1', '其他结果。'), block('filler-2', '另有结果。'),
+                       block('bare', '该组的样本编号是' + value + '。'), block('source', measured),
+                       block('continued-unit', continuation)]
+    candidates, _ = n.retrieve_candidates(structure['declarations'], structure['mappings'], model, top_k=2)
+    primary = {row['source_node_id'] for row in candidates if row['is_primary']}
+    assert primary == {'other-1', 'other-2', 'source'}
+    if continuation:
+        model['blocks'][-1]['page'] = 9
+        candidates, _ = n.retrieve_candidates(structure['declarations'], structure['mappings'], model, top_k=2)
+        assert 'source' not in {row['source_node_id'] for row in candidates if row['is_primary']}
+
+
 def test_empty_scope_and_recall_metric():
     ir, facts, data = fixture()
     model = n.source_model(ir)
@@ -629,6 +656,17 @@ def test_identical_interval_bounds_merge_without_changing_raw_output():
     assert len(data['declarations']) == 2 and len(normalized['declarations']) == 1
     assert merged == [{'kept_id': 'd1', 'removed_id': 'd2', 'reason': 'identical_interval_source_and_scope'}]
     assert normalized['declarations'][0]['number'] == '18.2—21.4'
+
+
+def test_distinct_treatment_ranges_in_the_same_sentence_remain_separate():
+    _, _, data = fixture()
+    first = data['declarations'][0]
+    first.update(text='较单施修剪提高25%—35.8%，较单施施肥提高38.9%—53.8%。', number='25—35.8')
+    data['declarations'].append({**first, 'id': 'd2', 'number': '38.9—53.8'})
+    data['mappings'].append({**data['mappings'][0], 'declaration_id': 'd2'})
+    normalized, merged = n.merge_duplicate_ranges(data)
+    assert not merged
+    assert normalized == data
 
 
 def test_verifier_isolates_claim_inputs_and_preserves_other_claim_after_timeout():
