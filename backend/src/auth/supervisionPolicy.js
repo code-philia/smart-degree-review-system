@@ -10,7 +10,7 @@ function supervisionSessionAllowed(user, sessionId) {
     && sessionId.startsWith(SUPERVISION_SESSION_PREFIX);
 }
 
-function supervisionLoginRequest(req) {
+function supervisionJsonRequest(req) {
   try {
     const url = new URL(process.env.APP_PUBLIC_URL || '');
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password
@@ -21,4 +21,4 @@ function supervisionLoginRequest(req) {
 }
 
 const supervisionAttempts = require('./loginAttemptLimiter').createLoginAttempts();
-module.exports = { SUPERVISION_SESSION_PREFIX, isSupervisionAccount, supervisionSessionAllowed, supervisionLoginRequest, supervisionAttempts };
+module.exports = { SUPERVISION_SESSION_PREFIX, isSupervisionAccount, supervisionSessionAllowed, supervisionJsonRequest, supervisionAttempts };

@@ -4,7 +4,7 @@ import type { PaperLintReportSummary, PaperLintRule, PaperLintRunResponse } from
 export type SupervisionOwner = { id: string; username: string; display_name: string | null };
 export type SupervisionSummary = { users: number; reports: number; feedback: number; negative_feedback: number };
 export type SupervisionReportType = 'paper_lint' | 'normative' | 'duplication' | 'example';
-export type SupervisionReport = { id: string; report_type?: SupervisionReportType; type_label?: string; source_filename: string; created_at: string; owner: SupervisionOwner; summary: PaperLintReportSummary | null; unavailable?: boolean };
+export type SupervisionReport = { id: string; report_type?: SupervisionReportType; type_label?: string; source_filename: string; created_at: string; owner: SupervisionOwner; summary: PaperLintReportSummary | null; resolved: boolean; unavailable?: boolean };
 export type SupervisionReportDetail = { owner: SupervisionOwner } & (
   { report: PaperLintRunResponse; legacy?: never } |
   { report?: never; legacy: { id: string; report_type: SupervisionReportType; type_label: string; source_filename: string; created_at: string; original_text: string; saved_result: unknown; has_pdf: boolean } }
@@ -25,6 +25,8 @@ export const fetchSupervisionSummary = async (signal?: AbortSignal) =>
   (await apiClient.get<SupervisionSummary>('/supervision/summary', { signal })).data;
 export const fetchSupervisionReports = async (params: { page: number; q: string; type?: string; search_field?: string }, signal?: AbortSignal) =>
   (await apiClient.get<SupervisionPage<SupervisionReport>>('/supervision/reports', { params, signal })).data;
+export const saveSupervisionReportResolution = async (id: string, type: SupervisionReportType, resolved: boolean) =>
+  (await apiClient.put<{ resolved: boolean }>(`/supervision/reports/${encodeURIComponent(id)}/resolution`, { resolved }, { params: { type } })).data;
 export const fetchSupervisionFeedback = async (params: { page: number; q: string; type: string; value: string; search_field?: string }, signal?: AbortSignal) =>
   (await apiClient.get<SupervisionPage<SupervisionFeedback>>('/supervision/feedback', { params, signal })).data;
 export const fetchSupervisionReport = async (id: string, signal?: AbortSignal, type = 'paper_lint') =>

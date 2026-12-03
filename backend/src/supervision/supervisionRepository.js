@@ -50,14 +50,29 @@ async function listReports(query) {
   if (userId) { where.push('r.user_id=?'); values.push(userId); }
   const from = ` FROM (${reportIndex}) r` + ownerJoin + (where.length ? ' WHERE ' + where.join(' AND ') : '');
   const total = (await db.get('SELECT count(*) AS n' + from, values)).n;
-  const rows = await db.all('SELECT r.*,u.username,u.display_name' + from + ' ORDER BY r.created_at DESC,r.report_type,r.id DESC LIMIT ? OFFSET ?', [...values, page.page_size, page.offset]);
+  const rows = await db.all(
+    'SELECT r.*,u.username,u.display_name,(SELECT resolved FROM supervision_report_resolutions m WHERE m.report_type=r.report_type AND m.report_id=r.id) AS resolved'
+    + from + ' ORDER BY r.created_at DESC,r.report_type,r.id DESC LIMIT ? OFFSET ?',
+    [...values, page.page_size, page.offset],
+  );
   const items = await Promise.all(rows.map(async row => {
-    const base = { report_type: row.report_type, type_label: reportLabels[row.report_type], owner: owner(row) };
+    const base = { report_type: row.report_type, type_label: reportLabels[row.report_type], owner: owner(row), resolved: row.resolved === 1 };
     if (row.report_type !== 'paper_lint') return { ...base, id: row.id, source_filename: row.source_filename || '粘贴文本检测', created_at: row.created_at, summary: null };
     try { const source = await db.get('SELECT * FROM paper_lint_reports WHERE id=?', [row.id]); return { ...await reports.toPaperLintReport(source, { includeResult: false }), ...base }; }
-    catch { return { id: row.id, source_filename: row.source_filename, created_at: row.created_at, owner: owner(row), summary: null, unavailable: true }; }
+    catch { return { ...base, id: row.id, source_filename: row.source_filename, created_at: row.created_at, summary: null, unavailable: true }; }
   }));
   return { items, total, page: page.page, page_size: page.page_size };
+}
+
+async function setReportResolution(id, requestedType, resolved) {
+  const type = reportType(requestedType);
+  const result = await db.run(
+    `INSERT INTO supervision_report_resolutions (report_type, report_id, resolved)
+     SELECT ?, id, ? FROM ${reportTables[type]} WHERE id=?
+     ON CONFLICT (report_type, report_id) DO UPDATE SET resolved=excluded.resolved`,
+    [type, Number(resolved), id],
+  );
+  return result.changes > 0;
 }
 
 async function reportOwner(id) {
@@ -132,4 +147,4 @@ async function listFeedback(query) {
   return { items, total, page: page.page, page_size: page.page_size };
 }
 
-module.exports = { summary, listReports, listFeedback, reportDetail, reportPdf };
+module.exports = { summary, listReports, listFeedback, reportDetail, reportPdf, setReportResolution };

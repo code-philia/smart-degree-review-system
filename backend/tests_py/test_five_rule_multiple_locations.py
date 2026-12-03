@@ -469,6 +469,29 @@ class MultipleViolationLocationsTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(result['findings'], [])
 
+    def test_rule_28_reads_large_chapter_heading_after_tiny_duplicate_prefix(self):
+        lines = [line(1, '目录', 40)]
+        for logical, numeral in enumerate('一二三四五六', 1):
+            title = f'第{logical}章 测试章节{logical}'
+            shown = 12 if logical == 5 else logical
+            physical = logical + 2
+            lines.append(line(1, f'{title}........{shown}', 80 + logical * 20))
+            if logical in (2, 5):
+                prefix = f'第{numeral}章 '
+                text = prefix + title
+                lines.append(Line(physical, text, (70, 124, 500, 142), 600, 800,
+                                  ((0, len(prefix), 0.96), (len(prefix), len(text), 16.0))))
+            else:
+                lines.append(line(physical, title, 125))
+            lines.append(line(physical, str(logical), 749, 302))
+        lines.append(Line(2, '第2章 测试章节2', (150, 210, 300, 220), 600, 800))
+
+        result = detect_lines(lines, [28])['28']
+
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([(finding['token'], finding['actual_page']) for finding in result['findings']],
+                         [('12', 5)])
+
     def test_rule_28_ignores_corrupted_oversized_text_bbox(self):
         lines = [line(1, '目录', 40)]
         for logical in range(1, 9):

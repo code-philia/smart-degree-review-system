@@ -1,7 +1,8 @@
 """Six native-text checks over the shared Paper Model / Paper IR. No network."""
 import re
 from statistics import median
-from .structure import CONCLUSION_COMPOSITE_TITLES, abstract_sections, section_display_name, _contents_page
+from .structure import (CONCLUSION_COMPOSITE_TITLES, abstract_sections, section_display_name,
+                        strip_duplicate_chapter_prefix, _contents_page)
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
 _CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
@@ -390,11 +391,23 @@ def core_parts(ir, *, abstracts=None):
     abstracts = current_abstract_sections(ir, visual_rows) if abstracts is None else abstracts
     profile = ir.get('metadata', {}).get('document_admission', {}).get('structure', {}).get('profile', 'chinese-thesis')
     texts = [compact(text) for _, _, text, _ in visual_rows]
-    intro_pages = [page for page, _, text, _ in visual_rows if _INTRO.fullmatch(_CHAPTER.sub('', compact(text)))]
+    def chapter_title(text):
+        return _CHAPTER.sub('', strip_duplicate_chapter_prefix(compact(text)))
+
+    introductions = [(page, box) for page, box, text, _ in visual_rows
+                     if _INTRO.fullmatch(chapter_title(text))]
     toc_pages = [page for page, _, text, _ in visual_rows if re.search(r'(?:\.\s*){3,}\s*\d+\s*$', text)]
-    body_start = max(max(toc_pages, default=-1)+1, min(intro_pages, default=0))
-    body_end = min((page for page,_,text,node in visual_rows if page >= body_start and node['kind'] == 'Heading' and (_CONCLUSION.fullmatch(_CHAPTER.sub('',compact(text))) or compact(text) in {'参考文献','references','bibliography'})), default=len(ir['layout']['pages']))
-    headings = [_CHAPTER.sub('', text) for text in texts]
+    intro_page = min((page for page, _ in introductions), default=0)
+    intro_height = max((box[3] - box[1] for page, box in introductions if page == intro_page), default=0)
+    body_start = max(max(toc_pages, default=-1) + 1, intro_page)
+    # An organization diagram can contain a numbered label identical to the
+    # final chapter title. Its smaller lettering cannot close the body scope.
+    body_end = min((page for page, box, text, node in visual_rows
+                    if page >= body_start and node['kind'] == 'Heading' and
+                    (compact(text) in {'参考文献', 'references', 'bibliography'} or
+                     (_CONCLUSION.fullmatch(chapter_title(text)) and box[3] - box[1] >= intro_height * .88))),
+                   default=len(ir['layout']['pages']))
+    headings = [chapter_title(text) for text in texts]
     kinds = {node['kind'] for node in ir['nodes']}
     declarations = set().union(*_declaration_titles(ir, visual_rows).values())
     by_id = {node['id']: node for node in ir['nodes']}
@@ -408,8 +421,8 @@ def core_parts(ir, *, abstracts=None):
         '目录': 'ToC' in kinds or any(t in {'目录', '目次', 'contents', 'tableofcontents'} for t in texts),
         '引言': any(_INTRO.fullmatch(text) for text in headings),
         '主体': any(node['kind'] == 'Section' and node['attrs'].get('level', 1) == 1 and
-                    any(child['kind'] == 'Heading' and any(body_start <= (_source(span) or {}).get('page_index', -1) < body_end for span in child['provenance']) and not _INTRO.fullmatch(_CHAPTER.sub('', compact(child['text']))) and
-                        not _CONCLUSION.fullmatch(_CHAPTER.sub('', compact(child['text'])))
+                    any(child['kind'] == 'Heading' and any(body_start <= (_source(span) or {}).get('page_index', -1) < body_end for span in child['provenance']) and not _INTRO.fullmatch(chapter_title(child['text'])) and
+                        not _CONCLUSION.fullmatch(chapter_title(child['text']))
                         for child in (by_id[nid] for nid in node['children'])) for node in ir['nodes']),
         '结论': any(_CONCLUSION.fullmatch(text) for text in headings),
         '参考文献': 'Bibliography' in kinds,

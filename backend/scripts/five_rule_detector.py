@@ -39,6 +39,7 @@ _BARE_EN_FORMULA_REFERENCE = re.compile(r'\b(?:equations?|eqs?\.?)[\s:：]*(\d+(
 _DISPLAY_FORMULA = re.compile(r'^[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]$', re.I)
 _DISPLAY_FORMULA_TAIL = re.compile(r'[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]\s*$', re.I)
 _TOC_ENTRY = re.compile(r'^\s*(.+?)(?:(?:\.\s*){2,}|…{2,}|⋯{2,}|·{2,})[\s\u2060]*(\d{1,4})\s*$')
+_TOC_CHAPTER_PREFIX = re.compile(r'第\s*[一二三四五六七八九十百\d]+\s*章\s*')
 _TOC_HEADING = re.compile(r'^(?:第\s*[一二三四五六七八九十\d]+\s*章|[1-9]\d*(?:[.．]\d+)*(?=\s|[\u4e00-\u9fff])|chapter\s+[1-9]\d*|致谢|参考文献|附录|acknowledg(?:e)?ments?|references|bibliography|学术论文|科研成果|研究成果|攻读.{0,20}期间|发表.{0,12}论文|个人简历|作者简介|publications?|research\s+(?:outputs?|achievements?))', re.I)
 _REF_LABEL = re.compile(r'^\s*[\[［](\d+)[\]］]')
 _ACADEMIC_OUTPUT_HEADING = re.compile(
@@ -791,6 +792,16 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
     return _result(missing_targets), _result(uncited)
 
 
+def _toc_heading_text(line: Line) -> str:
+    prefix = _TOC_CHAPTER_PREFIX.match(line.text)
+    if prefix and _TOC_CHAPTER_PREFIX.match(line.text, prefix.end()):
+        # Some PDFs store a tiny duplicate chapter label before the visible heading.
+        ratio = _marker_size_ratio(line, prefix)
+        if ratio is not None and ratio <= .2:
+            return line.text[prefix.end():]
+    return line.text
+
+
 def _heading_candidates(body: list[Line]) -> dict[str, dict[int, float]]:
     by_page = defaultdict(list)
     for line in body:
@@ -804,20 +815,21 @@ def _heading_candidates(body: list[Line]) -> dict[str, dict[int, float]]:
         for i, line in enumerate(page_lines):
             if line.bbox[1] > line.page_height * .9 or re.match(r'^\s*§', line.text):
                 continue
+            heading_text = _toc_heading_text(line)
             for width in (1, 2, 3):
                 seq = page_lines[i:i + width]
                 if len(seq) != width or any(seq[j].bbox[1] - seq[j - 1].bbox[1] > 45 for j in range(1, len(seq))):
                     break
                 if any(not _compact(item.text) for item in seq):
                     continue  # math glyphs or ornament marks cannot extend a heading
-                chapter_like = re.match(r'^\s*(?:第\s*[\d一二三四五六七八九十]+\s*章|\d+\s+)', line.text)
+                chapter_like = re.match(r'^\s*(?:第\s*[\d一二三四五六七八九十]+\s*章|\d+\s+)', heading_text)
                 title_height = max(item.bbox[3] - item.bbox[1] for item in seq)
                 if title_height > typical_height * 2.5:
                     continue  # corrupted merged text boxes are not reliable headings
                 if chapter_like and line.bbox[1] > line.page_height * .28:
                     if title_height < typical_height * 1.2:
                         continue
-                key = _compact(''.join(item.text for item in seq))
+                key = _compact(heading_text + ''.join(item.text for item in seq[1:]))
                 if 2 <= len(key) <= 110:
                     score = title_height / max(typical_height, 1) + (0.25 if chapter_like and line.bbox[1] < line.page_height * .28 else 0)
                     scores = candidates.setdefault(key, {})

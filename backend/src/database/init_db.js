@@ -219,6 +219,13 @@ async function initializeDatabase(options = {}) {
        ON paper_lint_reports (user_id, created_at DESC);`,
     );
 
+    await runStatement(database, `CREATE TABLE IF NOT EXISTS supervision_report_resolutions (
+      report_type TEXT NOT NULL CHECK (report_type IN ('paper_lint', 'normative', 'duplication', 'example')),
+      report_id TEXT NOT NULL,
+      resolved INTEGER NOT NULL CHECK (resolved IN (0, 1)),
+      PRIMARY KEY (report_type, report_id)
+    );`);
+
     await runStatement(database, `CREATE TABLE IF NOT EXISTS archive_scan_jobs (
       id TEXT PRIMARY KEY, created_by TEXT NOT NULL, selected_rule_ids_json TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),

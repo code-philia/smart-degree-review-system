@@ -5,7 +5,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } fr
 import { PaperLintWorkspace } from '../components/paperLint/Workspace';
 import { flattenPaperLintFindings } from '../components/paperLint/model';
 import { formatChinaDateTime } from '../utils/dateTime';
-import { fetchSupervisionFeedback, fetchSupervisionReport, fetchSupervisionReports, fetchSupervisionRules, type SupervisionFeedback, type SupervisionReportDetail, type SupervisionPage, type SupervisionReport } from '../api/supervision';
+import { fetchSupervisionFeedback, fetchSupervisionReport, fetchSupervisionReports, fetchSupervisionRules, saveSupervisionReportResolution, type SupervisionFeedback, type SupervisionReportDetail, type SupervisionPage, type SupervisionReport } from '../api/supervision';
 import type { PaperLintRule } from '../api/paperLint';
 import type { SupervisionOutlet } from './SupervisionShell';
 
@@ -28,6 +28,30 @@ function Owner({ username, name }: { username: string; name?: string | null }) {
 }
 function reportLink(report: SupervisionReport) { return `/admin/reports/${encodeURIComponent(report.id)}` + (report.report_type && report.report_type !== 'paper_lint' ? `?type=${report.report_type}` : ''); }
 
+function ReportResolution({ report, onSaved }: { report: SupervisionReport; onSaved: (resolved: boolean) => void }) {
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function save(resolved: boolean) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      const saved = await saveSupervisionReportResolution(report.id, report.report_type ?? 'paper_lint', resolved);
+      onSaved(saved.resolved);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <>
+    <label className="sup-resolution-control" aria-busy={saving}>
+      <input type="checkbox" aria-label={`${report.source_filename} 已修复`} checked={report.resolved === true}
+        disabled={saving} onChange={event => void save(event.target.checked)} />
+    </label>
+    {failed ? <span className="sup-resolution-error" role="status">保存失败，请重试</span> : null}
+  </>;
+}
+
 export function SupervisionReportsPage() {
   const { refreshKey } = useOutletContext<SupervisionOutlet>();
   const search = useSearchQuery(); const [page, setPage] = useState(1), [type, setType] = useState('all'), [field, setField] = useState('filename');
@@ -41,9 +65,13 @@ export function SupervisionReportsPage() {
   }, [page, search.query, type, field, refreshKey]);
   return <section className="sup-panel"><div className="sup-panel-heading"><div><h1>全部报告</h1><p>查看各用户已保存的检测结果与论文原文</p></div><span className="sup-total-badge">{data?.total ?? '—'} 份报告</span></div>
     <div className="sup-toolbar"><div className="sup-search"><select aria-label="报告搜索类别" value={field} onChange={event => setField(event.target.value)}><option value="filename">论文名称</option><option value="display_name">用户姓名</option><option value="username">用户账号</option><option value="report_id">报告编号</option></select><Search size={17} /><input type="search" aria-label="搜索报告" placeholder="输入搜索内容" value={search.draft} maxLength={200} onChange={event => search.setDraft(event.target.value)} /></div><select aria-label="报告类型" value={type} onChange={event => setType(event.target.value)}><option value="all">全部报告类型</option><option value="paper_lint">论文规范检测</option><option value="normative">早期规范检测</option><option value="duplication">查重检测</option><option value="example">示例规则检测</option></select><span className="sup-toolbar-note"><ShieldCheck size={14} />查看全部用户记录</span></div>
-    <div className="sup-table-scroll"><table className="sup-table" aria-label="全部用户检测报告" aria-busy={loading}><thead><tr><th>论文 / 报告</th><th>所属用户</th><th>检测结果</th><th>检测时间</th><th><span className="sup-sr-only">操作</span></th></tr></thead><tbody>
-      <StateRow columns={5} loading={loading} error={error} empty={!data?.items.length} />
-      {!loading && !error ? data?.items.map(report => <tr key={`${report.report_type}:${report.id}`}><td><Link className="sup-document" to={reportLink(report)}><span className="sup-document-icon"><Files size={19} /></span><span>{report.source_filename}<small className="sup-report-kind">{report.type_label || '论文规范检测'}</small></span></Link></td><td><Owner username={report.owner.username} name={report.owner.display_name} /></td><td>{report.summary ? report.summary.rule_count===0 ? <span className="sup-pill neutral">暂无可展示的检测结果。</span> : report.summary.finding_count ? <div className="sup-findings-count"><strong>{report.summary.finding_count} 项问题</strong><span>{report.summary.error_finding_count ? <i className="sup-level error">严重 {report.summary.error_finding_count}</i> : null}{report.summary.warning_finding_count ? <i className="sup-level warning">警告 {report.summary.warning_finding_count}</i> : null}{report.summary.info_finding_count ? <i className="sup-level info">提示 {report.summary.info_finding_count}</i> : null}</span></div> : <span className="sup-pill positive">无告警记录</span> : <span className="sup-pill neutral">{report.report_type && report.report_type !== 'paper_lint' ? '查看已保存结果' : '报告数据待核查'}</span>}</td><td><time className="sup-date">{time(report.created_at)}</time></td><td><Link className="sup-row-action" to={reportLink(report)}>查看报告<ArrowUpRight size={15} /></Link></td></tr>) : null}
+    <div className="sup-table-scroll"><table className="sup-table sup-reports-table" aria-label="全部用户检测报告" aria-busy={loading}><thead><tr><th>论文 / 报告</th><th>所属用户</th><th>检测结果</th><th>检测时间</th><th><span className="sup-sr-only">操作</span></th><th scope="col" className="sup-resolution-column">已修复</th></tr></thead><tbody>
+      <StateRow columns={6} loading={loading} error={error} empty={!data?.items.length} />
+      {!loading && !error ? data?.items.map(report => <tr key={`${report.report_type}:${report.id}`}><td><Link className="sup-document" to={reportLink(report)}><span className="sup-document-icon"><Files size={19} /></span><span>{report.source_filename}<small className="sup-report-kind">{report.type_label || '论文规范检测'}</small></span></Link></td><td><Owner username={report.owner.username} name={report.owner.display_name} /></td><td>{report.summary ? report.summary.rule_count===0 ? <span className="sup-pill neutral">暂无可展示的检测结果。</span> : report.summary.finding_count ? <div className="sup-findings-count"><strong>{report.summary.finding_count} 项问题</strong><span>{report.summary.error_finding_count ? <i className="sup-level error">严重 {report.summary.error_finding_count}</i> : null}{report.summary.warning_finding_count ? <i className="sup-level warning">警告 {report.summary.warning_finding_count}</i> : null}{report.summary.info_finding_count ? <i className="sup-level info">提示 {report.summary.info_finding_count}</i> : null}</span></div> : <span className="sup-pill positive">无告警记录</span> : <span className="sup-pill neutral">{report.report_type && report.report_type !== 'paper_lint' ? '查看已保存结果' : '报告数据待核查'}</span>}</td><td><time className="sup-date">{time(report.created_at)}</time></td><td><Link className="sup-row-action" to={reportLink(report)}>查看报告<ArrowUpRight size={15} /></Link></td>
+        <td className="sup-resolution-column"><ReportResolution report={report} onSaved={resolved => {
+          setData(current => current && { ...current, items: current.items.map(item =>
+            item.id === report.id && item.report_type === report.report_type ? { ...item, resolved } : item) });
+        }} /></td></tr>) : null}
     </tbody></table></div><Pagination page={page} total={data?.total ?? 0} pageSize={data?.page_size ?? 20} onPage={setPage} />
   </section>;
 }

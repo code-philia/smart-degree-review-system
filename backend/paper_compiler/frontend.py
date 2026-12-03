@@ -11,6 +11,7 @@ from .citations import attach_citations
 from .contracts import SCHEMA_VERSION, MODEL_VERSION, validate_ir
 from .llm import ModelError
 from .document_admission import assert_paper_pages
+from .structure import _contents_page
 
 FRONTEND_VERSION='pdf-source-frontend/1.7'
 BIB_HEADING=re.compile(r'^(?:参考文献|參考文獻|References|Bibliography)\s*$',re.I)
@@ -68,8 +69,87 @@ def _observe(pdf):
                 if not rect.is_empty:images.append(list(rect))
             pages.append({'page_index':index,'width':width,'height':height,'rotation':rotation,
                 'printed_page_label':label,'lines':lines,'images':images,'text_status':'observed' if lines else 'unknown'})
+        _recover_unmapped_headings(document, pages)
     return pages
 
+
+def _recover_unmapped_headings(document, pages):
+    """Read a damaged section title from matching evidence within its own page."""
+    unusable_cmaps = {}
+    for source_page, page in zip(document, pages):
+        width, height = page['width'], page['height']
+        lines = page['lines']
+        first_body = next((index for index, line in enumerate(lines)
+                           if line['bbox'][1] >= height * .12), None)
+        if first_body is None or first_body == 0:
+            continue
+        title = lines[first_body]
+        x0, y0, x1, _ = title['bbox']
+        encoded = re.sub(r'\s+', '', title['text'])
+        if (not encoded or re.search(r'[\u3400-\u9fff]', encoded)
+                or y0 >= height * .23 or abs((x0 + x1) / 2 - width / 2) > width * .07):
+            continue
+        # An explicit empty map leaves glyphs visible in the PDF without the
+        # character values needed for structure recognition.
+        page_fonts = {}
+        for xref, _, _, name, *_ in source_page.get_fonts():
+            if xref not in unusable_cmaps:
+                kind, ref = document.xref_get_key(xref, 'ToUnicode')
+                cmap = (document.xref_stream(int(ref.split()[0])) or b'') if kind == 'xref' else b''
+                unusable_cmaps[xref] = (b'begincmap' in cmap and b'endcmap' in cmap
+                                       and not re.search(rb'beginbf(?:char|range)\b', cmap))
+            page_fonts.setdefault(name.split('+', 1)[-1], []).append(unusable_cmaps[xref])
+        unmapped = {name for name, maps in page_fonts.items() if all(maps)}
+        if sum(char['font'] in unmapped and bool(char['text'].strip())
+               for char in title['chars']) < len(encoded) * .7:
+            continue
+
+        following = lines[first_body + 1:]
+        if not following:
+            continue
+        body_size = statistics.median(line['font_size'] for line in following)
+        if title['font_size'] < body_size * 1.2:
+            continue
+        candidates = []
+        for header in lines[:first_body]:
+            hx, hy, _, _ = header['bbox']
+            label = re.sub(r'\s+', '', header['text'])
+            if (hx < width * .48 or hy < height * .055
+                    or header['font_size'] > title['font_size'] * .75
+                    or not re.search(r'[\u3400-\u9fff]', label)
+                    or abs(len(label) - len(encoded)) > 1):
+                continue
+            if _corroborates_unmapped_heading(label, page, following, len(pages)):
+                candidates.append((label, header['id']))
+        if len(candidates) == 1:
+            label, header_id = candidates[0]
+            title['recovered_heading'] = {'raw_text': title['text'], 'label_line_id': header_id}
+            title['text'] = label
+
+
+def _corroborates_unmapped_heading(label, page, following, page_count):
+    texts = [line['text'].strip() for line in following]
+    body = '\n'.join(texts)
+    opening = texts[:24]
+    entries = [int(match[1]) for text in opening
+               if (match := re.match(r'^[\[［](\d+)[\]］]', text))]
+    if label in {'摘要', '中文摘要'}:
+        return (len(re.findall(r'[\u3400-\u9fff]', body)) >= 80
+                and any(re.match(r'^\s*关\s*键\s*[词字]\s*[:：]\s*\S', text) for text in texts))
+    if label in {'目录', '目次'}:
+        return _contents_page({**page, 'lines': following})
+    if label in {'参考文献', '參考文獻'}:
+        return (entries[:3] == [1, 2, 3]
+                and sum(bool(re.search(r'\b(?:18|19|20)\d{2}\b', text)) for text in opening) >= 2)
+    if label in {'学术论文和科研成果目录', '学术论文与科研成果目录', '学术论文及科研成果目录'}:
+        return (page['page_index'] >= page_count * .75 and entries[:1] == [1]
+                and bool(re.search(r'发表|会议|期刊|专利|\b(?:18|19|20)\d{2}\b', body)))
+    chapter = re.fullmatch(r'第(\d{1,3})章[\u3400-\u9fffA-Za-z0-9、（）()]{2,40}', label)
+    if chapter:
+        return (any(re.match(rf'^{chapter[1]}[.．]\s*1', text) for text in opening[:4])
+                and len(re.findall(r'[\u3400-\u9fff]', body)) >= 80
+                and bool(re.search(r'[。！？]', body)))
+    return False
 
 
 def _is_bibliography_heading(text):

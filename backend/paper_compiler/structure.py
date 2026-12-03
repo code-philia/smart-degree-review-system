@@ -6,13 +6,21 @@ from statistics import median
 _NUMBER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+[章篇节]|chapter\s*\d+|[ivxlcdm]+\.\s*|\d+(?:[.．]\d+)*[.．、]?)[\s:：-]*', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+contextualization)?)$', re.I)
 CONCLUSION_COMPOSITE_TITLES = (
-    r'(?:(?:研究)?结论[与和及]相关建议|'
+    r'(?:讨论[与和及]总结|(?:研究)?结论[与和及]相关建议|'
     r'(?:主要|研究)?结论[、及与和](?:主要)?创新点[与和及](?:未来)?展望)'
 )
 _CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|研究展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _BODY = re.compile(r'^(?:相关工作|研究方法|方法|实验(?:评估|结果|分析)?|结果(?:与讨论)?|背景|related\s+work|background|methods?|methodology|experiments?(?:\s+and\s+evaluation)?|evaluation|results?(?:\s+and\s+discussion)?|discussion)$', re.I)
 _LEADER = re.compile(r'(?:\.\s*){3,}|…|·{3,}')
 _BARE_CHAPTER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+)$', re.I)
+
+
+def strip_duplicate_chapter_prefix(text):
+    """Keep a single chapter prefix when the PDF repeats the chapter label."""
+    chapter = re.match(r'^第\s*[一二三四五六七八九十百\d\s]+章[\s:：-]*', text)
+    if chapter and re.match(r'第\s*[一二三四五六七八九十百\d\s]+章', text[chapter.end():]):
+        return text[chapter.end():]
+    return text
 
 
 def section_display_name(name, profile):
@@ -345,7 +353,7 @@ def assess_structure(pages, identity):
     compact = lambda text: re.sub(r'\s+', '', text).lower()
     contents_pages = {index for index, page in enumerate(pages) if _contents_page(page)}
     def heading_text(text):
-        value = _NUMBER.sub('', text).strip()
+        value = _NUMBER.sub('', strip_duplicate_chapter_prefix(text)).strip()
         return re.sub(r'\s+', '', value) if re.search(r'[\u3400-\u9fff]', value) else value
     source_rows = [(order, index, text) for order, (index, text) in enumerate(rows) if index not in contents_pages]
     headings = [(order, index, text, heading_text(text)) for order, index, text in source_rows

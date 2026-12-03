@@ -4,7 +4,7 @@ const { parseCookies, requireAuth } = require('./authMiddleware');
 const jaccount = require('./jaccountService');
 const { ADMIN_ROLES, campusOnlyAuth, privateAdminRequest, sessionAllowed } = require('./loginPolicy');
 const { trialUserAllowed, trialLoginRequest, trialAttempts } = require('./trialLoginPolicy');
-const { isSupervisionAccount, supervisionLoginRequest, supervisionAttempts } = require('./supervisionPolicy');
+const { isSupervisionAccount, supervisionJsonRequest, supervisionAttempts } = require('./supervisionPolicy');
 const { normalizeEmail, notificationEmail, fixedNotificationEmail, campusIdentity } = require('../notifications/emailPolicy');
 const { mailConfig } = require('../notifications/mailConfig');
 const { run } = require('../database');
@@ -26,7 +26,7 @@ const campusCookieOptions = { ...cookieOptions, path: '/api/auth/jaccount' };
 router.post('/supervision-login', async (req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
   try {
-    if (!supervisionLoginRequest(req)) return res.status(403).json({ code: 403, message: '请从本站管理员登录页登录' });
+    if (!supervisionJsonRequest(req)) return res.status(403).json({ code: 403, message: '请从本站管理员登录页登录' });
     const retryAfter = supervisionAttempts.consume(req);
     if (retryAfter) {
       res.set('Retry-After', String(retryAfter));

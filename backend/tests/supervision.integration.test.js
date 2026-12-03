@@ -109,6 +109,35 @@ describe('owner supervision access',()=>{
     expect(JSON.stringify(first.body)).not.toContain('source_pdf_path');
     expect(JSON.stringify(first.body)).not.toContain('password_hash');
   });
+  it('persists a supervision resolution mark separately from saved user reports and feedback', async () => {
+    await db.run("INSERT INTO normative_detection_tasks(id,user_id,status,source_type,original_text,rule_snapshot_json,issues_json,severity_counts_json) VALUES ('report-a','student01','completed','paste','历史原文','[]','[]','{}')");
+    const report = await db.get("SELECT * FROM paper_lint_reports WHERE id='report-a'");
+    const feedback = await db.get("SELECT * FROM paper_lint_finding_feedback WHERE id='finding-no'");
+    const pdf = await fs.readFile(path.join(directory,'report-a.pdf'));
+    const endpoint = '/api/supervision/reports/report-a/resolution';
+    const getStatus = async () => Object.fromEntries(
+      (await auth('get','/api/supervision/reports?search_field=report_id&q=report-a').expect(200))
+        .body.items.map(item => [item.report_type,item.resolved])
+    );
+    expect(await getStatus()).toEqual({paper_lint:false,normative:false});
+    await auth('put',endpoint).send({resolved:true}).expect(200,{resolved:true});
+    await auth('put',endpoint).send({resolved:true}).expect(200,{resolved:true});
+    expect(await getStatus()).toEqual({paper_lint:true,normative:false});
+    await auth('put',endpoint+'?type=normative').send({resolved:true}).expect(200,{resolved:true});
+    await auth('put',endpoint).send({resolved:false}).expect(200,{resolved:false});
+    expect(await getStatus()).toEqual({paper_lint:false,normative:true});
+    expect(await db.get("SELECT * FROM paper_lint_reports WHERE id='report-a'")).toEqual(report);
+    expect(await db.get("SELECT * FROM paper_lint_finding_feedback WHERE id='finding-no'")).toEqual(feedback);
+    expect(await fs.readFile(path.join(directory,'report-a.pdf'))).toEqual(pdf);
+  });
+  it('restricts report resolution to valid same-origin supervision requests',async()=>{
+    const endpoint = '/api/supervision/reports/report-a/resolution';
+    await auth('put',endpoint,'trial:school').send({resolved:true}).expect(403);
+    await auth('put',endpoint).set('Origin','https://elsewhere.example').send({resolved:true}).expect(403);
+    await auth('put',endpoint).send({resolved:'true'}).expect(400);
+    await auth('put',endpoint+'?type=unknown').send({resolved:true}).expect(400);
+    await auth('put','/api/supervision/reports/missing/resolution').send({resolved:true}).expect(404);
+  });
   it('searches filenames and users, treating SQL-like input as literal text',async()=>{
     await auth('get','/api/supervision/reports?search_field=display_name&q='+encodeURIComponent('学生甲')).expect(200).expect(({body})=>expect(body.items.map(r=>r.id)).toEqual(['report-a']));
     await auth('get','/api/supervision/reports?q='+encodeURIComponent("' OR 1=1 --")).expect(200).expect(({body})=>expect(body.total).toBe(0));
