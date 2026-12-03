@@ -1,6 +1,8 @@
+from copy import deepcopy
 from pathlib import Path
 import sys
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parent)]
+import pytest
 from paper_compiler.local_checks import detect_ir
 from test_fast_local_checks import sample_ir
 
@@ -29,3 +31,27 @@ def test_missing_type_keeps_accurate_reason_and_uses_same_advisory():
 
 def test_valid_type_remains_unflagged():
     assert finding('[J]')==[]
+
+
+@pytest.mark.parametrize('marker', ['[EB/O\nL]', '［E\r\n  B/OL］'])
+def test_valid_type_marker_wrapped_within_one_entry_remains_unflagged(marker):
+    assert finding(marker) == []
+
+
+@pytest.mark.parametrize('marker', ['[E\nX/OL]', '[EB/O\nQ]', '[EB/O L]', '[EB/O\n\nL]'])
+def test_wrapped_or_spaced_marker_without_a_valid_code_is_still_flagged(marker):
+    result = finding(marker)
+    assert len(result) == 1
+    assert result[0]['message'] == '缺少完整的方括号文献类型标记'
+
+
+def test_marker_fragments_from_distinct_references_are_not_combined():
+    ir = sample_ir()
+    first = next(node for node in ir['nodes'] if node['id'] == 'ref1')
+    first['text'] = 'WANG A. Conference paper, 2020[EB/O'
+    second = deepcopy(first)
+    second.update(id='ref2', text='L]. Another distinct conference paper, 2021.')
+    ir['nodes'].append(second)
+    next(node for node in ir['nodes'] if node['id'] == 'bibliography')['children'].append('ref2')
+
+    assert [item['node_id'] for item in detect_ir(ir, [31])['31']['findings']] == ['ref1', 'ref2']

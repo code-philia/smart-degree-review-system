@@ -82,7 +82,8 @@ class FastLocalChecksTests(unittest.TestCase):
 
     def test_conclusion_accepts_composite_chapter_titles(self):
         node = next(n for n in self.ir['nodes'] if n['id'] == 'conclusion-heading')
-        for heading in ('第三章 研究结论与相关建议', '第 3 章 主要结论、创新点与展望'):
+        for heading in ('第三章 研究结论与相关建议', '第 3 章 主要结论、创新点与展望',
+                        '第3章 全文讨论与结论'):
             with self.subTest(heading=heading):
                 node['text'] = heading
                 self.assertEqual(self.check(self.ir, [34])['34']['findings'], [])

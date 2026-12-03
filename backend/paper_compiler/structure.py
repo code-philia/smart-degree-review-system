@@ -3,13 +3,14 @@ import re
 import unicodedata
 from statistics import median
 
-_NUMBER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+[章篇节]|chapter\s*\d+|[ivxlcdm]+\.\s*|\d+(?:[.．]\d+)*[.．、]?)[\s:：-]*', re.I)
-_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+contextualization)?)$', re.I)
+_NUMBER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+[章篇节]|chapter\s*\d+(?:[.．](?!\d))?|[ivxlcdm]+\.\s*|\d+(?:[.．]\d+)*[.．、]?)[\s:：-]*', re.I)
+_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:contextualization|thesis\s+overview))?)$', re.I)
 CONCLUSION_COMPOSITE_TITLES = (
     r'(?:讨论[与和及]总结|(?:研究)?结论[与和及]相关建议|'
+    r'(?:全文)?讨论[与和及]结论|'
     r'(?:主要|研究)?结论[、及与和](?:主要)?创新点[与和及](?:未来)?展望)'
 )
-_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|研究展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
+_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|研究展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _BODY = re.compile(r'^(?:相关工作|研究方法|方法|实验(?:评估|结果|分析)?|结果(?:与讨论)?|背景|related\s+work|background|methods?|methodology|experiments?(?:\s+and\s+evaluation)?|evaluation|results?(?:\s+and\s+discussion)?|discussion)$', re.I)
 _LEADER = re.compile(r'(?:\.\s*){3,}|…|·{3,}')
 _BARE_CHAPTER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+)$', re.I)
@@ -45,6 +46,7 @@ def _section_key(text):
 
 def _rows(page, *, with_source=False):
     lines = page.get('lines', [])
+    normal_size = median([line['font_size'] for line in lines if line.get('font_size', 0) > 0] or [0])
     values = []
     for index, line in enumerate(lines):
         text = line['text'].strip()
@@ -60,7 +62,13 @@ def _rows(page, *, with_source=False):
                 same_row = (abs(a[1] - b[1]) <= max(3, size * .3, other_size * .3)
                             and 0 <= b[0] - a[2] <= 150)
                 next_row = 0 <= b[1] - a[3] <= max(24, size * 1.6)
-                if peer_style and (same_row or next_row) and not _LEADER.search(other):
+                # Some English thesis designs print the chapter number above
+                # a larger title. Both must stand out from the page's prose.
+                stacked_english_title = (text.lower().startswith('chapter') and normal_size
+                                         and size > normal_size * 1.3 and size <= other_size <= size * 1.35
+                                         and abs(a[0] - b[0]) <= size * .3
+                                         and 0 < b[1] - a[3] <= size * 2.25)
+                if ((peer_style and (same_row or next_row)) or stacked_english_title) and not _LEADER.search(other):
                     text += ' ' + other
                     break
         if text:

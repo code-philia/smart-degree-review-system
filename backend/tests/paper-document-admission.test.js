@@ -50,7 +50,19 @@ it('keeps a malformed rejection payload from bypassing the severe blocked report
   expect(result.rule_runs[0].findings[0].suggestion).toContain('核心章节');
 });
 
-it.skipIf(process.platform === 'win32').each(['rejected', 'broken', 'crashed', 'stale', 'identity-only', 'truncated-proof', 'incomplete-proof', 'structure'])('blocks all detectors and records one severe document finding when admission is %s', async mode => {
+it('shows one severe language-gate card with a supported-language correction and skipped rules', () => {
+  const selected = ['sjtu_rule_18', 'abstract_numeric_consistency_check'];
+  const result = documentRejectionResult({ status: 'rejected', stage: 'language',
+    reason_code: 'unsupported_thesis_language', reason: '该论文不是中文或英文的学位论文' }, selected);
+  expect(result.rule_runs).toEqual([expect.objectContaining({
+    rule_id: 'document_type_check', severity: 'error',
+    findings: [expect.objectContaining({ severity: 'error', message: '该论文不是中文或英文的学位论文' })],
+  })]);
+  expect(result.summary).toMatchObject({ rule_count: 0, completed_rule_count: 0, error_finding_count: 1 });
+  expect(result.document_validation.skipped_rule_ids).toEqual(selected);
+});
+
+it.skipIf(process.platform === 'win32').each(['rejected', 'broken', 'crashed', 'stale', 'identity-only', 'truncated-proof', 'incomplete-proof', 'structure', 'language'])('blocks all detectors and records one severe document finding when admission is %s', async mode => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'paper-admission-test-'));
   const worker = path.join(directory, 'worker');
   const calls = path.join(directory, 'calls');
@@ -59,6 +71,12 @@ const fs=require('fs'),crypto=require('crypto');
 const args=process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');
 if(args[0].endsWith('check_paper_document.py')) {
+ if(${JSON.stringify(mode)}==='language') {
+  console.log(JSON.stringify({version:'paper-admission/2.0',status:'rejected',stage:'language',compiled:false,
+   reason_code:'unsupported_thesis_language',reason:'该论文不是中文或英文的学位论文',
+   language_assessment:{status:'unsupported',examined_pages:100,decisive_pages:95},
+   sha256:crypto.createHash('sha256').update(fs.readFileSync(args[1])).digest('hex')}));process.exit(0);
+ }
  if(${JSON.stringify(mode)}==='crashed') process.exit(2);
  if(${JSON.stringify(mode)}==='broken') { console.log('{}'); process.exit(0); }
  if(${JSON.stringify(mode)}==='truncated-proof') {
@@ -96,6 +114,11 @@ else { console.error('DETECTOR MUST NOT RUN');process.exit(9); }
     if (mode === 'structure') {
       expect(checked.result.rule_runs[0].findings[0].message).toContain('缺少必需章节：结论。');
       expect(checked.result.rule_runs[0].findings[0].message).toContain('Paper Model 编译失败');
+    }
+    if (mode === 'language') {
+      expect(checked.result.rule_runs[0].findings[0].message).toBe('该论文不是中文或英文的学位论文');
+      expect(checked.result.document_validation.skipped_rule_ids).toEqual(selectedRuleIds);
+      expect(snapshots.at(-1).completed_rule_ids).toEqual([]);
     }
     if (mode === 'rejected') expect(checked.result.document_validation.reason_code).toBe('non_paper_identity');
     expect(snapshots.at(-1).rule_runs.map(run => run.rule_id)).toEqual(['document_type_check']);

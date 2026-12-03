@@ -47,6 +47,8 @@ export const REVIEW_COPY={
  '部分摘要候选的证据暂未核实，已保留核实通过的结果；可稍后重新检测。':'Evidence for some candidate abstract claims has not yet been verified. Verified results have been retained. You can run the check again later.',
  '查看全部级别':'View all severities','已恢复后台任务':'Background review restored',
  '论文编译校验':'Document validation',
+ '该论文不是中文或英文的学位论文':'This thesis is not written in Chinese or English.',
+ '请上传正文为中文或英文的学位论文 PDF。':'Upload a thesis PDF with body text in Chinese or English.',
  '论文编译校验未通过，所有论文规则均未检测。请查看严重级别的具体原因。':'The document failed validation. No thesis checks were run. See the Critical category for details.',
  '该文件未通过论文编译校验，无法执行论文规则。':'The document failed validation, so thesis checks could not run.',
  '请上传包含可提取正文的学位论文 PDF。':'Upload a thesis PDF with extractable body text.',

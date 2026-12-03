@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pymupdf
 from .structure import assess_structure, section_display_name
+from .document_language import assess_body_language
 
 VERSION = 'paper-admission/2.0'
 _SPACE = re.compile(r'\s+')
@@ -132,6 +133,11 @@ def assess_document_pages(pages):
     if assessment['status'] != 'accepted':
         return {**assessment, 'stage': 'identity'}
     structure = assess_structure(pages, assessment)
+    language = assess_body_language(pages, structure)
+    if language:
+        return {**assessment, 'status': 'rejected', 'stage': 'language',
+                'reason_code': 'unsupported_thesis_language', 'reason': '该论文不是中文或英文的学位论文',
+                'language_assessment': language}
     if structure['status'] != 'accepted':
         reasons = []
         for name in structure['missing_sections']:

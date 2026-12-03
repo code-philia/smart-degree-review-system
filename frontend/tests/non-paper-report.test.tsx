@@ -77,3 +77,15 @@ it('clears a pending selected rule when rejection arrives instead of hiding the 
   expect(screen.getByText(/上传的 PDF 不是论文/)).toBeInTheDocument();
   expect(screen.queryByText('未检测出问题')).not.toBeInTheDocument();
 });
+
+
+it('shows an unsupported thesis language as a severe compilation gate', () => {
+  const result = documentRejectionResult({ status: 'rejected', stage: 'language',
+    reason_code: 'unsupported_thesis_language', reason: '该论文不是中文或英文的学位论文' },
+  rules.map(rule => rule.rule_id));
+  render(<LivePaperLintReport file={{ name: 'thesis.pdf', url: '/thesis.pdf' }} rules={rules}
+    runs={result.rule_runs} selectedRuleIds={rules.map(rule => rule.rule_id)} />);
+  expect(screen.getByText('该论文不是中文或英文的学位论文')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '严重 1', exact: true })).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('所有论文规则均未检测');
+});

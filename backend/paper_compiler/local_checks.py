@@ -5,9 +5,9 @@ from .structure import (CONCLUSION_COMPOSITE_TITLES, abstract_sections, section_
                         strip_duplicate_chapter_prefix, _contents_page)
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
-_CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
-_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:andcontextualization)?)$', re.I)
-_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:未来)?(?:展望|工作|建议|讨论))?|总结|结论|总结[与和及](?:未来)?展望|结论[与和及](?:未来)?展望|总结[与和及]未来工作|研究结论|全文总结|研究总结|研究成果总结|总结展望|结论及建议|结语|结束语|conclusions?(?:andfuturework)?|summary(?:and(?:futurework|outlook))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
+_CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+(?:[.．](?!\d))?|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
+_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:and(?:contextualization|thesisoverview))?)$', re.I)
+_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:未来)?(?:展望|工作|建议|讨论))?|总结|结论|总结[与和及](?:未来)?展望|结论[与和及](?:未来)?展望|总结[与和及]未来工作|研究结论|全文总结|研究总结|研究成果总结|总结展望|结论及建议|结语|结束语|thesisconclusions?|conclusions?(?:andfuturework)?|summary(?:and(?:futurework|outlook))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'
@@ -16,6 +16,7 @@ _ACHIEVEMENTS = re.compile(
     r'(?:学术)?论文[和与及]科研成果(?:目录|清单)?|(?:取得的|的)?(?:研究|科研|学术)成果(?:目录|清单)?)|'
     r'(?:listof)?(?:(?:academic|research)?publications(?:and(?:research)?achievements)?|(?:research)?achievements))$', re.I)
 _TYPE = re.compile(r'[\[［]\s*([A-Za-z]{1,3})(?:\s*/\s*([A-Za-z]{1,2}))?\s*[\]］]')
+_WRAPPED_TYPE = re.compile(r'[\[［][A-Za-z/ \t]*\r?\n[A-Za-z/ \t]*[\]］]')
 _CODES = set('M J N C D R S P EB A CM DS PP G GI CP DB Z'.split())
 _MEDIA = {'MT', 'DK', 'CD', 'OL', 'MM'}
 _YEAR = re.compile(r'(?<!\d)(?:1[5-9]|20)\d{2}(?!\d)')
@@ -723,6 +724,9 @@ def chapter_labels(ir):
     contents_pages = _current_contents_pages(ir, visual)
     directions = {line['id']: line.get('direction', [1, 0])
                   for page in ir['layout']['pages'] for line in page.get('lines', [])}
+    native_sizes = {(page['page_index'], tuple(line['bbox']), compact(line['text'])): line['font_size']
+                    for page in ir['layout']['pages'] for line in page.get('lines', [])
+                    if line.get('font_size') and line.get('bbox') and line.get('text')}
 
     def horizontal(node, box):
         # A rotated table cell's bounding-box height is its text length, not a
@@ -737,25 +741,34 @@ def chapter_labels(ir):
     prose = sorted(box[3] - box[1] for _, box, text, _ in visual
                    if len(compact(text)) >= 15 and 0 < box[3] - box[1] < 40)
     body = prose[len(prose) // 2] if prose else 0
+    body_fonts = [size for page, box, text, node in visual
+                  if node['kind'] == 'Paragraph' and len(compact(text)) >= 15
+                  and box[1] >= page_height.get(page, 0) * _TOP_MARGIN
+                  and 0 < box[3] - box[1] < 40
+                  and (size := native_sizes.get((page, tuple(box), compact(text))))]
+    body_font = median(body_fonts) if body_fonts else 0
     # The retained top band can contain both real carry-over prose and headers.
-    # Recognize furniture by repeated native rows, rather than hiding the band:
-    # small text must recur on different pages at a stable top position and size.
+    # Use native font size for exact rows: CJK font boxes can be as tall as body text.
     header_candidates = {}
     for page, box, text, node in visual:
         height = page_height.get(page, 0)
-        if (not body or not height or box[1] >= height * _TOP_MARGIN
-                or not 0 < box[3] - box[1] < body * .9
+        key = compact(text)
+        font = native_sizes.get((page, tuple(box), key)) if body_font else None
+        small = 0 < font < body_font * .9 if font is not None else 0 < box[3] - box[1] < body * .9
+        if (not height or box[1] >= height * _TOP_MARGIN or not small
                 or node['kind'] in {'TableCell', 'Caption'} or not horizontal(node, box)):
             continue
-        header_candidates.setdefault(compact(text), []).append((page, box, node))
+        header_candidates.setdefault(key, []).append((page, box, node, font))
     running_headers = set()
     for candidates in header_candidates.values():
-        for page, box, node in candidates:
-            peer_pages = {other_page for other_page, other_box, _ in candidates
+        for page, box, node, font in candidates:
+            peer_pages = {other_page for other_page, other_box, _, other_font in candidates
                           if abs(other_box[1] / page_height[other_page]
                                  - box[1] / page_height[page]) <= .003
                           and abs((other_box[3] - other_box[1])
-                                  - (box[3] - box[1])) <= 1.5}
+                                  - (box[3] - box[1])) <= 1.5
+                          and (font is None or (other_font is not None and abs(other_font - font) <= .5
+                                               and abs(other_box[0] - box[0]) <= 2))}
             if len(peer_pages) >= 2:
                 running_headers.add((page, node['id'], tuple(box)))
     # Some templates use body-size running text. Size alone cannot distinguish
@@ -983,6 +996,22 @@ def _technical_bracket(text, start, end):
         or re.search(r'(?:区间|范围|\binterval|\brange)\s*$', text[max(0, start-24):start], re.I)))
 
 
+def _valid_reference_type(marker):
+    code, medium = marker.groups()
+    return code.upper() in _CODES and (not medium or medium.upper() in _MEDIA)
+
+
+def _reference_type_markers(text):
+    markers = list(_TYPE.finditer(text))
+    # Bibliography entry text separates source lines with a newline. Rejoin only a
+    # single wrap inside a bracketed marker that resolves to recognized codes.
+    for wrapped in _WRAPPED_TYPE.finditer(text):
+        marker = _TYPE.fullmatch(''.join(line.strip() for line in wrapped[0].splitlines()))
+        if marker and _valid_reference_type(marker):
+            markers.append(marker)
+    return markers
+
+
 def detect_ir(ir, selected_rules=RULES):
     results = {str(rule): {'status': 'completed', 'findings': []} for rule in selected_rules}
     anchor = next((n for n in ir['nodes'] if n['text'] and n['provenance']), None)
@@ -1037,21 +1066,20 @@ def detect_ir(ir, selected_rules=RULES):
                     f'“{context}”中误用了{source_language}{name}“{mark}”，应使用{target_language}{name}“{replacement}”。',
                     mark, f'将此处{source_language}{name}“{mark}”改为{target_language}{name}“{replacement}”。', offset=match.start(1)))
     if 31 in selected_rules:
-        entries = [n for n in ir['nodes'] if n['kind']=='BibliographyEntry' and n['text']]
-        alternatives = sum(bool(re.search(r'\((?:19|20)\d{2}[a-z]?\)|\b(?:vol\.|pp\.|no\.)|[\"“].+[\"”]', n['text'], re.I)) for n in entries)
-        typed = sum(bool(_TYPE.search(n['text'])) for n in entries)
+        entries = [(node, _reference_type_markers(node['text'])) for node in ir['nodes']
+                   if node['kind'] == 'BibliographyEntry' and node['text']]
+        alternatives = sum(bool(re.search(r'\((?:19|20)\d{2}[a-z]?\)|\b(?:vol\.|pp\.|no\.)|[\"“].+[\"”]', node['text'], re.I))
+                           for node, _ in entries)
+        typed = sum(bool(markers) for _, markers in entries)
         alternate_style = bool(entries) and alternatives/len(entries) >= .6 and typed/len(entries) < .3
-        for node in ir['nodes']:
-            if node['kind'] != 'BibliographyEntry' or not node['text']:
-                continue
+        for node, markers in entries:
             text = node['text']
             if re.search(r'[\x00\ufffd\ud800-\udfff]', text):
                 continue
-            markers = list(_TYPE.finditer(text))
             reason = None
             if not markers and not alternate_style and not re.search(r'[\[［](?:硕士|博士|学位).{0,4}论文[\]］]', text) and _YEAR.search(re.sub(r'https?://\S+', '', text)) and len(compact(text)) >= 25:
                 reason = '缺少完整的方括号文献类型标记'
-            elif markers and not any(m.group(1).upper() in _CODES and (not m.group(2) or m.group(2).upper() in _MEDIA) for m in markers):
+            elif markers and not any(_valid_reference_type(marker) for marker in markers):
                 reason = '按最新参考文献标准GB/T 7714-2025，文献类型或载体标记不在国标代码表中'
             if reason:
                 results['31']['findings'].append(_finding(ir, 31, node, reason, '文献类型标记',

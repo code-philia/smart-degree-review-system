@@ -17,17 +17,22 @@ class ChapterRunningHeaderEvidenceTests(unittest.TestCase):
             span = next(node for node in self.ir['nodes'] if node['id'] == nid)['provenance'][0]
             span['bbox'] = [60, 124, span['bbox'][2], 142]
 
-    def _add(self, nid, text, page, y=80, height=9, x=60):
+    def _add(self, nid, text, page, y=80, height=9, x=60, font_size=None):
+        box = [x, y, x + len(text) * 5, y + height]
         self.ir['nodes'].append({
             'id': nid, 'kind': 'Paragraph', 'text': text, 'attrs': {}, 'children': [],
             'provenance': [{
                 'kind': 'source', 'source_id': 'pdf', 'page_index': page,
-                'bbox': [x, y, x + len(text) * 5, y + height],
+                'bbox': box,
                 'coordinate_system': 'unrotated_top_left_points',
                 'node_text_start': 0, 'node_text_end': len(text),
             }],
         })
         self.ir['nodes'][0]['children'].append(nid)
+        if font_size is not None:
+            self.ir['layout']['pages'][page].setdefault('lines', []).append({
+                'id': nid, 'text': text, 'bbox': box, 'font_size': font_size,
+            })
 
     def _banner(self):
         # The 10% position is inside the band retained for true carry-over prose.
@@ -40,6 +45,22 @@ class ChapterRunningHeaderEvidenceTests(unittest.TestCase):
     def test_repeated_small_banner_above_chapter_is_ignored(self):
         self._banner()
         self.assertEqual(self._tokens(), [])
+
+    def test_small_native_font_in_tall_repeated_header_is_ignored(self):
+        for page in (5, 7):
+            self._add(f'wrapped-header-{page}', '研究方法与结果分析', page,
+                      y=82, height=13.3, font_size=8.5)
+            self._add(f'body-reference-{page}', 'This ordinary body line uses a twelve point font.', page,
+                      y=266, height=12, font_size=12)
+        self.assertEqual(self._tokens(), [])
+
+    def test_body_size_native_text_in_the_same_band_still_flags(self):
+        for page in (5, 7):
+            self._add(f'body-top-{page}', '这是一行真实正文', page,
+                      y=82, height=13.3, font_size=12)
+            self._add(f'body-reference-{page}', 'This ordinary body line uses a twelve point font.', page,
+                      y=266, height=12, font_size=12)
+        self.assertEqual(self._tokens(), ['第2章方法'])
 
     def test_alternating_odd_even_headers_are_ignored(self):
         # Evidence need not occur on consecutive pages or on both page parities.

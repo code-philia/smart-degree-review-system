@@ -138,6 +138,34 @@ describe('owner supervision access',()=>{
     await auth('put',endpoint+'?type=unknown').send({resolved:true}).expect(400);
     await auth('put','/api/supervision/reports/missing/resolution').send({resolved:true}).expect(404);
   });
+  it('filters explicitly unresolved reports before counting and paginating', async () => {
+    const query = '/api/supervision/reports?resolution=unresolved&page_size=1';
+    const mark = id => '/api/supervision/reports/'+id+'/resolution';
+    await auth('get',query).expect(200).expect(({body})=>expect(body).toMatchObject({items:[],total:0}));
+    await auth('put',mark('report-a')).send({resolved:false}).expect(200);
+    await auth('get',query).expect(200).expect(({body})=>{
+      expect(body.total).toBe(1);
+      expect(body.items[0]).toMatchObject({id:'report-a',unresolved:true});
+    });
+    await auth('put',mark('report-b')).send({resolved:false}).expect(200);
+    await auth('get',query).expect(200).expect(({body})=>{
+      expect(body.total).toBe(2);
+      expect(body.items.map(item=>item.id)).toEqual(['report-b']);
+    });
+    await auth('put',mark('report-b')).send({resolved:true}).expect(200);
+    await auth('get',query).expect(200).expect(({body})=>expect(body.items.map(item=>item.id)).toEqual(['report-a']));
+    await auth('get','/api/supervision/reports?resolution=unknown').expect(400);
+  });
+  it('filters by calendar day in Asia/Shanghai and combines date with resolution', async () => {
+    await db.run("UPDATE paper_lint_reports SET created_at='2026-11-23T15:59:59.000Z' WHERE id='report-a'");
+    await db.run("UPDATE paper_lint_reports SET created_at='2026-11-23T16:00:00.000Z' WHERE id='report-b'");
+    await auth('get','/api/supervision/reports?date=2026-11-23').expect(200).expect(({body})=>expect(body.items.map(item=>item.id)).toEqual(['report-a']));
+    await auth('get','/api/supervision/reports?date=2026-11-24').expect(200).expect(({body})=>expect(body.items.map(item=>item.id)).toEqual(['report-b']));
+    await auth('put','/api/supervision/reports/report-b/resolution').send({resolved:false}).expect(200);
+    await auth('get','/api/supervision/reports?date=2026-11-23&resolution=unresolved').expect(200).expect(({body})=>expect(body.total).toBe(0));
+    await auth('get','/api/supervision/reports?date=2026-11-24&resolution=unresolved').expect(200).expect(({body})=>expect(body.total).toBe(1));
+    await auth('get','/api/supervision/reports?date=2026-02-30').expect(400);
+  });
   it('searches filenames and users, treating SQL-like input as literal text',async()=>{
     await auth('get','/api/supervision/reports?search_field=display_name&q='+encodeURIComponent('学生甲')).expect(200).expect(({body})=>expect(body.items.map(r=>r.id)).toEqual(['report-a']));
     await auth('get','/api/supervision/reports?q='+encodeURIComponent("' OR 1=1 --")).expect(200).expect(({body})=>expect(body.total).toBe(0));

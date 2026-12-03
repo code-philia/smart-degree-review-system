@@ -43,20 +43,32 @@ async function summary() {
 
 async function listReports(query) {
   const page = paging(query), q = text(query.q), userId = text(query.user_id, 160);
+  const resolution = text(query.resolution, 20), date = text(query.date, 10);
   const where = [], values = [];
   const column = searchColumn(query, { filename: 'r.source_filename', display_name: 'u.display_name', username: 'u.username', report_id: 'r.id' }, 'filename');
   if (query.type && query.type !== 'all') { where.push('r.report_type=?'); values.push(reportType(query.type)); }
   if (q) { where.push(`instr(lower(coalesce(${column},'')),lower(?))>0`); values.push(q); }
   if (userId) { where.push('r.user_id=?'); values.push(userId); }
-  const from = ` FROM (${reportIndex}) r` + ownerJoin + (where.length ? ' WHERE ' + where.join(' AND ') : '');
+  if (resolution && resolution !== 'unresolved') invalid();
+  if (resolution === 'unresolved') where.push('m.resolved=0');
+  if (date) {
+    const day = new Date(date + 'T00:00:00.000Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day.getTime()) || day.toISOString().slice(0,10) !== date) invalid();
+    where.push("date(r.created_at,'+8 hours')=?");
+    values.push(date);
+  }
+  const from = ` FROM (${reportIndex}) r` + ownerJoin
+    + ' LEFT JOIN supervision_report_resolutions m ON m.report_type=r.report_type AND m.report_id=r.id'
+    + (where.length ? ' WHERE ' + where.join(' AND ') : '');
   const total = (await db.get('SELECT count(*) AS n' + from, values)).n;
   const rows = await db.all(
-    'SELECT r.*,u.username,u.display_name,(SELECT resolved FROM supervision_report_resolutions m WHERE m.report_type=r.report_type AND m.report_id=r.id) AS resolved'
+    'SELECT r.*,u.username,u.display_name,m.resolved'
     + from + ' ORDER BY r.created_at DESC,r.report_type,r.id DESC LIMIT ? OFFSET ?',
     [...values, page.page_size, page.offset],
   );
   const items = await Promise.all(rows.map(async row => {
-    const base = { report_type: row.report_type, type_label: reportLabels[row.report_type], owner: owner(row), resolved: row.resolved === 1 };
+    const base = { report_type: row.report_type, type_label: reportLabels[row.report_type], owner: owner(row),
+      resolved: row.resolved === 1, unresolved: row.resolved === 0 };
     if (row.report_type !== 'paper_lint') return { ...base, id: row.id, source_filename: row.source_filename || '粘贴文本检测', created_at: row.created_at, summary: null };
     try { const source = await db.get('SELECT * FROM paper_lint_reports WHERE id=?', [row.id]); return { ...await reports.toPaperLintReport(source, { includeResult: false }), ...base }; }
     catch { return { ...base, id: row.id, source_filename: row.source_filename, created_at: row.created_at, summary: null, unavailable: true }; }
