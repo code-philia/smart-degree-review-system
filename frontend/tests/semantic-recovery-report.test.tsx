@@ -29,7 +29,12 @@ it.each(cases)('shows honest coverage without asking the reader to retry %s', (r
   render(<FindingsPane rules={[]} findings={[]} selectedRuleIds={[ruleId]} ruleRuns={result.rule_runs}
     activeFindingKey={null} activeAnchorId={null} onFindingClick={vi.fn()} onAnchorClick={vi.fn()}
     executionWarnings={warnings} />);
-  expect(screen.getByText(new RegExp(english))).toBeInTheDocument();
+  if (ruleId === 'bilingual_abstract_consistency_check') {
+    expect(screen.queryByText(new RegExp(english))).not.toBeInTheDocument();
+    expect(screen.getByText('This check failed')).toBeInTheDocument();
+  } else {
+    expect(screen.getByText(new RegExp(english))).toBeInTheDocument();
+  }
   expect(screen.queryByText(/try again later/i)).not.toBeInTheDocument();
   expect(run.message).toBe(previous);
 });

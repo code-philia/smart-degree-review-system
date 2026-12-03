@@ -26,7 +26,7 @@ import {
 import { PaperLintWorkspace } from '../components/paperLint/Workspace';
 import { ThesisUploadPanel } from '../components/paperLint/ThesisUploadPanel';
 import { LivePaperLintReport } from '../components/paperLint/LivePaperLintReport';
-import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintFeedbackItems, paperLintPresentation } from '../components/paperLint/model';
+import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintFeedbackItems, paperLintPresentation, reportMessage } from '../components/paperLint/model';
 import { usePaperLintCredit } from '../hooks/usePaperLintCredit';
 import { usePaperLintActivity } from '../hooks/usePaperLintActivity';
 import { REFERENCE_RULE_ID, useReferenceKeyAccess } from '../hooks/useReferenceKeyAccess';
@@ -1029,7 +1029,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
                       <span className="block truncate text-sm text-slate-700">
                         {rulesById.get(run.rule_id)?.title || run.rule_id}
                       </span>
-                      {run.message ? <p className="mt-1 text-xs text-slate-500"><ReportProse text={run.message} /></p> : null}
+                      {reportMessage(run.rule_id, run.message) ? <p className="mt-1 text-xs text-slate-500"><ReportProse text={run.message} /></p> : null}
                     </div>
                     <StatusBadge tone={outcomeTones[run.outcome]}>{compilerPublicationLabel(run) || outcomeLabels[run.outcome]}</StatusBadge>
                   </div>

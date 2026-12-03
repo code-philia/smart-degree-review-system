@@ -9,7 +9,7 @@ import type { PaperLintRule, PaperLintRuleRun, ReferenceVerificationEntry } from
 import type { RepairSuggestion } from '../../api/repairSuggestions';
 import type { FindingFeedback } from '../../api/feedback';
 import { Button, StatusBadge } from '../ui';
-import { documentCheckId, documentCheckTitle, isDocumentBlocked, comparePaperLintRuleIds, findingPageLabel, findingTitle, referenceReviewMessage, type PaperLintFindingItem } from './model';
+import { documentCheckId, documentCheckTitle, isDocumentBlocked, comparePaperLintRuleIds, findingPageLabel, findingTitle, referenceReviewMessage, reportMessage, type PaperLintFindingItem } from './model';
 import { FeedbackControls } from './FeedbackControls';
 import { NumericFindingContent } from './NumericFindingContent';
 import { ReferenceVerificationDetails, ReferenceVerificationOverview, referenceVerificationSummary } from './ReferenceVerificationDetails';
@@ -171,7 +171,7 @@ export function FindingsPane({
     : selectedOption ? '本规则未检测出问题' : '未检测出问题';
   const emptyDescription = pending ? <RichMessage name="pending-description">检测完成后自动更新，您可以先查看其他已完成规则的结果。</RichMessage>
     : severityEmpty ? selectedTotal > 0 ? `${selectedOption ? '该规则' : '当前报告'}共发现 ${selectedTotal} ${!selectedOption && executionWarnings.length ? '项问题，分布在其他级别或检测异常提醒' : '处问题，分布在其他级别'}。` : '当前筛选下暂无该级别的问题。'
-    : incomplete ? referenceReviewMessage(selectedRun) || selectedRun?.message || '请在规则下拉框查看检测状态；证据不足或检测失败不代表没有问题。'
+    : incomplete ? referenceReviewMessage(selectedRun) || reportMessage(selectedRun?.rule_id, selectedRun?.message) || '请在规则下拉框查看检测状态；证据不足或检测失败不代表没有问题。'
     : selectedRun?.rule_id === 'sjtu_rule_32' ? '检测结果仅供参考。'
     : <><span className="block">基于当前规范性检测规则，证据不足的内容仍可能无法判定。</span><span className="block">检测结果仅供参考。</span></>;
   const EmptyIcon = pending ? LoaderCircle : severityEmpty ? ListFilter : selectedOption?.status === 'error' ? CircleAlert : incomplete || noResults ? CircleHelp : CheckCircle2;
@@ -227,12 +227,6 @@ export function FindingsPane({
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-3">
         {filter !== 'execution' && referenceOverview ? <ReferenceVerificationOverview summary={referenceOverview}
           onSelectEntry={selectedRun && onReferenceEntryClick ? (check, index) => onReferenceEntryClick(selectedRun, check, index) : undefined}/> : null}
-        {filter !== 'execution' ? [...runById.values()].filter(run =>
-          run.rule_id === 'bilingual_abstract_consistency_check' && run.params?.validation_incomplete === true
-          && (effectiveRuleFilter === 'all' || effectiveRuleFilter === run.rule_id)
-        ).map(run => <p key={`${run.rule_id}-validation-notice`} role="status" className="rounded-lg bg-sky-50 p-3 text-sm leading-6 text-slate-700">
-          <ReportProse text={run.message || '中英文摘要有尚未核实的内容。报告仅列出已核实的结果。'} />
-        </p>) : null}
         {filter !== 'execution' && filtered.length > 0 && incomplete && selectedRun?.rule_id === 'sjtu_rule_32' ? <p role="status" className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-800"><ReportProse text={referenceReviewMessage(selectedRun)} /></p> : null}
         {filter === 'execution' && visibleWarnings.length > 0 ? <p className="rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-600">如需使用以下规则，请按建议内容调整；如无需使用，请忽略以下内容</p> : null}
         {cards.length > 0 || (filter === 'all' && referenceOverview) ? null : (
@@ -272,7 +266,7 @@ export function FindingsPane({
                     </>
                   ) : (
                     <>
-                      <p className="mt-2 text-sm leading-6 text-slate-700"><ReportProse text={warning.reason} /></p>
+                      <p className="mt-2 text-sm leading-6 text-slate-700"><ReportProse text={reportMessage(warning.ruleId, warning.reason) || '本规则检测失败'} /></p>
                       {warning.suggestion && <p className="mt-3 rounded-lg bg-slate-50 p-3 text-sm leading-6"><strong>调整建议：</strong><ReportProse text={warning.suggestion} /></p>}
                     </>
                   )}

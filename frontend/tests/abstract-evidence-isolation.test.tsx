@@ -6,7 +6,7 @@ import { flattenPaperLintFindings, genericExecutionWarnings, paperLintPresentati
 import { fixture } from './fixtures/reportExport';
 
 const id = 'bilingual_abstract_consistency_check';
-it.each([false, true])('keeps evidence validation notices separate from rule failures (valid finding=%s)', valid => {
+it.each([false, true])('shows verified findings without a separate coverage notice (valid finding=%s)', valid => {
   const run: PaperLintRuleRun = {
     rule_id: id, rule_run_id: 'abstract-partial', severity: 'warning', execution_status: 'completed',
     outcome: valid ? 'issues_found' : 'inconclusive',
@@ -20,9 +20,10 @@ it.each([false, true])('keeps evidence validation notices separate from rule fai
   expect(result.summary.execution_warning_count).toBe(0);
   expect(result.summary.finding_count).toBe(valid ? 1 : 0);
   render(<FindingsPane rules={[{ rule_id: id, title: '中英文摘要内容一致性' }]} selectedRuleIds={[id]}
-    ruleRuns={[run]} findings={flattenPaperLintFindings(result)} executionWarnings={warnings}
+    ruleRuns={result.rule_runs} findings={flattenPaperLintFindings(result)} executionWarnings={warnings}
     activeFindingKey={null} activeAnchorId={null} onFindingClick={vi.fn()} onAnchorClick={vi.fn()} />);
-  expect(screen.getByRole('status')).toHaveTextContent('部分候选的证据暂未核实');
+  expect(screen.queryByText(/中英文摘要有尚未核实的内容|部分候选的证据暂未核实/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(screen.queryByText(/invalid source evidence/)).not.toBeInTheDocument();
   expect(screen.queryByText('本规则未检测出问题')).not.toBeInTheDocument();
   if (valid) expect(screen.getByText('英文摘要遗漏了独立研究结论。')).toBeInTheDocument();

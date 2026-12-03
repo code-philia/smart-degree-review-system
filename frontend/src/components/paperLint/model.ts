@@ -10,6 +10,13 @@ export type PaperLintFindingItem = {
   index: number;
 };
 
+// The web report already shows the rule's status and its verified findings.
+export function reportMessage(ruleId?: string, message?: string | null) {
+  if (ruleId === 'bilingual_abstract_consistency_check'
+      && message === '中英文摘要有尚未核实的内容。报告仅列出已核实的结果。') return null;
+  return message;
+}
+
 export function findingTitle(item: PaperLintFindingItem, fallback: string): string {
   if (item.ruleRun.rule_id !== 'keyword_count_check') return fallback;
   const language = item.finding.message.match(/^(中文|英文)关键词共\d+个，/)?.[1];
