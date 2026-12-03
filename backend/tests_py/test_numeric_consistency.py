@@ -575,7 +575,8 @@ def test_contract_repair_is_bounded_and_keeps_raw_trace():
         calls.append(messages)
         return bad, {}
     result = n.run_numeric(ir, facts, invalid)
-    assert len(calls) == 2 and result['execution_status'] == 'error' and not result['findings']
+    assert len(calls) == 2 and result['execution_status'] == 'completed' and not result['findings']
+    assert result['outcome'] == 'inconclusive' and result['params']['incomplete_coverage']
 
 
 def test_verifier_contract_repair_is_bounded():

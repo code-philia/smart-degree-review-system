@@ -7,7 +7,7 @@ export function chapterPrerequisiteSuggestion(run: PaperLintRuleRun): string | n
 export function displayedReportSummary(result: Pick<PaperLintResult, 'rule_runs' | 'summary'>): PaperLintSummary;
 export function visiblePaperLintResult<T>(result: T): T;
 
-export type ExecutionWarningFeedbackTarget = { findingId: string; kind: 'precondition' | 'failure' | 'generic'; preconditionIndex?: number };
+export type ExecutionWarningFeedbackTarget = { findingId: string; kind: 'precondition' | 'failure' | 'coverage' | 'generic'; preconditionIndex?: number };
 export function executionWarningFeedbackTargets(run: PaperLintRuleRun): ExecutionWarningFeedbackTarget[];
 
 export function numericDisplayFindings(run: PaperLintRuleRun): import('../frontend/src/api/paperLint').PaperLintFinding[];

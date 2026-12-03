@@ -148,6 +148,10 @@ export function numericExecutionWarnings(run?: PaperLintRuleRun): RuleExecutionW
   if (run.execution_status === 'error' || params.failure || (Array.isArray(params.validation_errors) && params.validation_errors.length)) {
     warnings.push({ title: '论点论据一致性检测未完成', ...numericFailureCopy(params) });
   }
+  const coverage = semanticCoverageMessage(run);
+  if (coverage) {
+    warnings.push({ title: '论点论据一致性核验范围', reason: coverage, suggestion: '' });
+  }
   return warnings.map((warning, index) => ({ ...warning, ruleId: numericRule,
     feedbackTarget: warningFeedbackItem(run, targets[index].findingId, index) }));
 }

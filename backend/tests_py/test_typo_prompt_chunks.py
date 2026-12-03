@@ -74,7 +74,7 @@ def test_word_pair_keeps_the_changed_character_location_not_an_earlier_same_char
         'provenance': [{'page_index': 0, 'bbox': [10, 50, 300, 70]}]})
     def request(messages, **_options):
         if '候选复核器' in messages[0]['content']:
-            return {'accepted': True}, {'input_tokens': 0, 'output_tokens': 0}
+            return {'accepted': True, 'reason': '固定词语误用'}, {'input_tokens': 0, 'output_tokens': 0}
         return {'errors': [{'original': '布署', 'corrected': '部署',
             'context': '发布研究结果。\n\n系统尚未完成布署。', 'reason': '固定词语误用'}]}, {'input_tokens': 0, 'output_tokens': 0}
     monkeypatch.setattr(mod, 'request_json', request)

@@ -164,11 +164,13 @@ def test_specific_error_only_uses_existing_single_bounded_repair():
         calls.append(messages)
         return copy.deepcopy(structure), {}
     result = n.run_numeric(ir, facts, request)
-    assert result['execution_status'] == 'error'
+    assert result['execution_status'] == 'completed'
     assert len(calls) == 2
     assert 'section_id=S2' in calls[1][0]['content']
     assert 'declaration_ids=d1,d2' in calls[1][0]['content']
     assert result['params']['contract_repairs'][0]['stage'] == 'structure_locator'
+    assert result['outcome'] == 'inconclusive'
+    assert not result['params']['incomplete_coverage']['recovered_declarations']
 
 
 def test_real_experiment_source_keeps_original_acceptance():
@@ -345,7 +347,7 @@ def test_parent_diagnostic_keeps_only_explicit_single_contribution_fallback_self
         n.validate_structure(structure, context, model)
 
 
-def test_parent_diagnostic_uses_existing_one_repair_and_continued_failure_stays_error():
+def test_parent_diagnostic_uses_existing_one_repair_and_unrelated_scope_stays_unverified():
     ir, facts, structure = wrong_parent_structure()
     calls = []
     def request(messages):
@@ -355,9 +357,11 @@ def test_parent_diagnostic_uses_existing_one_repair_and_continued_failure_stays_
     assert len(calls) == 2
     assert 'declaration_id=d1' in calls[1][0]['content']
     assert 'actual_parent_id=S3' in calls[1][0]['content']
-    assert result['execution_status'] == 'error'
+    assert result['execution_status'] == 'completed'
     assert result['outcome'] == 'inconclusive'
     assert not result['findings']
+    assert result['outcome'] == 'inconclusive'
+    assert not result['params']['incomplete_coverage']['recovered_declarations']
 
 
 @pytest.mark.parametrize('unit', ['KB', 'MB', 'GB', 'TB', 'KiB', 'MiB', 'GiB', 'TiB', 'byte', 'bytes'])
@@ -447,12 +451,14 @@ def test_existing_single_repair_receives_all_failure_locations_without_changing_
         return copy.deepcopy(structure), {}
     result = n.run_numeric(ir, facts, request)
     assert len(calls) == 2
-    assert result['execution_status'] == 'error' and result['outcome'] == 'inconclusive'
+    assert result['execution_status'] == 'completed' and result['outcome'] == 'inconclusive'
     errors = result['params']['contract_repairs'][0]['errors']
     assert errors[0] == 'invalid numeric value'
     assert errors[1]['additional_diagnostics'] == result['params']['structure_failure_diagnostics']
     assert 'invalid_numeric_field' in calls[1][0]['content'] and 'invalid_parent_mapping' in calls[1][0]['content']
     assert not result['findings']
+    assert result['outcome'] == 'inconclusive'
+    assert not result['params']['incomplete_coverage']['recovered_declarations']
 
 
 def test_valid_structure_and_restricted_fallback_have_no_new_diagnostics():
@@ -720,23 +726,28 @@ def test_source_diagnostic_context_is_bounded_without_changing_invalid_output():
     assert structure == before
 
 
-def test_source_diagnostics_only_enrich_existing_single_repair_and_keep_first_error():
+def test_source_diagnostics_keep_first_error_and_review_other_grounded_declarations():
     ir, _, context, structure = source_span_failure_structure()
     calls = []
     def request(messages):
         calls.append(messages)
-        return copy.deepcopy(structure), {}
+        if len(calls) <= 2:
+            return copy.deepcopy(structure), {}
+        return {'results': [{'declaration_id': 'd' + str(len(calls) - 1), 'status': 'inconclusive',
+                            'reason': '现有正文论据没有明确测量条件', 'suggestion': '', 'evidence': []}]}, {}
     result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, request)
-    assert len(calls) == 2
-    assert result['execution_status'] == 'error'
-    assert result['params']['failure']['message'] == 'declaration has no numeric source'
+    assert len(calls) == 4
+    assert result['execution_status'] == 'completed'
+    assert result['outcome'] == 'inconclusive'
+    assert [row['declaration_id'] for row in result['params']['numeric_results']] == ['d2', 'd3']
+    assert result['params']['incomplete_coverage']['unresolved'][0]['reason'] == 'declaration has no numeric source'
     assert result['params']['contract_repairs'][0]['errors'][0] == 'declaration has no numeric source'
     assert 'numeric_source_mismatch' in calls[1][0]['content']
     assert 'uncovered_numeric_candidates' in calls[1][0]['content']
     assert '修复后请逐项自查' in calls[1][0]['content']
     assert '百分比' in calls[1][0]['content']
     assert calls[0][0]['content'] == n.structure_prompt(context)
-    assert not result['findings']
+    assert len(result['findings']) == 2 and all(f['severity'] == 'info' for f in result['findings'])
 
 
 
@@ -1024,9 +1035,11 @@ def test_failed_structure_patch_uses_only_original_single_repair(response):
     ir, facts, original = wrong_parent_structure(); replies = iter([original, response]); calls = []
     def request(messages): calls.append(messages); return copy.deepcopy(next(replies)), {}
     result = n.run_numeric(ir, facts, request)
-    assert len(calls) == 2 and result['execution_status'] == 'error'
+    assert len(calls) == 2 and result['execution_status'] == 'completed'
     assert result['params']['contract_repairs'][0]['errors'][0].startswith('experiment is not a descendant')
     assert not result['findings']
+    assert result['outcome'] == 'inconclusive'
+    assert not result['params']['incomplete_coverage']['recovered_declarations']
 
 
 def test_structure_patch_single_repair_and_legacy_full_repair_have_same_final_verdict():
@@ -1206,9 +1219,11 @@ def test_source_cleanup_rejected_candidate_keeps_original_single_repair_and_firs
     ir, facts, _, _, st = source_cleanup_fixture(); st['declarations'][0]['method'] = 'DOESNOTEXIST'; before = copy.deepcopy(st); calls=[]
     def request(messages):calls.append(messages);return copy.deepcopy(st),{}
     result=n.run_numeric(ir,facts,request)
-    assert len(calls)==2 and result['execution_status']=='error'
+    assert len(calls)==2 and result['execution_status']=='completed'
     assert result['params']['contract_repairs'][0]['errors'][0].startswith('named method DOESNOTEXIST')
     assert 'source_proven_structure_cleanup' not in result['params'] and st == before
+    assert result['outcome'] == 'inconclusive'
+    assert not result['params']['incomplete_coverage']['recovered_declarations']
 
 
 

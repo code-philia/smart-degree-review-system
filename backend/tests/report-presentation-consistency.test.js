@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { genericExecutionWarnings, paperLintPresentation, flattenPaperLintFindings, numericExecutionWarnings } from '../../frontend/src/components/paperLint/model';
-import { displayedReportSummary } from '../../shared/paper-lint-presentation.mjs';
+import { displayedReportSummary, executionWarningFeedbackTargets } from '../../shared/paper-lint-presentation.mjs';
 const require=createRequire(import.meta.url);
 const repository=require('../src/normative/paperLintReportRepository');
 const {createTestDatabaseHarness}=require('../src/database/test_harness');
@@ -110,4 +110,22 @@ it('returns the same displayed count from saved history and detail without rewri
     expect(detail.summary.finding_count).toBe(1);
     expect((await db.get('SELECT result_json FROM paper_lint_reports WHERE id=?',['saved'])).result_json).toBe(raw);
   }finally{await harness.cleanup();}
+});
+
+
+it.each([
+  ['abstract_numeric_consistency_check', {stage:'structure_locator',recovered_declarations:2,unresolved_declarations:1},
+    '部分摘要论点尚未核实', 'coverage'],
+  ['typo_detection_check', {stage:'typo-highlight',completed:166,total:167}, '已核查 166 个', 'generic'],
+  ['bilingual_keywords_correspondence_check', {stage:'keyword-comparison',completed:0,total:1}, '中英文关键词对应关系尚未核实', 'generic'],
+])('shows useful coverage without claiming execution failed for %s', (ruleId, coverage, expected, target) => {
+  const run = {rule_id:ruleId, execution_status:'completed', outcome:'inconclusive',
+    findings:[{finding_id:'verified',message:'已核实的结果'}], severity:'warning',
+    params:{incomplete_coverage:coverage, chunk_count:167, completed_chunk_count:166}};
+  const [warning] = [...numericExecutionWarnings(run), ...genericExecutionWarnings([run])];
+  const summary = displayedReportSummary({rule_runs:[run],summary:{}});
+  expect(summary).toMatchObject({finding_count:2,warning_finding_count:1,execution_warning_count:1,error_rule_count:0});
+  expect(warning.reason).toContain(expected);
+  expect(executionWarningFeedbackTargets(run)[0].kind).toBe(target);
+  expect(warning.feedbackTarget.key).toBe(executionWarningFeedbackTargets(run)[0].findingId);
 });

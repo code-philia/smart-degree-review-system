@@ -76,7 +76,7 @@ def test_keywords_have_exact_rectangles_for_the_complete_evidence_quote(tmp_path
     }
     for item in (facts['chinese_keywords'],facts['english_keywords']):
         item['values']=[item['text']]
-    monkeypatch.setattr(lint, 'request_json', lambda _: keyword_review(facts))
+    monkeypatch.setattr(lint, 'request_json', lambda _messages, **_options: keyword_review(facts))
     run = lint._run_semantic_rule({'source_artifacts': [{'kind': 'pdf', 'path': str(path)}]},
                                   facts, 'bilingual_keywords_correspondence_check')
     finding = run['findings'][0]
@@ -124,7 +124,7 @@ def test_optional_geometry_failure_preserves_the_semantic_evidence(tmp_path, mon
                  'locations': {'english_keywords': {'page_number': 1, 'text_excerpt': quote}}}
         for item in (facts['chinese_keywords'],facts['english_keywords']):
             item['values']=[item['text']]
-        monkeypatch.setattr(lint, 'request_json', lambda _: keyword_review(facts))
+        monkeypatch.setattr(lint, 'request_json', lambda _messages, **_options: keyword_review(facts))
         run = lint._run_semantic_rule(ir, facts, 'bilingual_keywords_correspondence_check')
         assert run['execution_status'] == 'completed'
         assert run['outcome'] == 'issues_found'

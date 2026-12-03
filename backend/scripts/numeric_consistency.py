@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 from decimal import Decimal, ROUND_HALF_UP
 import json
 import os
@@ -11,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 RULE = 'abstract_numeric_consistency_check'
-CONTEXT_VERSION = 'numeric-context/4.5'
-CONTRACT_VERSION = 'numeric-contract/3.2'
+CONTEXT_VERSION = 'numeric-context/4.6'
+CONTRACT_VERSION = 'numeric-contract/3.3'
 RETRIEVAL_VERSION = 'numeric-lexical/1.9'
 TABLE_RECOVERY_VERSION = 'native-table-recovery/1.1'
 CONDITIONS = {'abstract_numeric', 'contribution_mapping', 'experiment_subsection'}
@@ -456,6 +457,8 @@ _DATA_SIZE_UNIT = re.compile(r'\s*([KMGT]i?B|bytes?)(?![A-Za-z0-9_])', re.I)
 _MEASURED_UNIT = re.compile(r'\s*(?:[%％]|毫秒|秒|分钟|小时|厘米|毫米|米|次|倍|ms\b|s\b|cm\b|mm\b|m\b)', re.I)
 # SI symbols may directly precede Chinese text; reject ASCII identifier suffixes.
 _ELECTRICAL_UNIT = re.compile(r'\s*(?:[fpnumkMGTµμ]?[VA]|毫伏|微伏|千伏|伏特|伏|毫安|微安|安培)(?![A-Za-z0-9_])')
+_SCIENTIFIC_UNIT = re.compile(r'\s*(?:℃|°\s*C|摄氏度|纳米|nm|[kMG]?Pa|HV(?:\s*\d+(?:\.\d+)?)?)(?![A-Za-z0-9_])')
+_INTERVAL_TAIL = re.compile(r'\s*[-–—−~～∼至到]\s*\d+(?:\.\d+)?')
 _CHINESE_MULTIPLIER = re.compile(
     r'(?<![A-Za-z0-9零〇一二两三四五六七八九十百千万亿兆点分之负正第几多余半])'
     r'([一二两三四五六七八九]|十[一二三四五六七八九]?|[二三四五六七八九]十[一二三四五六七八九]?)'
@@ -508,11 +511,17 @@ def numeric_candidates(text):
                              not re.search(r'×\s*[A-Za-z0-9_(]', metric_source))
         classification = _CLASSIFICATION_METRIC.search(metric_source)
         dataset = _DATASET_CONSTRUCTION.search(source)
+        vickers_loads = [(tail.start(1), tail.end(1)) for tail in
+                         re.finditer(r'(?<=\d)\s*HV\s*(\d+(?:\.\d+)?)', source)]
         for match in _NUMBER.finditer(source):
             before, after = source[:match.start()], source[match.end():]
             reason = None
             data_unit = _DATA_SIZE_UNIT.match(after)
-            measured_unit = _MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after) or data_unit
+            scientific_unit = _SCIENTIFIC_UNIT.match(after)
+            interval_tail = _INTERVAL_TAIL.match(after)
+            if interval_tail and not scientific_unit:
+                scientific_unit = _SCIENTIFIC_UNIT.match(after[interval_tail.end():])
+            measured_unit = _MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after) or data_unit or scientific_unit
             # A measured interval's right endpoint is not an identifier suffix.
             # Require a source-admitted left endpoint, an explicit unit, and no
             # identifier/formula prefix; keep original values and offsets.
@@ -538,6 +547,8 @@ def numeric_candidates(text):
             elif (re.search(r'(?:^|[：:；;，,\n])\s*$', before)
                   and re.match(r'\s*[）)](?!\s*\d)', after)):
                 reason = 'citation_or_list_index'
+            elif (match.start(), match.end()) in vickers_loads:
+                reason = 'identifier_or_metric_index'
             elif (match.group() == '2' and re.search(r'(?<![A-Za-z0-9_])R\s*(?:\^\s*)?$',
                     unicodedata.normalize('NFKC', before), re.I)):
                 reason = 'identifier_or_metric_index'
@@ -703,24 +714,27 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
     spans = {s['id']: s for s in context.get('abstract_spans', [])}
     for field in ('contributions', 'declarations'):
         for row in resolved.get(field, []) if isinstance(resolved.get(field), list) else []:
-            if isinstance(row, dict) and field == 'declarations':
+            if not isinstance(row, dict):
+                continue
+            sid = row.get('abstract_span_id')
+            span = spans.get(sid) if isinstance(sid, str) else None
+            if field == 'declarations':
                 # Locator-provided context is never trusted. Keep the full
                 # grounded sentence while the public declaration stays atomic.
                 row.pop('source_context', None)
-                if row.get('abstract_span_id') in spans:
-                    native = spans[row['abstract_span_id']]
-                    row['source_context'] = native['text']
+                if span:
+                    row['source_context'] = span['text']
                     ordered = context.get('abstract_spans') or []
-                    index = next(i for i, span in enumerate(ordered) if span['id'] == row['abstract_span_id'])
-                    if index and re.match(r'\s*(?:其中|此外|同时|结果表明|相较之下|in particular|among these)', native['text'], re.I):
+                    index = next(i for i, item in enumerate(ordered) if item['id'] == sid)
+                    if index and re.match(r'\s*(?:其中|此外|同时|结果表明|相较之下|in particular|among these)', span['text'], re.I):
                         previous = ordered[index - 1]
-                        start, end = previous.get('start'), native.get('end')
+                        start, end = previous.get('start'), span.get('end')
                         abstract = context.get('abstract') or ''
                         if (type(start) is int and type(end) is int and 0 <= start < end <= len(abstract)
                                 and end - start <= 2000):
                             row['source_context'] = abstract[start:end]
-            if isinstance(row, dict) and 'text' not in row and row.get('abstract_span_id') in spans:
-                text = spans[row['abstract_span_id']]['text']
+            if span and 'text' not in row:
+                text = span['text']
                 if field == 'declarations':
                     values = numeric_values(str(row.get('number', '')))
                     clauses = [m.group() for m in re.finditer(r'[^，；。！？]+', text)]
@@ -753,7 +767,8 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
             heading_ids = {section.get('heading_node_id') for section in model.get('sections', {}).values()}
             program_headings = isinstance(supplied, list) and bool(supplied) and all(
                 isinstance(item, dict) and item.get('quote_origin') == 'program_section_heading'
-                and item.get('source_node_id') in heading_ids
+                and isinstance(item.get('source_node_id'), str) and item['source_node_id'] in heading_ids
+                and isinstance(item.get('quote'), str)
                 and any(block.get('source_node_id') == item.get('source_node_id')
                         and block.get('page') == item.get('page')
                         and normalized(block.get('text', '')) == normalized(item.get('quote', ''))
@@ -808,7 +823,7 @@ def prune_non_numeric_declarations(data, context):
     removed, covered_spans, covered_values = [], set(), {}
     for d in declarations.values():
         sid = d.get('abstract_span_id')
-        span = spans.get(sid)
+        span = spans.get(sid) if isinstance(sid, str) else None
         if not span or not isinstance(d.get('text'), str) or not grounded_quote(d['text'], span['text']):
             continue
         represented = numeric_values(str(d.get('number', '')))
@@ -867,7 +882,9 @@ def merge_duplicate_ranges(data):
             continue
         text = d.get('text', '')
         mapping = next((m for m in output['mappings'] if isinstance(m, dict) and m.get('declaration_id') == d.get('id')), {})
-        key = tuple(normalized(str(d.get(k, ''))) for k in ('text', 'metric', 'unit', 'comparison', 'condition', 'method', 'baseline')) + (mapping.get('chapter_id'), tuple(mapping.get('experiment_section_ids', [])))
+        experiments = mapping.get('experiment_section_ids')
+        key = tuple(normalized(str(d.get(k, ''))) for k in ('text', 'metric', 'unit', 'comparison', 'condition', 'method', 'baseline'))
+        key += (str(mapping.get('chapter_id')), tuple(str(sid) for sid in experiments) if isinstance(experiments, list) else ())
         is_range = isinstance(text, str) and re.search(r'\d+(?:\.\d+)?\s*[%％]\s*[—–\-~至到]\s*\d+(?:\.\d+)?\s*[%％]', text)
         if is_range and key in seen:
             seen[key]['number'] = '—'.join(sorted(percentage_values(text), key=Decimal))
@@ -1191,7 +1208,7 @@ def structure_failure_diagnostics(data, context, model):
     return bounded
 
 
-def validate_structure(data, context, model):
+def validate_structure(data, context, model, *, check_coverage=True):
     require(isinstance(data, dict), 'structure output must be object')
     conditions = unique(rows(data, 'preconditions'))
     require(set(conditions) == CONDITIONS, 'missing or unknown precondition id')
@@ -1211,13 +1228,20 @@ def validate_structure(data, context, model):
     abstract = normalized(context['abstract'])
     for c in contributions.values():
         require(isinstance(c.get('text'), str) and grounded_quote(c['text'], context['abstract']), 'contribution not grounded in abstract')
-        if c.get('abstract_span_id'):
-            require(any(s['id'] == c['abstract_span_id'] and grounded_quote(c['text'], s['text']) for s in context.get('abstract_spans', [])), 'invalid contribution abstract span')
+        sid = c.get('abstract_span_id')
+        if sid is not None:
+            require(isinstance(sid, str)
+                    and any(s['id'] == sid and grounded_quote(c['text'], s['text']) for s in context.get('abstract_spans', [])),
+                    'invalid contribution abstract span')
     for d in declarations.values():
-        require(d.get('contribution_id') in contributions, 'invalid contribution reference')
+        cid = d.get('contribution_id')
+        require(isinstance(cid, str) and cid in contributions, 'invalid contribution reference')
         require(isinstance(d.get('text'), str) and grounded_quote(d['text'], context['abstract']), 'declaration not grounded in abstract')
-        if d.get('abstract_span_id'):
-            require(any(s['id'] == d['abstract_span_id'] and grounded_quote(d['text'], s['text']) for s in context.get('abstract_spans', [])), 'invalid declaration abstract span')
+        sid = d.get('abstract_span_id')
+        if sid is not None:
+            require(isinstance(sid, str)
+                    and any(s['id'] == sid and grounded_quote(d['text'], s['text']) for s in context.get('abstract_spans', [])),
+                    'invalid declaration abstract span')
         for key in ('metric', 'unit', 'comparison', 'condition'):
             require(isinstance(d.get(key), str), f'invalid declaration {key}')
         require(bool(d['metric'].strip()), 'missing metric')
@@ -1236,7 +1260,8 @@ def validate_structure(data, context, model):
     visible = context['blocks']
     for did, mapping in mappings.items():
         chapter = mapping.get('chapter_id')
-        require(chapter in model['sections'] and model['sections'][chapter]['parent_id'] is None, 'chapter is not a real main Section')
+        require(isinstance(chapter, str) and chapter in model['sections']
+                and model['sections'][chapter]['parent_id'] is None, 'chapter is not a real main Section')
         method = declarations[did].get('method', '')
         compact_method = re.sub(r'\s+', '', method) if isinstance(method, str) else ''
         if re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{3,}', compact_method) and sum(c.isupper() for c in compact_method) >= 2:
@@ -1244,7 +1269,9 @@ def validate_structure(data, context, model):
             present = [sid for sid in roots if any(lexical(method) in lexical(b['text']) for b in section_blocks(model, sid))]
             require(chapter in present, 'named method ' + method + ' not found in mapped chapter; source-backed chapter IDs: ' + ', '.join(present))
         experiments = mapping.get('experiment_section_ids')
-        require(isinstance(experiments, list) and bool(experiments) and len(set(experiments)) == len(experiments), 'missing or duplicate experiment mapping')
+        require(isinstance(experiments, list) and bool(experiments)
+                and len({e for e in experiments if isinstance(e, str)}) == len(experiments),
+                'missing or duplicate experiment mapping')
         bad_index = next((i for i, e in enumerate(experiments) if not
             (isinstance(e, str) and ((e == chapter and mapping.get('mapping_mode') == 'single_contribution_fallback')
              or descendant(model, e, chapter)))), None)
@@ -1284,6 +1311,8 @@ def validate_structure(data, context, model):
         require(bool(context['abstract']) and bool(context['toc']), 'passed prerequisites without abstract or ToC')
         require(bool(contributions) and bool(declarations), 'passed prerequisites without declarations')
         require(set(mappings) == set(declarations), 'missing declaration mapping')
+        if not check_coverage:
+            return True
         covered = set()
         for d in declarations.values():
             if d.get('abstract_span_id'):
@@ -2260,21 +2289,232 @@ def apply_structure_repair_patch(previous_output, response):
     return result
 
 
+def _rows_by_id(data, name, key):
+    """Retain unique, well-shaped rows without choosing between duplicates."""
+    items = data.get(name) if isinstance(data, dict) else None
+    grouped = {}
+    for row in items if isinstance(items, list) else []:
+        row_id = row.get(key) if isinstance(row, dict) else None
+        if isinstance(row_id, str) and row_id.strip():
+            grouped.setdefault(row_id, []).append(row)
+    return grouped
+
+
+def _numbered_experiment_scope(mapping, context, model):
+    """Recover experiment ownership from genuine headings and page order."""
+    from numeric_navigation import _numbered, title_key
+
+    chapter = mapping.get('chapter_id')
+    selected = mapping.get('experiment_section_ids')
+    sections = model['sections']
+    if not (isinstance(chapter, str) and chapter in sections and sections[chapter]['parent_id'] is None
+            and isinstance(selected, list) and selected
+            and all(isinstance(sid, str) and sid in sections for sid in selected)):
+        return mapping, model, []
+    if any(not experimental_support(model, sid) for sid in selected):
+        return mapping, model, []
+    chapter_number = _numbered(sections[chapter]['title'])
+    roots = {sid: _numbered(section['title']) for sid, section in sections.items() if section['parent_id'] is None}
+    headings = {}
+    for block in context['blocks']:
+        sid = block['section_id']
+        if ((sid in roots or sid in selected) and block['block_type'] == 'Heading'
+                and block['source_node_id'] == sections[sid]['heading_node_id']
+                and normalized(block['text']) == normalized(sections[sid]['title'])):
+            headings[sid] = min(headings.get(sid, block['page']), block['page'])
+    # Work exclusively with existing section IDs and native heading entries.
+    if not all(headings.get(sid) for sid in [chapter, *selected]):
+        return mapping, model, []
+    fixed_ids = list(dict.fromkeys(selected))
+    if not all(descendant(model, sid, chapter) for sid in fixed_ids):
+        if not chapter_number or len(chapter_number[0]) != 1:
+            return mapping, model, []
+        chapter_key, title = chapter_number
+        peers = [sid for sid, numbering in roots.items() if numbering and numbering[0] == chapter_key]
+        parse_sections = [_numbered(sections[sid]['title']) for sid in fixed_ids]
+        if any(not numbering or len(numbering[0]) <= 1 or numbering[0][:1] != chapter_key
+               for numbering in parse_sections):
+            return mapping, model, []
+        equivalent = [sid for sid in peers if headings.get(sid)
+                      and title_key(roots[sid][1]) == title_key(title)
+                      and all(descendant(model, eid, sid) for eid in fixed_ids)]
+        if len(equivalent) == 1 and len(peers) == 2 and abs(headings[equivalent[0]] - headings[chapter]) <= 1:
+            new_chapter = equivalent[0]
+            actions = [{'kind': 'duplicate_chapter_heading', 'original_chapter_id': chapter,
+                        'chapter_id': new_chapter, 'experiment_section_ids': fixed_ids}]
+            chapter = new_chapter
+        elif peers == [chapter]:
+            next_chapter = min((headings[sid] for sid, numbering in roots.items()
+                                if numbering and len(numbering[0]) == 1 and numbering[0] > chapter_key
+                                and headings.get(sid, 0) > headings[chapter]), default=float('inf'))
+            actions, repaired_sections = [], dict(sections)
+            for sid in fixed_ids:
+                if descendant(model, sid, chapter):
+                    continue
+                original_parent = sections[sid]['parent_id']
+                root = next((root_id for root_id in roots if descendant(model, sid, root_id)), sid)
+                # A real numbered chapter is contradictory. A sentence
+                # referring back to an earlier chapter can be split into a
+                # spurious root by the parser, even if it contains that number.
+                root_number = roots.get(root)
+                earlier_chapter_reference = (root_number and root_number[0] < chapter_key
+                    and headings.get(root, 0) > headings[chapter]
+                    and re.match(r'围绕|主要|介绍了|分析了|针对|讨论了|提出了', root_number[1])
+                    and re.search(r'[，,。；;]', root_number[1]))
+                if (not headings[chapter] < headings[sid] < next_chapter
+                        or (root != sid and root_number and not earlier_chapter_reference)):
+                    return mapping, model, []
+                repaired_sections[sid] = {**sections[sid], 'parent_id': chapter}
+                actions.append({'kind': 'numbered_experiment_heading', 'section_id': sid,
+                                'original_parent_id': original_parent, 'chapter_id': chapter,
+                                'chapter_page': headings[chapter], 'experiment_page': headings[sid]})
+            model = {**model, 'sections': repaired_sections}
+        else:
+            return mapping, model, []
+    elif fixed_ids != selected:
+        actions = [{'kind': 'duplicate_experiment_id', 'chapter_id': chapter, 'experiment_section_ids': fixed_ids}]
+    else:
+        return mapping, model, []
+    updated = {**mapping, 'chapter_id': chapter, 'experiment_section_ids': fixed_ids}
+    # Retain literal evidence from the model. Only source-materialized headings
+    # may be regenerated by resolve_structure, which authenticates them first.
+    return updated, model, actions
+
+
+def recover_structure_subset(outputs, context, model, *, counterpart_abstract=''):
+    """Recover locally grounded declaration/scope pairs after a failed full repair."""
+    original_model = model
+    accepted, contributions, unresolved, actions = {}, {}, {}, []
+    for data in outputs:
+        conditions = _rows_by_id(data, 'preconditions', 'id')
+        if (set(conditions) != CONDITIONS or any(len(items) != 1 or items[0].get('passed') is not True
+                                                for items in conditions.values())):
+            continue
+        by_contribution = _rows_by_id(data, 'contributions', 'id')
+        by_declaration = _rows_by_id(data, 'declarations', 'id')
+        by_mapping = _rows_by_id(data, 'mappings', 'declaration_id')
+        for did, declarations in by_declaration.items():
+            if did in accepted:
+                continue
+            try:
+                require(len(declarations) == 1, 'duplicate declaration ID')
+                declaration = declarations[0]
+                cid = declaration.get('contribution_id')
+                linked = by_contribution.get(cid, []) if isinstance(cid, str) else []
+                require(len(linked) == 1 and contributions.get(cid, linked[0]) == linked[0],
+                        'missing or ambiguous contribution')
+                mappings = by_mapping.get(did, [])
+                require(len(mappings) == 1, 'missing or ambiguous mapping')
+                candidate = {'contributions': linked, 'declarations': declarations, 'mappings': mappings,
+                             'preconditions': [items[0] for items in conditions.values()]}
+                try:
+                    validate_structure(candidate, context, model, check_coverage=False)
+                    checked_model = model
+                    pair_actions = []
+                except ContractError:
+                    repaired, checked_model, pair_actions = _numbered_experiment_scope(mappings[0], context, model)
+                    if not pair_actions:
+                        raise
+                    candidate['mappings'] = [repaired]
+                    candidate = resolve_structure(candidate, context, checked_model, counterpart_abstract=counterpart_abstract)
+                    validate_structure(candidate, context, checked_model, check_coverage=False)
+                # With legacy rows that supplied only a quote, require a unique
+                # real abstract span and a source-admitted value for salvage.
+                if not declaration.get('abstract_span_id'):
+                    represented = numeric_values(str(declaration['number']))
+                    require(sum(grounded_quote(declaration['text'], span['text']) and represented <= {
+                        item['value'] for item in context['numeric_candidates'] if item['abstract_span_id'] == span['id']}
+                        for span in context['abstract_spans']) == 1, 'legacy quote does not identify an admitted numeric claim')
+            except (ContractError, TypeError) as error:
+                unresolved.setdefault(did, {'declaration_id': did, 'reason': str(error)})
+                continue
+            accepted[did] = candidate
+            unresolved.pop(did, None)
+            contributions[cid] = linked[0]
+            model = checked_model
+            actions.extend({'declaration_id': did, **action} for action in pair_actions)
+    if model is not original_model:
+        # Later repairs can change ownership relied on by a previously
+        # accepted pair. Only expose mappings that validate in the final tree.
+        for did, candidate in list(accepted.items()):
+            try:
+                validate_structure(candidate, context, model, check_coverage=False)
+            except ContractError as error:
+                unresolved[did] = {'declaration_id': did, 'reason': str(error)}
+                del accepted[did]
+    recovered = {'contributions': list({row['id']: row for candidate in accepted.values()
+                                        for row in candidate['contributions']}.values()),
+                 'declarations': [candidate['declarations'][0] for candidate in accepted.values()],
+                 'mappings': [candidate['mappings'][0] for candidate in accepted.values()],
+                 'preconditions': next(iter(accepted.values()), {}).get('preconditions', [])}
+    return recovered, model, list(unresolved.values()), [a for a in actions if a['declaration_id'] in accepted]
+
+
+def _uncovered_structure_candidates(declarations, context):
+    spans = {span['id']: span['text'] for span in context['abstract_spans']}
+    covered = {}
+    for declaration in declarations:
+        represented = numeric_values(str(declaration['number']))
+        claimed_span = declaration.get('abstract_span_id')
+        for sid, text in spans.items():
+            if sid == claimed_span or (not claimed_span and grounded_quote(declaration['text'], text)):
+                covered.setdefault(sid, set()).update(represented)
+                covered[sid].update(grounded_condition_counts(declaration['condition'], text))
+    return [{'abstract_span_id': sid, 'value': value} for sid, value in dict.fromkeys(
+        (row['abstract_span_id'], row['value']) for row in context['numeric_candidates'])
+        if value not in covered.get(sid, set())]
+
+
+def _incomplete_structure_coverage(declarations, unresolved, context, error):
+    return {'stage': 'structure_locator',
+            'recovered_declarations': len(declarations),
+            'unresolved_declarations': len(unresolved),
+            'uncovered_candidates': _uncovered_structure_candidates(declarations, context),
+            'unresolved': unresolved or [{'reason': str(error)}]}
+
+
 def run_numeric(ir, facts, request, trace=None, verification_mode=None):
     usage = {'input_tokens': 0, 'output_tokens': 0}
     params = {'stage': 'structure_locator', 'versions': {'context': CONTEXT_VERSION, 'retrieval': RETRIEVAL_VERSION, 'contract': CONTRACT_VERSION, 'prompts': 'numeric-prompts/3.1', 'structure_locator': 'structure-locator/3.1', 'numeric_verifier': 'numeric-verifier/2.8', 'citation_resolution': 'candidate-exact/1.0', 'source_conflict_audit': 'native-table-prose/1.0'}}
-    params['versions']['contract_repair_policy'] = 'one-source-repair-plus-status-completion/2.0'
+    params['versions']['contract_repair_policy'] = 'one-source-repair-plus-status-completion/2.1'
     mode = verification_mode or os.environ.get('PAPER_NUMERIC_VERIFIER_MODE', 'per_declaration')
     require(mode in {'batch', 'per_declaration'}, 'invalid numeric verifier mode')
     params['versions']['verification_mode'] = mode
     params['versions']['evidence_sufficiency'] = 'conservative-statistics/1.3'
     result = {'rule_run_id': 'run_' + RULE, 'rule_id': RULE, 'severity': 'warning', 'params': params,
               'execution_status': 'completed', 'evidence_mode': 'derived', 'outcome': 'inconclusive', 'message': None, 'findings': [], 'model_usage': usage}
-    def call(prompt):
-        payload, tokens = request([{'role': 'user', 'content': prompt}])
+    def call(prompt, *, compact=False):
+        messages = [{'role': 'user', 'content': prompt}]
+        try:
+            payload, tokens = request(messages, compact=True) if compact else request(messages)
+        except Exception as exc:
+            tokens = getattr(exc, 'known_model_usage', None) or {}
+            for key in usage:
+                usage[key] += tokens.get(key, 0)
+            raise
         for key in usage:
             usage[key] += tokens.get(key, 0)
         return payload
+    def supports_compact():
+        try:
+            inspect.signature(request).bind(None, compact=True)
+        except (TypeError, ValueError):
+            return False
+        return True
+
+    def compact_locator(prompt, reason):
+        params['locator_output_retry'] = 'compact' if reason == 'output_truncated' else 'fresh_compact'
+        if trace:
+            trace('structure_compact_retry', {'reason': reason})
+        return call('请从原始候选和章节ID重新定位。只返回紧凑的完整JSON对象，每条只列必要字段。'
+                    '理由限一句简短判断，不复述原文，不输出Markdown。\n' + prompt, compact=supports_compact())
+
+    def finish_without_structure(incomplete):
+        params['incomplete_coverage'] = incomplete
+        params['coverage'] = {'expected': incomplete['unresolved_declarations'], 'returned_valid': 0, 'complete': False}
+        result['message'] = '摘要中存在可核验数值，但本次未能完成声明或实验依据定位。'
+        return result
+
     def repair(prompt, output, errors, stage):
         # At most one full repair plus one status-only completion per verifier.
         params.setdefault('contract_repairs', []).append({'stage': stage, 'errors': errors})
@@ -2341,74 +2581,118 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                                         'preconditions': params['preconditions']})
             return result
         locator_prompt = structure_prompt(context)
-        structure = call(locator_prompt)
-        params['structure_output'] = structure
-        if trace:
-            trace('structure_output', structure)
+        try:
+            structure = call(locator_prompt)
+        except Exception as exc:
+            if not getattr(exc, 'output_truncated', False):
+                raise
+            try:
+                structure = compact_locator(locator_prompt, 'output_truncated')
+            except Exception as retry_error:
+                if not getattr(retry_error, 'output_truncated', False):
+                    raise
+                return finish_without_structure(_incomplete_structure_coverage([], [], context, retry_error))
         recovered_scopes = []
         counterpart = (facts.get('english_abstract') or '') if facts.get('chinese_abstract') else ''
-        structure = resolve_structure(structure, context, model, recovered_scopes, counterpart_abstract=counterpart)
-        if trace:
-            trace('structure_resolved_output', structure)
-        structure, excluded = prune_non_numeric_declarations(structure, context)
-        if excluded:
-            params['excluded_non_numeric_declarations'] = excluded
+
+        def resolve_locator(output, event):
+            params['structure_output'] = output
             if trace:
-                trace('structure_non_numeric_exclusions', excluded)
-        structure, merged = merge_duplicate_ranges(structure)
-        if merged:
-            params['merged_interval_declarations'] = merged
+                trace(event, output)
+            resolved = resolve_structure(output, context, model, recovered_scopes, counterpart_abstract=counterpart)
             if trace:
-                trace('structure_normalized_output', structure)
-        fallback_used = False
-        try:
-            passed = validate_structure(structure, context, model)
-        except ContractError as exc:
-            cleanup_used = False
-            # A malformed standard parent/child experiment mapping is a
-            # legitimate trigger for the narrow fallback.
-            if 'experiment' in str(exc).lower():
-                import copy
-                fallback = copy.deepcopy(structure)
-                condition = next((c for c in rows(fallback, 'preconditions')
-                                  if c.get('id') == 'experiment_subsection'), None)
-                if condition:
-                    condition['passed'] = False
-                    fallback_used = _single_contribution_fallback(fallback, context, model, params.setdefault('mapping_fallback_attempts', []))
-                    if fallback_used:
-                        structure, passed = fallback, True
-            if not fallback_used:
-                cleaned, cleanup_evidence = source_proven_structure_cleanup(structure, context, model)
-                cleanup_used = cleaned is not None
-                if cleanup_used:
-                    structure, passed = cleaned, True
-                    params['source_proven_structure_cleanup'] = cleanup_evidence
-                    if trace:
-                        trace('structure_source_proven_cleanup', {'actions': cleanup_evidence})
-            if not cleanup_used and not fallback_used:
-                errors = [str(exc)]
-                diagnostics = structure_failure_diagnostics(structure, context, model)
-                if diagnostics:
-                    params['structure_failure_diagnostics'] = diagnostics
-                    errors.append({'additional_diagnostics': diagnostics})
-                structure = repair(locator_prompt, structure, errors, 'structure_locator')
-            params['structure_output'] = structure
-            if trace:
-                trace('structure_cleaned_output' if cleanup_used else 'structure_repaired_output', structure)
-            structure = resolve_structure(structure, context, model, recovered_scopes, counterpart_abstract=counterpart)
-            if trace:
-                trace('structure_resolved_output', structure)
-            structure, excluded = prune_non_numeric_declarations(structure, context)
+                trace('structure_resolved_output', resolved)
+            resolved, excluded = prune_non_numeric_declarations(resolved, context)
             if excluded:
                 params['excluded_non_numeric_declarations'] = excluded
                 if trace:
                     trace('structure_non_numeric_exclusions', excluded)
-            structure, merged = merge_duplicate_ranges(structure)
+            resolved, merged = merge_duplicate_ranges(resolved)
             if merged:
                 params['merged_interval_declarations'] = merged
                 if trace:
-                    trace('structure_normalized_output', structure)
+                    trace('structure_normalized_output', resolved)
+            return resolved
+
+        structure = resolve_locator(structure, 'structure_output')
+        fallback_used = False
+        incomplete = None
+        try:
             passed = validate_structure(structure, context, model)
+        except ContractError as initial_error:
+            original = structure
+            cleanup_used = False
+            try:
+                # A malformed parent/child relationship can still use the
+                # existing independent-experiment fallback when fully proven.
+                if 'experiment' in str(initial_error).lower():
+                    import copy
+                    fallback = copy.deepcopy(structure)
+                    condition = next((c for c in rows(fallback, 'preconditions')
+                                      if c.get('id') == 'experiment_subsection'), None)
+                    if condition:
+                        condition['passed'] = False
+                        fallback_used = _single_contribution_fallback(
+                            fallback, context, model, params.setdefault('mapping_fallback_attempts', []))
+                        if fallback_used:
+                            structure = fallback
+                if not fallback_used:
+                    cleaned, cleanup_evidence = source_proven_structure_cleanup(structure, context, model)
+                    cleanup_used = cleaned is not None
+                    if cleanup_used:
+                        structure = cleaned
+                        params['source_proven_structure_cleanup'] = cleanup_evidence
+                        if trace:
+                            trace('structure_source_proven_cleanup', {'actions': cleanup_evidence})
+                if not cleanup_used and not fallback_used:
+                    errors = [str(initial_error)]
+                    diagnostics = structure_failure_diagnostics(structure, context, model)
+                    if diagnostics:
+                        params['structure_failure_diagnostics'] = diagnostics
+                        errors.append({'additional_diagnostics': diagnostics})
+                    structure = repair(locator_prompt, structure, errors, 'structure_locator')
+                structure = resolve_locator(
+                    structure, 'structure_cleaned_output' if cleanup_used else 'structure_repaired_output')
+                passed = validate_structure(structure, context, model)
+            except Exception as repair_error:
+                if not (isinstance(repair_error, ContractError) or getattr(repair_error, 'output_truncated', False)):
+                    raise
+                if params.get('contract_repairs'):
+                    params['contract_repairs'][-1]['failure'] = {
+                        'type': type(repair_error).__name__, 'message': str(repair_error)}
+                recovered, recovered_model, unresolved, actions = recover_structure_subset(
+                    [original, structure] if structure is not original else [original],
+                    context, model, counterpart_abstract=counterpart)
+                coverage_error = repair_error
+                if not recovered['declarations'] and supports_compact() and 'locator_output_retry' not in params:
+                    try:
+                        fresh = compact_locator(locator_prompt, 'no_usable_declarations')
+                        fresh = resolve_locator(fresh, 'structure_compact_output')
+                        fresh_result = recover_structure_subset([fresh], context, model, counterpart_abstract=counterpart)
+                        if fresh_result[0]['declarations']:
+                            recovered, recovered_model, unresolved, actions = fresh_result
+                            coverage_error = 'fresh locator output has incomplete source coverage'
+                    except Exception as fresh_error:
+                        if not getattr(fresh_error, 'output_truncated', False):
+                            raise
+                        coverage_error = fresh_error
+                usable = bool(recovered['declarations'])
+                complete = False
+                coverage = _incomplete_structure_coverage(recovered['declarations'], unresolved, context, coverage_error)
+                if usable and not unresolved and not coverage['uncovered_candidates']:
+                    try:
+                        complete = validate_structure(recovered, context, recovered_model)
+                    except ContractError:
+                        pass
+                if not complete:
+                    incomplete = coverage
+                    params['incomplete_coverage'] = incomplete
+                if trace:
+                    trace('structure_coverage_recovery', {'complete': complete, 'actions': actions, 'incomplete': incomplete})
+                if not usable:
+                    return finish_without_structure(incomplete)
+                structure, model, passed = recovered, recovered_model, True
+                recovered_scopes.extend(actions)
         if recovered_scopes:
             params['source_backed_experiment_recoveries'] = recovered_scopes
         for mapping in structure['mappings']:
@@ -2486,7 +2770,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
         errors.extend(audit_source_conflicts(results, structure, candidates, model, call, trace, repair))
         params['evidence_limitations'] = conservative_evidence_guard(results, model=model, mappings=structure['mappings'])
         params['numeric_results'], params['validation_errors'] = results, errors
-        params['coverage'] = {'expected': len(structure['declarations']), 'returned_valid': sum(not any(x.get('declaration_id') == r['declaration_id'] for x in errors) for r in results), 'complete': not errors}
+        params['coverage'] = {'expected': len(structure['declarations']), 'returned_valid': sum(not any(x.get('declaration_id') == r['declaration_id'] for x in errors) for r in results), 'complete': not errors and incomplete is None}
         for row in results:
             row['abstract_anchors'] = abstract_anchors(ir, row['declaration']['text'], 'abstract-' + row['declaration_id'])
             row['evidence_anchors'] = [{'anchor_id': e['candidate_id'], 'role': 'source_span', 'label': '实验结果证据', 'location': location(e, model)} for e in row['evidence']]
@@ -2503,8 +2787,12 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                     'evidence': evidence})
         if errors:
             result['execution_status'] = 'error'
-        result['outcome'] = 'issues_found' if result['findings'] else 'passed' if results and not errors and all(r['status'] == 'consistent' for r in results) else 'inconclusive'
-        result['message'] = '数值声明逐项核验完成。' if not errors else '部分声明未完成有效核验，已保留有效结果。'
+        if incomplete is None:
+            result['outcome'] = ('issues_found' if result['findings'] else
+                                 'passed' if results and not errors and all(r['status'] == 'consistent' for r in results)
+                                 else 'inconclusive')
+        result['message'] = ('部分声明未完成有效核验，已保留有效结果。' if errors or incomplete
+                             else '数值声明逐项核验完成。')
     except Exception as exc:
         result['execution_status'] = 'error'
         params['failure'] = {'stage': params['stage'], 'error_type': type(exc).__name__, 'message': str(exc)}

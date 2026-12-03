@@ -182,3 +182,204 @@ def test_parallel_measurements_after_colon_are_not_list_indexes(text):
     candidates, excluded = n.numeric_candidates(text)
     assert {row['value'] for row in candidates} == {'1', '2'}
     assert not excluded
+
+
+
+def test_scientific_result_units_are_source_candidates_without_formula_indexes():
+    text = ('在405 nm光源下，发射峰波长为748.6–755.6 nm。'
+            '24组的均值RMSE为0.87℃，另两组为0.18 °C和0.37 °C。'
+            'P1硬度为851 HV0.2，压痕弹性模量为216 GPa。'
+            '组合名称X-120nm型和2nm工艺节点。')
+    candidates, _ = n.numeric_candidates(text)
+    values = {row['value'] for row in candidates}
+    assert {'748.6', '755.6', '0.87', '0.18', '0.37', '851', '216'} <= values
+    assert not values & {'1', '24', '0.2', '120'}
+
+
+def test_failed_structure_patch_preserves_valid_review_and_reports_missing_claim():
+    from test_numeric_consistency import valid_output
+    ir, model, context, structure = source_structure('本文提出融合模型。准确率92.5%。召回率88%。')
+    structure['declarations'].append({**structure['declarations'][0], 'id': 'd2',
+        'abstract_span_id': 'a3', 'metric': '召回率', 'number': '89'})
+    structure['mappings'].append({**structure['mappings'][0], 'declaration_id': 'd2'})
+    resolved = n.resolve_structure(structure, context, model)
+    candidates, _ = n.retrieve_candidates(resolved['declarations'], resolved['mappings'], model)
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    responses = iter([structure, {'patches': [{'op': 'remove', 'path': '/declarations/98'}]}, answer])
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, lambda _messages: (next(responses), {}))
+    assert result['execution_status'] == 'completed'
+    assert result['outcome'] == 'inconclusive'
+    assert result['params']['incomplete_coverage']['unresolved_declarations'] == 1
+    assert result['params']['incomplete_coverage']['uncovered_candidates'] == [
+        {'abstract_span_id': 'a3', 'value': '88'}]
+    assert result['params']['coverage']['complete'] is False
+    assert [row['declaration_id'] for row in result['params']['numeric_results']] == ['d1']
+    assert result['findings'][0]['severity'] == 'warning'
+
+
+def test_native_numbered_experiment_recovers_from_intervening_false_parent():
+    from test_numeric_consistency import valid_output
+    ir, facts, structure = fixture()
+    facts['chinese_abstract'] = '本文提出融合模型，在数据集A准确率92.5%。'
+    nodes = {row['id']: row for row in ir['nodes']}
+    nodes['body']['children'].insert(1, 'noise')
+    nodes['ch']['children'].remove('exp')
+    ir['nodes'].extend([
+        {'id': 'noise', 'kind': 'Section', 'children': ['nh', 'exp']},
+        {'id': 'nh', 'kind': 'Heading', 'text': '123条仿真记录',
+         'provenance': [{'page_index': 6, 'node_text_start': 0, 'node_text_end': 8}]},
+    ])
+    structure['mappings'][0].pop('evidence')
+    correct_model = n.source_model(fixture()[0])
+    candidates, _ = n.retrieve_candidates(structure['declarations'], structure['mappings'], correct_model)
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    responses = iter([structure, structure, answer])
+    result = n.run_numeric(ir, facts, lambda _messages: (next(responses), {}))
+    assert result['execution_status'] == 'completed'
+    assert result['outcome'] == 'issues_found'
+    assert 'incomplete_coverage' not in result['params']
+    assert result['params']['mappings'][0]['chapter_id'] == 'ch'
+    assert result['params']['mappings'][0]['experiment_section_ids'] == ['exp']
+    assert result['params']['source_backed_experiment_recoveries'][0]['original_parent_id'] == 'noise'
+    assert nodes['ch']['children'] == ['h', 'intro']
+
+
+def test_truncated_locator_gets_one_compact_retry_and_keeps_token_usage():
+    from test_numeric_consistency import valid_output
+    class Truncation(ValueError):
+        output_truncated = True
+        known_model_usage = {'input_tokens': 22, 'output_tokens': 8192}
+    ir, facts, structure = fixture()
+    candidates, _ = n.retrieve_candidates(structure['declarations'], structure['mappings'], n.source_model(ir))
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    calls = []
+    def request(messages, *, compact=False):
+        calls.append((messages, compact))
+        if len(calls) == 1:
+            raise Truncation('output length')
+        return [structure, answer][len(calls)-2], {'input_tokens': 3, 'output_tokens': 5}
+    result = n.run_numeric(ir, facts, request)
+    assert [compact for _, compact in calls] == [False, True, False]
+    assert result['model_usage'] == {'input_tokens': 28, 'output_tokens': 8202}
+    assert result['execution_status'] == 'completed'
+    assert result['outcome'] == 'issues_found'
+
+
+
+def test_exhausted_locator_contract_returns_unverified_coverage():
+    ir, _, context, structure = source_structure('本文提出融合模型。准确率92.5%。')
+    structure['declarations'][0]['number'] = '89'
+    calls = []
+    def request(messages):
+        calls.append(messages)
+        return copy.deepcopy(structure), {}
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, request)
+    assert len(calls) == 2
+    assert result['outcome'] == 'inconclusive' and result['execution_status'] == 'completed'
+    assert not result['findings']
+    assert result['params']['incomplete_coverage']['uncovered_candidates'] == [
+        {'abstract_span_id': 'a2', 'value': '92.5'}]
+    assert result['params']['incomplete_coverage']['unresolved_declarations'] == 1
+    assert result['params']['coverage']['complete'] is False
+
+
+def test_repeated_locator_truncation_reports_unverified_coverage():
+    class Truncation(ValueError):
+        output_truncated = True
+    ir, _, context, _ = source_structure('本文提出融合模型。准确率92.5%。')
+    calls = []
+    def request(messages, *, compact=False):
+        calls.append(compact)
+        raise Truncation('output length')
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, request)
+    assert calls == [False, True]
+    assert result['outcome'] == 'inconclusive' and result['execution_status'] == 'completed'
+    assert not result['findings']
+    assert result['params']['incomplete_coverage']['uncovered_candidates'] == [
+        {'abstract_span_id': 'a2', 'value': '92.5'}]
+
+
+
+def test_native_scope_recovery_keeps_an_omitted_scientific_claim_incomplete():
+    from test_numeric_consistency import valid_output
+    ir, model, context, structure = source_structure('本文提出融合模型。准确率92.5%。波长达到1260 nm。')
+    resolved = n.resolve_structure(structure, context, model)
+    candidates, _ = n.retrieve_candidates(resolved['declarations'], resolved['mappings'], model)
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    structure['mappings'][0]['experiment_section_ids'] = ['exp', 'exp']
+    responses = iter([structure, structure, answer])
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, lambda _messages: (next(responses), {}))
+    assert result['execution_status'] == 'completed' and result['outcome'] == 'inconclusive'
+    assert result['params']['coverage']['complete'] is False
+    assert result['params']['incomplete_coverage']['uncovered_candidates'] == [
+        {'abstract_span_id': 'a3', 'value': '1260'}]
+    assert len(result['findings']) == 1 and result['findings'][0]['severity'] == 'warning'
+
+
+
+def test_malformed_span_id_does_not_abort_other_grounded_declarations():
+    from test_numeric_consistency import valid_output
+    ir, model, context, structure = source_structure('本文提出融合模型。准确率92.5%。召回率88%。')
+    resolved = n.resolve_structure(structure, context, model)
+    candidates, _ = n.retrieve_candidates(resolved['declarations'], resolved['mappings'], model)
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    structure['declarations'].append({**structure['declarations'][0], 'id': 'bad',
+        'abstract_span_id': ['a3'], 'number': '88', 'metric': '召回率'})
+    structure['mappings'].append({**structure['mappings'][0], 'declaration_id': 'bad'})
+    responses = iter([structure, structure, answer])
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, lambda _messages: (next(responses), {}))
+    assert result['execution_status'] == 'completed' and result['outcome'] == 'inconclusive'
+    assert result['params']['incomplete_coverage']['unresolved'][0]['declaration_id'] == 'bad'
+    assert [row['declaration_id'] for row in result['params']['numeric_results']] == ['d1']
+    assert len(result['findings']) == 1
+
+
+
+def test_fresh_compact_locator_rebuilds_structure_after_unusable_model_patch():
+    from test_numeric_consistency import valid_output
+    ir, model, context, structure = source_structure('本文提出融合模型。准确率92.5%。')
+    resolved = n.resolve_structure(structure, context, model)
+    candidates, _ = n.retrieve_candidates(resolved['declarations'], resolved['mappings'], model)
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    bad = copy.deepcopy(structure)
+    bad['declarations'][0]['number'] = '89'
+    patch = {'patches': [{'op': 'remove', 'path': '/declarations/99'}]}
+    responses = iter([bad, patch, structure, answer])
+    calls = []
+    def request(messages, *, compact=False):
+        calls.append((messages[0]['content'], compact))
+        return next(responses), {}
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, request)
+    assert [compact for _, compact in calls] == [False, False, True, False]
+    assert 'previous_output' not in calls[2][0]
+    assert '"numeric_candidates"' in calls[2][0] and '"section_id":"S1"' in calls[2][0]
+    assert result['outcome'] == 'issues_found' and result['execution_status'] == 'completed'
+    assert 'incomplete_coverage' not in result['params']
+    assert result['findings'][0]['severity'] == 'warning'
+
+
+
+def test_reparented_experiment_cannot_leave_an_earlier_mapping_outside_its_chapter():
+    ir, _, _, structure = source_structure('本文提出融合模型。准确率92.5%。召回率88%。')
+    nodes = {row['id']: row for row in ir['nodes']}
+    nodes['body']['children'].insert(1, 'noise')
+    nodes['ch']['children'].remove('exp')
+    ir['nodes'].extend([
+        {'id': 'noise', 'kind': 'Section', 'children': ['nh', 'exp']},
+        {'id': 'nh', 'kind': 'Heading', 'text': '123条仿真记录',
+         'provenance': [{'page_index': 6, 'node_text_start': 0, 'node_text_end': 8}]},
+    ])
+    structure['declarations'].append({**structure['declarations'][0], 'id': 'd2',
+        'abstract_span_id': 'a3', 'number': '88', 'metric': '召回率'})
+    structure['mappings'] = [
+        {'declaration_id': 'd1', 'chapter_id': 'noise', 'experiment_section_ids': ['exp']},
+        {'declaration_id': 'd2', 'chapter_id': 'ch', 'experiment_section_ids': ['exp']},
+    ]
+    model = n.source_model(ir)
+    context = n.structure_context({'chinese_abstract': '本文提出融合模型。准确率92.5%。召回率88%。'}, model)
+    resolved = n.resolve_structure(structure, context, model)
+    recovered, final_model, unresolved, _ = n.recover_structure_subset([resolved], context, model)
+    assert final_model['sections']['exp']['parent_id'] == 'ch'
+    assert [row['id'] for row in recovered['declarations']] == ['d2']
+    assert [row['declaration_id'] for row in unresolved] == ['d1']
+    assert n.validate_structure(recovered, context, final_model, check_coverage=False)

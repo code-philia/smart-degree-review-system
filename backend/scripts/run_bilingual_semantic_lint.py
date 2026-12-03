@@ -5,6 +5,7 @@ import argparse
 import difflib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
+from functools import partial
 import json
 import os
 import re
@@ -50,6 +51,27 @@ _TYPO_JSON_SCHEMAS = {
     'typo-fields': '只返回含 accepted 和 reason 的 JSON 对象。accepted 必须为 JSON 布尔值，reason 必须为非空字符串；accepted 为 true 时还必须含非空字符串 original、corrected。',
 }
 _TYPO_OUTPUT_LIMITS = {'typo-discovery':2048,'typo-review':512,'typo-fields':512}
+_TYPO_AMBIGUOUS_REVIEW_LIMIT = 8
+_KEYWORD_RESPONSE_CONTRACT = 'keyword-comparison'
+
+
+class ModelOutputTruncated(ValueError):
+    output_truncated = True
+
+    def __init__(self, usage):
+        super().__init__('模型输出达到上限，检测未完成')
+        self.known_model_usage = usage
+
+
+class KeywordCoverageIncomplete(ValueError):
+    def __init__(self, usage):
+        super().__init__('关键词重试结果无法确认两侧完整覆盖')
+        self.known_model_usage = usage
+
+
+def _combined_usage(*records):
+    return {key: sum(record.get(key, 0) for record in records)
+            for key in ('input_tokens', 'output_tokens')}
 
 
 def public_failure_message(error: object) -> str:
@@ -132,7 +154,8 @@ def _typo_json(content,contract):
 
 def request_json(messages: list[dict[str, str]], *, observer=None, response_contract=None,
                  _format_retry=False, _timeout_state=None, remaining_time=None,
-                 _output_limit=None, alignment_counts=None, target_count=None, _object_only=False) -> tuple[dict[str, Any], dict[str, int]]:
+                 _output_limit=None, alignment_counts=None, target_count=None, _object_only=False,
+                 _compact=False) -> tuple[dict[str, Any], dict[str, int]]:
     global _LAST_REQUEST_AT
     timeout_state=_timeout_state if _timeout_state is not None else new_retry_state()
     if remaining_time is not None:remaining_time()
@@ -168,16 +191,17 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
     if _provider == 'siliconflow':
         payload.pop('response_format', None)
         payload['enable_thinking'] = False
-    elif _provider == 'sjtu' and observer is None:
-        # Match the campus compiler's extraction mode; numeric audits retain
-        # their existing request contract and trace.
-        payload['chat_template_kwargs'] = {'thinking': False}
-        if not _object_only:
+    elif _provider == 'sjtu':
+        # Retain the numeric audit's original request. Its compact recovery
+        # needs the output budget for the locators even with tracing enabled.
+        if observer is None or _compact:
+            payload['chat_template_kwargs'] = {'thinking': False}
+        if observer is None and not _object_only:
             contract = 'abstract-alignment' if alignment_counts is not None else response_contract
             payload['response_format'] = campus_response_format(contract, alignment_counts=alignment_counts, target_count=target_count)
     cache = None
     cache_root = os.environ.get('SJTU_API_RESPONSE_CACHE_DIR', '').strip()
-    if _provider in {'sjtu', 'siliconflow'} and observer is None and cache_root:
+    if _provider in {'sjtu', 'siliconflow'} and observer is None and cache_root and not _compact:
         cache = SemanticResponseCache(cache_root, base_url, key, payload, response_contract=response_contract)
         cached = cache.read()
         if cached is not None:
@@ -259,7 +283,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
             return request_json(messages, observer=observer, response_contract=response_contract,
                                 alignment_counts=alignment_counts, target_count=target_count, _object_only=True,
                                 _format_retry=_format_retry, _timeout_state=timeout_state,
-                                remaining_time=remaining_time, _output_limit=_output_limit)
+                                remaining_time=remaining_time, _output_limit=_output_limit, _compact=_compact)
         label = '校外' if _provider == 'siliconflow' else '校内'
         raise RuntimeError(f"{label} DeepSeek 请求失败（HTTP {error.code}）：{detail[:500]}") from error
     if observer:
@@ -268,13 +292,20 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
     usage = data.get("usage") or {}
     known_usage = {"input_tokens": int(usage.get("prompt_tokens") or 0),
                    "output_tokens": int(usage.get("completion_tokens") or 0)}
-    timeout_state['cacheable_response'] = (data.get('choices') or [{}])[0].get('finish_reason') == 'stop'
-    truncated=(data.get('choices') or [{}])[0].get('finish_reason') == 'length'
+    choice = (data.get('choices') or [{}])[0]
+    finish_reason = choice.get('finish_reason')
+    timeout_state['cacheable_response'] = finish_reason == 'stop'
+    truncated = finish_reason == 'length'
+    if truncated and response_contract not in _TYPO_JSON_SCHEMAS and (
+            observer or response_contract == _KEYWORD_RESPONSE_CONTRACT):
+        raise ModelOutputTruncated(known_usage)
+    if _compact and response_contract == _KEYWORD_RESPONSE_CONTRACT and finish_reason != 'stop':
+        raise KeywordCoverageIncomplete(known_usage)
     try:
-        content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content")
+        content = (choice.get("message") or {}).get("content")
         result = (_typo_json(content,response_contract) if response_contract in _TYPO_JSON_SCHEMAS
                   else content if isinstance(content, dict) else _json_object(content))
-        if (observer or response_contract in _TYPO_JSON_SCHEMAS) and truncated:
+        if response_contract in _TYPO_JSON_SCHEMAS and truncated:
             if response_contract=='typo-discovery':raise TypoDiscoveryFormatError(result)
             raise ValueError('模型输出达到上限，检测未完成')
         if response_contract in _TYPO_JSON_SCHEMAS and not timeout_state['cacheable_response']:
@@ -296,7 +327,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
                     response_contract=response_contract, _format_retry=_format_retry if expand else True,
                     _output_limit=min(8192,output_limit*2) if expand else output_limit,
                     _timeout_state=timeout_state,remaining_time=remaining_time,
-                    alignment_counts=alignment_counts, _object_only=_object_only)
+                    alignment_counts=alignment_counts, _object_only=_object_only, _compact=_compact)
             except Exception as retried_error:
                 if response_contract=='typo-discovery' and getattr(error,'partial_typo_result',None):
                     retried_error.partial_typo_result=merge_typo_discoveries(
@@ -313,7 +344,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
                             for key, value in known_usage.items()}
         error.known_model_usage = known_usage
         raise
-    if cache and (data.get('choices') or [{}])[0].get('finish_reason') == 'stop':
+    if cache and finish_reason == 'stop':
         cache.write(result)
     return result, known_usage
 
@@ -336,16 +367,37 @@ def prompt_for(rule_id: str, facts: dict[str, Any]) -> str | None:
     left, right = facts.get("chinese_keywords"), facts.get("english_keywords")
     if not left or not right:
         return None
+    return _keyword_prompt(facts)
+
+
+def _keyword_prompt(facts, *, compact=False):
+    left = facts['chinese_keywords'].get('values') or []
+    right = facts['english_keywords'].get('values') or []
+    if compact:
+        contract = (
+            '两侧列表各自从 1 开始编号。只输出精简 JSON，格式为 '
+            '{"outcome":"consistent","summary":"简短结论","pairs":[[1,1,true,"简短依据"]],'
+            '"missing_chinese":[],"missing_english":[]}。outcome 限 consistent、inconsistent、inconclusive。'
+            'pairs 每项依次是中文编号、英文编号、布尔值 match、简短中文依据，不要复述原词。'
+            '可用 null 表示没有对应项，并在相应的 missing 数组内列出原项编号。'
+            'missing_english 使用中文编号，missing_chinese 使用英文编号。'
+            '逐项覆盖两侧所有编号，无需给出推理过程。\n'
+        )
+        left, right = list(enumerate(left, 1)), list(enumerate(right, 1))
+    else:
+        contract = (
+            '仅返回 JSON，键为：outcome (consistent|inconsistent|inconclusive), '
+            'summary, pairs (array of objects with chinese, english, match, reason), '
+            'missing_chinese (array), missing_english (array)。\n'
+        )
     return (
         "按语义而不是数量匹配中文和英文关键词。英文关键词中，字母之间的单个连字符可能来自 PDF 跨行换行；语义匹配时忽略这种版式差异，不要将其判为拼写错误。请用简体中文填写 summary、reason 和其它说明字段。"
-        "仅返回 JSON，键为：outcome (consistent|inconsistent|inconclusive), "
-        "summary, pairs (array of objects with chinese, english, match, reason), "
-        "missing_chinese (array), missing_english (array)。\n"
-        "关键词以逗号或分号等原文分隔符分项，and连接的短语仍是一项。保留原文连字符；"
-        "不要因换行或同义译法、单复数、词性及修饰词细节直接认定概念冲突。\n"
-        "中文关键词：" + json.dumps(left.get("values", []), ensure_ascii=False) +
-        "\n英文关键词：" + json.dumps(right.get("values", []), ensure_ascii=False) +
-        _terminology_prompt(facts)
+        + contract
+        + "关键词以逗号或分号等原文分隔符分项，and连接的短语仍是一项。保留原文连字符；"
+        + "不要因换行或同义译法、单复数、词性及修饰词细节直接认定概念冲突。\n"
+        + "中文关键词：" + json.dumps(left, ensure_ascii=False)
+        + "\n英文关键词：" + json.dumps(right, ensure_ascii=False)
+        + _terminology_prompt(facts)
     )
 
 
@@ -384,17 +436,102 @@ def _terminology_prompt(facts):
             + json.dumps(context, ensure_ascii=False)) if context else ''
 
 
-def _review_keyword_mismatch(facts):
-    prompt = prompt_for('bilingual_keywords_correspondence_check', facts)
-    payload, usage = request_json([{'role':'user','content':(
+def _keyword_review_prompt(facts, *, compact=False):
+    grounding = (
+        '逐项完整覆盖两侧列表，pairs 的两侧编号必须来自对应原列表，match必须为布尔值。'
+        if compact else
+        '逐项完整覆盖两侧列表，pairs.chinese/english必须逐字取自对应原列表，match必须为布尔值。'
+    )
+    return (
         '独立复核中英文关键词，不沿用初审结论。只报告有证据的概念缺失或实质概念冲突。'
         '更地道的译法、连字符版式、名词词性或没有证明对象改变的宽窄措辞不是实质冲突。'
         '结合两侧摘要及正文定义识别同一研究对象；名称不同不自动等于方法不同。'
-        '逐项完整覆盖两侧列表，pairs.chinese/english必须逐字取自对应原列表，match必须为布尔值。'
-        '确无对应项时在missing_english列出缺少英文对应的中文原项，'
+        + grounding
+        + '确无对应项时在missing_english列出缺少英文对应的中文原项，'
         'missing_chinese列出缺少中文对应的英文原项。每个不匹配必须说明实际不同的概念。\n'
-        + str(prompt) + '\n中文摘要（辅助术语理解）：\n' + str(facts.get('chinese_abstract') or '')
-        + '\n英文摘要（辅助术语理解）：\n' + str(facts.get('english_abstract') or ''))}])
+        + _keyword_prompt(facts, compact=compact)
+        + '\n中文摘要（辅助术语理解）：\n' + str(facts.get('chinese_abstract') or '')
+        + '\n英文摘要（辅助术语理解）：\n' + str(facts.get('english_abstract') or '')
+    )
+
+
+def _expand_keyword_response(payload, facts):
+    left = facts['chinese_keywords'].get('values') or []
+    right = facts['english_keywords'].get('values') or []
+
+    def term(index, terms):
+        if type(index) is not int or not 1 <= index <= len(terms):
+            raise ValueError('invalid keyword source index')
+        return terms[index - 1]
+
+    if (not isinstance(payload, dict)
+            or not isinstance(payload.get('summary'), str)
+            or not all(isinstance(payload.get(key), list)
+                       for key in ('pairs', 'missing_chinese', 'missing_english'))):
+        raise ValueError('invalid compact keyword response')
+
+    missing_english = [term(index, left) for index in payload['missing_english']]
+    missing_chinese = [term(index, right) for index in payload['missing_chinese']]
+    covered_left, covered_right = set(payload['missing_english']), set(payload['missing_chinese'])
+    pairs = []
+    match_by_pair = {}
+    for row in payload['pairs']:
+        if not isinstance(row, list) or len(row) != 4:
+            raise ValueError('invalid compact keyword pair')
+        zh, en, match, reason = row
+        chinese = term(zh, left) if zh is not None else None
+        english = term(en, right) if en is not None else None
+        if type(match) is not bool or match_by_pair.get((zh, en), match) != match:
+            raise ValueError('conflicting compact keyword pair')
+        if match and (zh in payload['missing_english'] or en in payload['missing_chinese']):
+            raise ValueError('conflicting compact keyword pair')
+        match_by_pair[zh, en] = match
+        pairs.append({'chinese': chinese, 'english': english, 'match': match, 'reason': reason})
+        if zh is not None:
+            covered_left.add(zh)
+        if en is not None:
+            covered_right.add(en)
+    if covered_left != set(range(1, len(left) + 1)) or covered_right != set(range(1, len(right) + 1)):
+        raise ValueError('incomplete compact keyword source coverage')
+    return {
+        'outcome': payload.get('outcome'), 'summary': payload['summary'], 'pairs': pairs,
+        'missing_english': missing_english, 'missing_chinese': missing_chinese,
+    }
+
+
+def _request_keyword_json(prompt, facts, *, review=False):
+    def request(text, **options):
+        return request_json([{'role': 'user', 'content': text}],
+                            response_contract=_KEYWORD_RESPONSE_CONTRACT, **options)
+    try:
+        return request(prompt)
+    except ModelOutputTruncated as truncated:
+        retry_prompt = (_keyword_review_prompt(facts, compact=True) if review
+                        else _keyword_prompt(facts, compact=True))
+        try:
+            compact, used = request(retry_prompt, _compact=True)
+        except Exception as error:
+            previous_usage = getattr(error, 'known_model_usage', {})
+            error.known_model_usage = _combined_usage(truncated.known_model_usage, previous_usage)
+            if isinstance(error, ValueError) and previous_usage and not isinstance(error, ModelOutputTruncated):
+                raise KeywordCoverageIncomplete(error.known_model_usage) from error
+            raise
+        usage = _combined_usage(truncated.known_model_usage, used)
+    try:
+        checked = _validate_keyword_review(_expand_keyword_response(compact, facts), facts)
+    except ValueError as error:
+        raise KeywordCoverageIncomplete(usage) from error
+    if checked['outcome'] == 'inconclusive':
+        raise KeywordCoverageIncomplete(usage)
+    return checked, usage
+
+
+def _review_keyword_mismatch(facts):
+    payload, usage = _request_keyword_json(_keyword_review_prompt(facts), facts, review=True)
+    return _validate_keyword_review(payload, facts), usage
+
+
+def _validate_keyword_review(payload, facts):
     if not isinstance(payload, dict):
         raise ValueError('invalid keyword review')
     def source_term(value):
@@ -441,7 +578,7 @@ def _review_keyword_mismatch(facts):
     declared = str(payload.get('outcome') or '').strip().casefold()
     outcome = ('inconclusive' if invalid or not complete or declared not in {'consistent','inconsistent'}
                else 'inconsistent' if differences else 'consistent')
-    return {**payload, 'outcome':outcome}, usage
+    return {**payload, 'outcome':outcome}
 
 
 def _dismisses_mismatch(reason: str) -> bool:
@@ -705,13 +842,19 @@ def typo_prompt(text: str, contrasts=None) -> str:
 
 
 def typo_verification_prompt(*, original: str, corrected: str, context: str,
-                             reason: str) -> str:
+                             reason: str, target_offset: int | None = None) -> str:
     """Independently confirm one model-produced typo candidate.
 
     Discovery is deliberately permissive enough to find a candidate in a short
     academic-text chunk.  This second, isolated decision is deliberately
     conservative: it is an acceptance gate, never a source of new findings.
     """
+    target = ''
+    if target_offset is not None:
+        end = target_offset + len(original)
+        marked = f'{context[:target_offset]}【{context[target_offset:end]}】{context[end:]}'
+        target = (f'\n目标原字是目标段落第 {target_offset + 1} 个字符（从 1 开始）。'
+                  f'仅复核括号标记的位置：{marked}')
     return f'''角色
 
 你是中文学术论文错别字候选复核器。你不是润色助手；只能确认或否决给定候选，绝不能提出新候选。
@@ -732,7 +875,7 @@ def typo_verification_prompt(*, original: str, corrected: str, context: str,
 目标段落：{context}
 候选原字：{original}
 候选修改：{corrected}
-候选理由：{reason}
+候选理由：{reason}{target}
 '''
 
 
@@ -812,6 +955,19 @@ def _request_typo_json(messages, *, response_contract):
     return retry_transient_operation(request)
 
 
+def _exact_occurrences(text, quote, start=0, end=None):
+    position = text.find(quote, start, end)
+    while position >= 0:
+        yield position
+        position = text.find(quote, position + 1, end)
+
+
+def _typo_occurrence_context(text, start, end):
+    lower = max(0, start - 72)
+    upper = min(len(text), end + 72)
+    return text[lower:upper], start - lower
+
+
 def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_workers=None) -> dict[str, Any]:
     if max_workers is not None and (type(max_workers) is not int or not 1 <= max_workers <= 8):
         raise ValueError('typo workers must be an integer between 1 and 8')
@@ -837,6 +993,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
     failure = None
     completed_chunks = 0
     failed_chunks=[];split_chunks=[]
+    coverage_limited = False
     def discover(chunk):
         return recover_typo_chunk(chunk['model_text'],lambda text:_request_typo_json(
             [{'role':'user','content':typo_prompt(text, contrasts)}],response_contract='typo-discovery'))
@@ -846,6 +1003,10 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
         futures = [pool.submit(copy_context().run, discover, chunk) for chunk in chunks]
         for index, chunk in enumerate(chunks):
             chunk_failed = False
+            ambiguous_review_count = 0
+            bypassed_ambiguous_spans = set()
+            reviewed_chunk_spans = set()
+            seen_chunk_spans = set()
             try:
                 payload, usage, discovery_failure, recovered = futures[index].result()
                 if recovered:split_chunks.append(index)
@@ -935,109 +1096,118 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                         or any(type(value) is not int for value in window)
                         or not 0<=window[0]<window[1]<=len(model_text)):
                     continue
-                # Keep the model's full word and its one differing-character
-                # offset; searching the reduced character can hit an earlier,
-                # correct word (发布 before 布署). Ambiguous locations are not
-                # publishable evidence.
+                # Ground the changed character via the full proposed word.
+                # A reduced character may also appear in an unrelated word.
                 surface = raw_original if repaired_reason is None else original
-                if context.count(surface) != 1:
-                    continue
                 difference = next((i for i, pair in enumerate(zip(raw_original, raw_suggestion))
                                    if pair[0] != pair[1]), 0) if repaired_reason is None else 0
-                offset=context.find(surface)+difference
-                positions=[];position=model_text.find(context,*window)
-                while position>=0:
-                    positions.append(position)
-                    position=model_text.find(context,position+1,window[1])
-                if not positions:continue
+                offsets = [offset + difference for offset in _exact_occurrences(context, surface)]
+                match_starts = sorted({position + offset
+                                       for position in _exact_occurrences(model_text, context, *window)
+                                       for offset in offsets})
                 if recovered:
-                    owned=row['_recovery_owned_span']
-                    owned_positions=[position for position in positions if owned[0]<=position+offset<owned[1]]
-                    if owned_positions:positions=owned_positions
-                if len(positions)!=1:
-                    chunk_failed=True;failure=failure or '错别字候选无法唯一定位。'
-                    continue
-                context_start=positions[0]
-                match_start = context_start + context.find(surface) + difference
-                match_end = match_start + len(original)
-                if _looks_like_code_context(model_text, match_start, match_end):
-                    continue
-                # Do not trust a discovery response by itself.  The verifier
-                # sees only the candidate and its exact local source context;
-                # it can veto a plausible-looking but unsupported correction,
-                # while never manufacturing a new typo.
-                try:
-                    verification, verification_usage = _request_typo_json([{
-                        "role": "user",
-                        "content": typo_verification_prompt(
-                            original=original,
-                            corrected=suggestion,
-                            context=context,
-                            reason=repaired_reason or str(row.get("reason") or ""),
-                        ),
-                    }], response_contract='typo-review')
-                except Exception as exc:
-                    chunk_failed = True
-                    failure = failure or (str(exc)[:300] or type(exc).__name__)
-                    for key in usage_total:usage_total[key]+=getattr(exc,'known_model_usage',{}).get(key,0)
-                    continue
-                chunk_failed = chunk_failed or not (isinstance(verification, dict)
-                    and type(verification.get('accepted')) is bool and SemanticResponseCache.reusable(verification, 'typo-review'))
-                usage_total["input_tokens"] += verification_usage["input_tokens"]
-                usage_total["output_tokens"] += verification_usage["output_tokens"]
-                if not isinstance(verification, dict) or verification.get("accepted") is not True:
-                    continue
-                matched_segments = [item for item in chunk.get("segments", [])
-                                    if item.get("end", 0) > match_start and item.get("start", 0) < match_end]
-                pages = [item.get("page") for item in matched_segments if item.get("page")]
-                rects = []
-                for item in matched_segments:
-                    bbox = item.get("bbox")
-                    if bbox and len(bbox) == 4 and item.get("page"):
-                        x1, y1, x2, y2 = [float(value) for value in bbox]
-                        rects.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                                      "width": float(item.get("page_width") or 0),
-                                      "height": float(item.get("page_height") or 0),
-                                      "page_number": item["page"]})
-                location = None
-                if pages and rects:
-                    x1 = min(rect["x1"] for rect in rects); y1 = min(rect["y1"] for rect in rects)
-                    x2 = max(rect["x2"] for rect in rects); y2 = max(rect["y2"] for rect in rects)
-                    first_rect = rects[0]
-                    bounding = {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                                "width": first_rect["width"], "height": first_rect["height"],
-                                "page_number": pages[0]}
-                    location = {"type": "pdf_bbox", "page_number": pages[0], "bounding_rect": bounding, "rects": rects, "text_excerpt": original[:120]}
-                elif pages:
-                    location = {"type": "pdf_page", "page_number": pages[0], "text_excerpt": original[:120]}
-                # Use the concrete source rectangles where available.  A text
-                # key alone is insufficient: the same legitimate correction
-                # may occur at distinct places in a paper.
-                rect_key = tuple((rect["page_number"], round(rect["x1"], 1),
-                                  round(rect["y1"], 1), round(rect["x2"], 1),
-                                  round(rect["y2"], 1)) for rect in rects)
-                finding_key = (surface_normalize(original),
-                               surface_normalize(suggestion), rect_key or
-                               (pages[0] if pages else None, match_start))
-                if finding_key in seen_findings:
-                    continue
-                seen_findings.add(finding_key)
-                findings.append({
-                    "finding_id": f"{TYPO_RULE}_{len(findings) + 1}", "rule_id": TYPO_RULE,
-                    "message": f"疑似错别字：{original[:120]}",
-                    "suggestion": suggestion,
-                    "location": location,
-                    "anchors": ([{"anchor_id": f"typo-{len(findings) + 1}",
-                                   "role": "source_span", "label": "疑似错别字",
-                                   "description": original, "location": location}]
-                                 if location else []),
-                    "evidence": [{"id": f"typo-chunk-{index + 1}", "kind": "source_span",
-                                  "provider": "repo-paper-model", "quote": context[:120]}],
-                    "reason": (repaired_reason or str(row.get("reason") or ""))[:300],
-                })
-            if chunk_failed:
+                    owned = row['_recovery_owned_span']
+                    match_starts = [start for start in match_starts if owned[0] <= start < owned[1]] or match_starts
+                ambiguous = len(match_starts) > 1
+                match_starts = [start for start in match_starts
+                                if not _looks_like_code_context(model_text, start, start + len(original))]
+                spans = [(start, original, suggestion) for start in match_starts]
+                if ambiguous:
+                    spans = [span for span in spans if span not in reviewed_chunk_spans]
+                    if ambiguous_review_count + len(spans) > _TYPO_AMBIGUOUS_REVIEW_LIMIT:
+                        bypassed_ambiguous_spans.update(spans)
+                        continue
+                    ambiguous_review_count += len(spans)
+                for span_key in spans:
+                    match_start = span_key[0]
+                    match_end = match_start + len(original)
+                    if span_key in seen_chunk_spans:
+                        continue
+                    locally_grounded, target_offset = (
+                        _typo_occurrence_context(model_text, match_start, match_end) if ambiguous else (context, None)
+                    )
+                    reason = repaired_reason or str(row.get("reason") or "")
+                    # The verifier can accept or reject only this candidate at
+                    # this source location and never invent a new correction.
+                    try:
+                        verification, verification_usage = _request_typo_json([{
+                            "role": "user",
+                            "content": typo_verification_prompt(
+                                original=original, corrected=suggestion, context=locally_grounded,
+                                reason=reason, target_offset=target_offset,
+                            ),
+                        }], response_contract='typo-review')
+                    except Exception as exc:
+                        chunk_failed = True
+                        failure = failure or (str(exc)[:300] or type(exc).__name__)
+                        for key in usage_total:usage_total[key]+=getattr(exc,'known_model_usage',{}).get(key,0)
+                        continue
+                    usage_total["input_tokens"] += verification_usage["input_tokens"]
+                    usage_total["output_tokens"] += verification_usage["output_tokens"]
+                    if not SemanticResponseCache.reusable(verification, 'typo-review'):
+                        chunk_failed = True
+                        continue
+                    reviewed_chunk_spans.add(span_key)
+                    if verification.get("accepted") is not True:
+                        continue
+                    seen_chunk_spans.add(span_key)
+                    if ambiguous:
+                        reason = verification['reason']
+                    matched_segments = [item for item in chunk.get("segments", [])
+                                        if item.get("end", 0) > match_start and item.get("start", 0) < match_end]
+                    pages = [item.get("page") for item in matched_segments if item.get("page")]
+                    rects = []
+                    for item in matched_segments:
+                        bbox = item.get("bbox")
+                        if bbox and len(bbox) == 4 and item.get("page"):
+                            x1, y1, x2, y2 = [float(value) for value in bbox]
+                            rects.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                                          "width": float(item.get("page_width") or 0),
+                                          "height": float(item.get("page_height") or 0),
+                                          "page_number": item["page"]})
+                    location = None
+                    if pages and rects:
+                        x1 = min(rect["x1"] for rect in rects); y1 = min(rect["y1"] for rect in rects)
+                        x2 = max(rect["x2"] for rect in rects); y2 = max(rect["y2"] for rect in rects)
+                        first_rect = rects[0]
+                        bounding = {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                                    "width": first_rect["width"], "height": first_rect["height"],
+                                    "page_number": pages[0]}
+                        location = {"type": "pdf_bbox", "page_number": pages[0], "bounding_rect": bounding, "rects": rects, "text_excerpt": original[:120]}
+                    elif pages:
+                        location = {"type": "pdf_page", "page_number": pages[0], "text_excerpt": original[:120]}
+                    # Use the concrete source rectangles where available.  A text
+                    # key alone is insufficient: the same legitimate correction
+                    # may occur at distinct places in a paper.
+                    rect_key = tuple((rect["page_number"], round(rect["x1"], 1),
+                                      round(rect["y1"], 1), round(rect["x2"], 1),
+                                      round(rect["y2"], 1)) for rect in rects)
+                    finding_key = (surface_normalize(original),
+                                   surface_normalize(suggestion), rect_key or
+                                   (pages[0] if pages else None, match_start),
+                                   (index, match_start) if ambiguous else None)
+                    if finding_key in seen_findings:
+                        continue
+                    seen_findings.add(finding_key)
+                    findings.append({
+                        "finding_id": f"{TYPO_RULE}_{len(findings) + 1}", "rule_id": TYPO_RULE,
+                        "message": f"疑似错别字：{original[:120]}",
+                        "suggestion": suggestion,
+                        "location": location,
+                        "anchors": ([{"anchor_id": f"typo-{len(findings) + 1}",
+                                       "role": "source_span", "label": "疑似错别字",
+                                       "description": original, "location": location}]
+                                     if location else []),
+                        "evidence": [{"id": f"typo-chunk-{index + 1}", "kind": "source_span",
+                                      "provider": "repo-paper-model", "quote": locally_grounded[:120]}],
+                        "reason": reason[:300],
+                    })
+            ambiguity_limited = bool(bypassed_ambiguous_spans - reviewed_chunk_spans)
+            coverage_limited = coverage_limited or ambiguity_limited
+            if chunk_failed or ambiguity_limited:
                 failed_chunks.append(index)
-                failure=failure or '错别字分块返回结果不完整。'
+                if chunk_failed:
+                    failure=failure or '错别字分块返回结果不完整。'
             else:
                 completed_chunks += 1
                 if on_chunk_complete:on_chunk_complete({'chunk_index': index, 'completed_chunks': completed_chunks,
@@ -1047,10 +1217,14 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                        'completed_chunk_count':completed_chunks,'failed_chunk_indices':failed_chunks,
                        'timeout_split_chunk_indices':split_chunks,
                        **({'native_text_scope':scope} if scope is not None else {}),
+                       **({'incomplete_coverage': {'stage': 'typo-highlight',
+                                                   'completed': completed_chunks, 'total': len(chunks)}}
+                          if coverage_limited else {}),
                        **({"technical_failure": failure} if failure else {})},
             "execution_status": "error" if failure else "completed", "evidence_mode": "derived",
-            "outcome": "inconclusive" if failure else ("issues_found" if findings else "passed"),
-            "message": (f"错别字分块检测未完成：{public_failure_message(failure)}" if failure else None),
+            "outcome": "inconclusive" if failure or coverage_limited else ("issues_found" if findings else "passed"),
+            "message": (f"错别字分块检测未完成：{public_failure_message(failure)}" if failure else
+                        '部分错别字候选的重复引文未完成逐处核实，已保留确认结果。' if coverage_limited else None),
             "findings": findings, "model_usage": usage_total}
 
 def run_numeric_consistency_rule(ir: dict[str, Any], run_id=None) -> dict[str, Any]:
@@ -1064,7 +1238,11 @@ def run_numeric_consistency_rule(ir: dict[str, Any], run_id=None) -> dict[str, A
     if source and Path(source).is_file():
         attach_navigation(source, ir)
     trace = NumericRunTrace(ir, task_id=run_id)
-    result = run_numeric(ir, extract_bilingual_facts(ir), lambda messages: trace.call(request_json, messages), trace=trace)
+    def request(messages, *, compact=False):
+        transport = partial(request_json, _compact=True) if compact else request_json
+        return trace.call(transport, messages)
+
+    result = run_numeric(ir, extract_bilingual_facts(ir), request, trace=trace)
     return trace.finish(result)
 
 def _has_cjk(value: Any) -> bool:
@@ -2549,16 +2727,31 @@ def _run_semantic_rule_impl(ir, facts, rule_id, run_id=None, on_chunk_complete=N
             "findings": [],
         }
     params = None
-    usage = {"input_tokens": 0, "output_tokens": 0}
-    payload, usage = request_json([{"role": "user", "content": prompt}])
-    outcome = str(payload.get("outcome", "inconclusive")).lower()
-    if rule_id == 'bilingual_keywords_correspondence_check' and outcome == 'inconsistent':
-        initial = payload
-        payload, used = _review_keyword_mismatch(facts)
-        usage = {key: usage.get(key, 0) + used.get(key, 0) for key in ('input_tokens','output_tokens')}
-        params = {'comparison_mode':'keyword_evidence_review_v1','initial_assessment':initial,
-                  'review':payload,'terminology_context':facts.get('terminology_context') or []}
-        outcome = payload['outcome']
+    usage = {}
+    stage = 'keyword-comparison'
+    try:
+        payload, usage = _request_keyword_json(prompt, facts)
+        outcome = str(payload.get("outcome", "inconclusive")).lower()
+        if outcome == 'inconsistent':
+            stage = 'keyword-review'
+            initial = payload
+            payload, used = _review_keyword_mismatch(facts)
+            usage = _combined_usage(usage, used)
+            params = {'comparison_mode':'keyword_evidence_review_v1','initial_assessment':initial,
+                      'review':payload,'terminology_context':facts.get('terminology_context') or []}
+            outcome = payload['outcome']
+    except (ModelOutputTruncated, KeywordCoverageIncomplete) as error:
+        return {
+            'rule_run_id': f'run_{rule_id}', 'rule_id': rule_id, 'severity': 'warning',
+            'params': {'incomplete_coverage': {'stage': stage, 'completed': 0, 'total': 1}},
+            'execution_status': 'completed', 'evidence_mode': 'derived',
+            'outcome': 'inconclusive', 'message': '中英文关键词未完成全部核对，暂无法确认对应关系。',
+            'findings': [], 'model_usage': _combined_usage(usage, error.known_model_usage),
+        }
+    except Exception as error:
+        if usage:
+            error.known_model_usage = _combined_usage(usage, getattr(error, 'known_model_usage', {}))
+        raise
     findings = []
     if outcome == "inconsistent":
         abstract = rule_id.endswith("abstract_consistency_check")

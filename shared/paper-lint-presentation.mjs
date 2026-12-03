@@ -47,15 +47,22 @@ export function referenceResourceMessage(run) {
   return `检索资源暂不可用：${cause}，部分参考文献未完成核验，请稍后重试。`;
 }
 
-/** Report coverage for these two rules, including results saved before automatic recovery. */
+function hasSemanticCoverageNotice(run) {
+  return run.execution_status === 'completed' && Boolean(run.params?.incomplete_coverage);
+}
+
+/** Report verified coverage, including older reports with an execution error. */
 export function semanticCoverageMessage(run) {
   const typo = run.rule_id === 'typo_detection_check';
   const abstract = run.rule_id === 'bilingual_abstract_consistency_check';
+  const partial = hasSemanticCoverageNotice(run);
+  if (partial && run.rule_id === numericRule) return '部分摘要论点尚未核实。报告仅列出已核实的结果。';
+  if (partial && run.rule_id === 'bilingual_keywords_correspondence_check') return '中英文关键词对应关系尚未核实。';
   if (!typo && !abstract) return null;
-  const partial = abstract && run.execution_status === 'completed' && run.params?.validation_incomplete === true;
-  if (!partial && run.execution_status !== 'error') return null;
+  const legacyPartial = abstract && run.execution_status === 'completed' && run.params?.validation_incomplete === true;
+  if (!partial && !legacyPartial && run.execution_status !== 'error') return null;
   const message = run.message || '';
-  if (!partial && !/API 调用暂时繁忙|当前规则暂时无法完成|API 响应超时|尚未核实|^正文错别字检测尚未完成。/.test(message)) return null;
+  if (!partial && !legacyPartial && !/API 调用暂时繁忙|当前规则暂时无法完成|API 响应超时|尚未核实|^正文错别字检测尚未完成。/.test(message)) return null;
   if (abstract) return '中英文摘要有尚未核实的内容。报告仅列出已核实的结果。';
   const { chunk_count: total, completed_chunk_count: done } = run.params || {};
   if (Number.isInteger(total) && Number.isInteger(done) && done >= 0 && done < total) {
@@ -98,6 +105,7 @@ export function executionWarningFeedbackTargets(run) {
       }
     });
     if (run.execution_status === 'error' || params.failure || array(params.validation_errors).length) add('failure', 'failure');
+    if (hasSemanticCoverageNotice(run)) add('coverage', 'coverage');
   } else if (isGenericExecutionWarning(run)) {
     add('generic', 'generic');
   }
@@ -137,7 +145,8 @@ export function chapterPrerequisiteSuggestion(run) {
 function numericWarningCount(run) {
   const params = run.params || {};
   return array(params.preconditions).filter(condition => condition.passed === false && condition.status !== 'skipped').length
-    + Number(Boolean(run.execution_status === 'error' || params.failure || array(params.validation_errors).length));
+    + Number(Boolean(run.execution_status === 'error' || params.failure || array(params.validation_errors).length))
+    + Number(hasSemanticCoverageNotice(run));
 }
 
 function visibleFindings(run) {
