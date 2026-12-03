@@ -285,3 +285,36 @@ def test_one_small_continuation_header_does_not_truncate_abstract():
                   ('Keywords: Detection; Knowledge', [80, 200, 500, 212])]))
     assert facts['chinese_abstract'] == '中文摘要的第一部分。\n中文摘要的第二部分。'
     assert facts['english_abstract'] == 'The English abstract begins here.\nThe English abstract concludes here.'
+
+def test_cross_page_keywords_stop_before_title_leading_into_an_abstract():
+    facts = _facts(
+        _page(0, [
+            ('关键词：城市规划，风险沟通，社区参与', [90, 635, 411, 650]),
+            ('II', [290, 779, 305, 790]),
+        ]),
+        _page(1, [
+            ('URBAN DESIGN, RISK COMMUNICATION', [95, 168, 505, 185]),
+            ('AND COMMUNITY PARTICIPATION', [175, 188, 425, 205]),
+            ('Abstract', [250, 290, 350, 307]),
+            ('Urban design depends on public participation.', [91, 332, 505, 347]),
+            ('Keywords: urban design, risk communication, public participation', [90, 380, 550, 395]),
+        ]),
+    )
+    assert facts['chinese_keywords']['values'] == ['城市规划', '风险沟通', '社区参与']
+    assert facts['english_keywords']['values'] == ['urban design', 'risk communication', 'public participation']
+
+
+def test_mixed_language_keywords_keep_explicit_continuation_before_abstract():
+    facts = _facts(
+        _page(0, [
+            ('关键词：城市规划；', [90, 635, 410, 650]),
+            ('II', [290, 779, 305, 790]),
+        ]),
+        _page(1, [
+            ('GIS, Urban Data', [90, 168, 245, 183]),
+            ('Abstract', [250, 290, 350, 307]),
+            ('Urban data supports public participation.', [91, 332, 505, 347]),
+            ('Keywords: urban planning; GIS; urban data', [90, 380, 550, 395]),
+        ]),
+    )
+    assert facts['chinese_keywords']['values'] == ['城市规划', 'GIS', 'Urban Data']

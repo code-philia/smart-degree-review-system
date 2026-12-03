@@ -216,6 +216,25 @@ def extract_bilingual_facts(ir):
                         and abs(other["bbox"][1] - box[1]) <= 3
                         and abs(line_size(other) - size) <= 1 for other in earlier))
 
+    def opens_abstract_title(index, previous_line, pending_separator):
+        # Confirm a centered title against its abstract heading on the same page.
+        page, row = flat[index]
+        box = row.get("bbox")
+        width = float(page.get("width") or 600)
+        if not box or abs((box[0] + box[2] - width) / 2) > width * .05:
+            return False
+        title = text_at(index)
+        prominent = line_size(row) > line_size(previous_line) * 1.05
+        if not (prominent or (not pending_separator and title.isupper())):
+            return False
+        for later in range(index + 1, min(index + 9, len(flat))):
+            later_page, _ = flat[later]
+            if later_page is not page or _KEYWORDS.match(text_at(later)):
+                break
+            if compact(text_at(later)) in {"abstract", "摘要", "中文摘要", "英文摘要"} and not noise(later):
+                return True
+        return False
+
     keywords = []
     keyword_locations = {}
     for index, (page, line) in enumerate(flat):
@@ -260,6 +279,7 @@ def extract_bilingual_facts(ir):
                     list_tail = bool(_SEPARATOR.search(following))
                     if (not box or line_size(following_line) > line_size(previous) * 1.2
                             or box[1] > float(following_page.get('height') or 840) * .4
+                            or opens_abstract_title(following_index, previous, pending_separator)
                             or not (pending_separator or list_tail)
                             or len(following) > 250 or re.search(r'[。！？.!?:：]', following)):
                         break
