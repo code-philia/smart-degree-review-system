@@ -8,6 +8,7 @@ from typing import Any, Awaitable, Callable
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paper_compiler.frontend import build_paper
+from paper_compiler.local_checks import keyword_row_fragments, keyword_row_text
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _KEYWORDS = re.compile(r"^\s*(关键词|关键字|key\s*words?|keywords?)\s*[:：]\s*(.*)$", re.I)
@@ -54,40 +55,27 @@ def _line_rows(ir):
     return [str(line.get("text", "")).strip() for page in ir.get("layout", {}).get("pages", []) for line in page.get("lines", []) if str(line.get("text", "")).strip()]
 
 
+def _joined_keyword_row(parts):
+    anchor = parts[0]
+    if len(parts) == 1:
+        return anchor
+    return {**anchor, "text": keyword_row_text(parts),
+            "bbox": [anchor['bbox'][0], min(part['bbox'][1] for part in parts),
+                     parts[-1]['bbox'][2], max(part['bbox'][3] for part in parts)]}
+
+
 def _keyword_layout_lines(lines):
-    """Rejoin source fragments on a keyword row in physical reading order."""
+    """Rejoin source fragments on a labeled keyword row in physical reading order."""
     replacements, consumed = {}, set()
-    for index, line in enumerate(lines):
+    indices = {id(line): index for index, line in enumerate(lines)}
+    for line in lines:
         if not _KEYWORDS.match(str(line.get("text", "")).strip()) or not line.get("bbox"):
             continue
-        x1, y1, _x2, y2 = line["bbox"]
-        members = []
-        for other_index, other in enumerate(lines):
-            box = other.get("bbox")
-            if not box or box[0] < x1:
-                continue
-            if other_index != index and _KEYWORDS.match(str(other.get("text", "")).strip()):
-                continue
-            overlap = min(y2, box[3]) - max(y1, box[1])
-            if overlap >= max(1, min(y2 - y1, box[3] - box[1]) * .5):
-                members.append((other_index, other))
-        members.sort(key=lambda item: item[1]["bbox"][0])
-        if len(members) < 2:
+        parts = keyword_row_fragments(line, lines, _KEYWORDS.match)
+        if len(parts) < 2:
             continue
-        text, right, joined = "", x1, []
-        for other_index, other in members:
-            if other["bbox"][0] < right - .5:
-                continue
-            part = str(other.get("text", "")).strip()
-            if text and part and text[-1].isalnum() and part[0].isalnum():
-                text += " "
-            text += part
-            right = other["bbox"][2]
-            joined.append(other_index)
-        first = min(joined)
-        replacements[first] = {**line, "text": text,
-                               "bbox": [x1, min(lines[i]["bbox"][1] for i in joined),
-                                        right, max(lines[i]["bbox"][3] for i in joined)]}
+        joined = [indices[id(part)] for part in parts]
+        replacements[min(joined)] = _joined_keyword_row(parts)
         consumed.update(joined)
     return [replacements[i] if i in replacements else line
             for i, line in enumerate(lines) if i in replacements or i not in consumed]
@@ -118,8 +106,9 @@ def extract_bilingual_facts(ir):
     by_id = {node.get("id"): node for node in nodes if node.get("id")}
     # Native layout is authoritative: paragraph nodes can contain only the first
     # keyword row, or can still belong to a front-matter section after its end.
-    flat = [(page, line) for page in ir.get("layout", {}).get("pages", [])
-            for line in _keyword_layout_lines(page.get("lines", []))
+    pages = ir.get("layout", {}).get("pages", [])
+    page_lines = {page.get("page_index"): _keyword_layout_lines(page.get("lines", [])) for page in pages}
+    flat = [(page, line) for page in pages for line in page_lines[page.get("page_index")]
             if str(line.get("text", "")).strip()]
 
     def compact(text):
@@ -244,8 +233,11 @@ def extract_bilingual_facts(ir):
         parts = [match.group(2)]
         previous = line
         previous_page = page.get("page_index")
+        joined_fragments = set()
         for following_index in range(index + 1, len(flat)):
             following_page, following_line = flat[following_index]
+            if id(following_line) in joined_fragments:
+                continue
             following = str(following_line.get("text", "")).strip()
             wrapped = bool(re.search(r"[A-Za-z]-$", parts[-1].rstrip()))
             next_page = following_page.get("page_index")
@@ -270,6 +262,12 @@ def extract_bilingual_facts(ir):
                 continue
             if locator(following) or _KEYWORDS.match(following) or section_boundary(following, following_index, index):
                 break
+            row_parts = [following_line]
+            if following_line.get('bbox'):
+                row_parts = keyword_row_fragments(following_line, page_lines[next_page],
+                                                   lambda value: _KEYWORDS.match(value) or section_boundary(value))
+                following_line = _joined_keyword_row(row_parts)
+                following = following_line['text'].strip()
             if crossing_page:
                 if wrapped and not re.match(r'^[a-z]', following):
                     break
@@ -292,6 +290,7 @@ def extract_bilingual_facts(ir):
                 if gap < -line_height * .5 or gap > line_height * 1.5:
                     break
             parts.append(following)
+            joined_fragments.update(id(fragment) for fragment in row_parts[1:])
             previous = following_line
             previous_page = next_page
         combined = _join_wrapped_keyword_lines(parts)

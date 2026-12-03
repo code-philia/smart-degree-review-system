@@ -1,12 +1,12 @@
 """Six native-text checks over the shared Paper Model / Paper IR. No network."""
 import re
 from statistics import median
-from .structure import abstract_sections, section_display_name, _contents_page
+from .structure import CONCLUSION_COMPOSITE_TITLES, abstract_sections, section_display_name, _contents_page
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
 _CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:andcontextualization)?)$', re.I)
-_CONCLUSION = re.compile(r'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:未来)?(?:展望|工作|建议|讨论))?|总结|结论|总结[与和及](?:未来)?展望|结论[与和及](?:未来)?展望|总结[与和及]未来工作|研究结论|全文总结|研究总结|研究成果总结|总结展望|结论及建议|结语|结束语|conclusions?(?:andfuturework)?|summary(?:and(?:futurework|outlook))?)$', re.I)
+_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:未来)?(?:展望|工作|建议|讨论))?|总结|结论|总结[与和及](?:未来)?展望|结论[与和及](?:未来)?展望|总结[与和及]未来工作|研究结论|全文总结|研究总结|研究成果总结|总结展望|结论及建议|结语|结束语|conclusions?(?:andfuturework)?|summary(?:and(?:futurework|outlook))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'
@@ -580,19 +580,68 @@ def _english_keyword_block(text):
     return bool(_EN_KEYWORD_START.match(label.group(0).lstrip() if label else (text or '')))
 
 
+def keyword_row_fragments(anchor, candidates, is_boundary):
+    """Collect nearby horizontal fragments on the anchor's physical text row."""
+    x0, y0, _, y1 = anchor['bbox']
+    height = y1 - y0
+    peers = []
+    for candidate in candidates:
+        box = candidate.get('bbox')
+        if not box or candidate is anchor or box[0] < x0 or abs(candidate.get('direction', [1, 0])[1]) > .1:
+            continue
+        overlap = min(y1, box[3]) - max(y0, box[1])
+        if overlap >= max(1, min(height, box[3] - box[1]) * .5):
+            peers.append(candidate)
+    parts = [anchor]
+    for peer in sorted(peers, key=lambda row: row['bbox'][0]):
+        box = peer['bbox']
+        gap = box[0] - parts[-1]['bbox'][2]
+        if gap < -.5:
+            continue
+        if gap > min(60, 4 * min(height, box[3] - box[1])) or is_boundary(peer['text']):
+            break
+        parts.append(peer)
+    return parts
+
+
+def keyword_row_text(parts):
+    text = parts[0]['text'].rstrip()
+    for previous, part in zip(parts, parts[1:]):
+        tail = part['text'].strip()
+        if not tail:
+            continue
+        no_space = (tail[0] in ',，.;；、:：)]）'
+                    or text.endswith(('(', '（', '['))
+                    or bool(re.search(r'[\u3400-\u9fff]$', text) and re.match(r'[\u3400-\u9fff]', tail))
+                    or (text.endswith('-') and part['bbox'][0] - previous['bbox'][2] < 1))
+        text += ('' if no_space or not text else ' ') + tail
+    return text
+
+
 def _keyword_block(ir, node):
-    """Include adjacent hanging-indent lines that the frontend split into nodes."""
+    """Include adjacent keyword fragments that the frontend split into nodes."""
     sources = [_source(span) for span in node['provenance'] if _source(span)]
     if not sources:
         return node
     last = max(sources, key=lambda source: (source['page_index'], source['bbox'][1]))
     page, box = last['page_index'], last['bbox']
-    following = sorted((((_source(other['provenance'][0]) or {}).get('bbox'), other)
-                       for other in ir['nodes'] if other['id'] != node['id'] and other['text']
-                       and other['provenance'] and _node_page_index(other) == page
-                       and (_source(other['provenance'][0]) or {}).get('bbox', [0, -1])[1] >= box[3] - 1),
-                       key=lambda item: (item[0][1], item[0][0]))
+    peers = []
+    for other in ir['nodes']:
+        if other['id'] == node['id'] or not other['text'] or not other['provenance']:
+            continue
+        source = _source(other['provenance'][0])
+        if source and source['page_index'] == page and source.get('bbox'):
+            peers.append({'text': other['text'], 'bbox': source['bbox'], 'node': other})
     text = node['text']
+    anchor = {'text': text, 'bbox': box}
+    same_row = keyword_row_fragments(anchor, (peer for peer in peers if peer['node']['kind'] == 'Paragraph'),
+                                     lambda value: bool(_KEYWORD_LABEL.search(value) or _EN_KEYWORD_HEADING.fullmatch(value)))
+    if len(same_row) > 1:
+        text = keyword_row_text(same_row)
+        box = max((source['bbox'] for peer in same_row[1:] for span in peer['node']['provenance']
+                   if (source := _source(span))), key=lambda value: value[3])
+    following = sorted(((peer['bbox'], peer['node']) for peer in peers if peer['bbox'][1] >= box[3] - 1),
+                       key=lambda item: (item[0][1], item[0][0]))
     markers = list(_KEYWORD_MARKER.finditer(text))
     english = _english_keyword_block(text[markers[-1].start():] if markers else text)
     for next_box, other in following:

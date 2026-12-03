@@ -80,6 +80,13 @@ class FastLocalChecksTests(unittest.TestCase):
         node['text'] = '第3章 课题总结与未来展望'
         self.assertEqual(self.check(self.ir,[34])['34']['findings'], [])
 
+    def test_conclusion_accepts_composite_chapter_titles(self):
+        node = next(n for n in self.ir['nodes'] if n['id'] == 'conclusion-heading')
+        for heading in ('第三章 研究结论与相关建议', '第 3 章 主要结论、创新点与展望'):
+            with self.subTest(heading=heading):
+                node['text'] = heading
+                self.assertEqual(self.check(self.ir, [34])['34']['findings'], [])
+
     def test_dense_remaining_body_text_is_not_a_possible_title_page(self):
         from paper_compiler.local_checks import core_parts
         node = next(n for n in self.ir['nodes'] if n['id'] == 'title')

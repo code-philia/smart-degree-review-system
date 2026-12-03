@@ -19,6 +19,21 @@ def test_and_inside_a_keyword_is_not_a_list_delimiter():
     f=facts(page(0,[('Keywords: Cross-Lingual and Cross-Platform Alignment; Multi-source and Multi-modal Data',[80,300,550,312])]))
     assert f['english_keywords']['values']==['Cross-Lingual and Cross-Platform Alignment','Multi-source and Multi-modal Data']
 
+def test_semantic_prompt_includes_keywords_from_fragmented_continuation_rows():
+    f = facts(page(0, [
+        ('关键词：论文检测；文本分析；结构识别；交叉引用；文档审核',[80, 300, 500, 319]),
+        ('KEY WORDS: thesis review; text analysis',[80, 660, 500, 679]),
+        ('(TA);',[183, 681, 223, 700]),
+        ('structure',[244, 681, 318, 700]),
+        ('recognition;',[338, 681, 409, 700]),
+        ('cross',[429, 681, 500, 700]),
+        ('references; document review',[183, 701, 434, 720]),
+        ('- IV -',[282, 762, 310, 774]),
+    ]))
+    expected = ['thesis review', 'text analysis (TA)', 'structure recognition', 'cross references', 'document review']
+    assert f['english_keywords']['values'] == expected
+    assert json.dumps(expected, ensure_ascii=False) in prompt_for('bilingual_keywords_correspondence_check', f)
+
 @pytest.mark.parametrize('last,continued,expected',[
     ('Large Language Model, Intel AMX,','Performance Prediction',['Large Language Model','Intel AMX','Performance Prediction']),
     ('Missing Modality,','Contrastive Learning, Diffusion Model',['Missing Modality','Contrastive Learning','Diffusion Model']),

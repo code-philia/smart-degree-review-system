@@ -301,6 +301,44 @@ _STATISTICAL_COMPARISON = re.compile(
 _TREATMENT_COMPARISON = re.compile(r'处\s*理.{0,45}(?:对\s*照|较|与|相\s*比|(?<![a-z])CK(?![a-z]))', re.I | re.S)
 _P_VALUE = re.compile(r'(?<![a-z])p\s*[<≤=＜＝]\s*0[.．]\d+', re.I)
 _HYPOTHETICAL_RESULT = re.compile(r'^(?:如果|假如|若|假设|预期|预计|计划|拟)')
+_DESCRIPTIVE_STATISTICS = re.compile(r'描述\s*性\s*统计|\bdescriptive\s+statistics\b', re.I)
+
+
+def _descriptive_statistics_support(model, blocks):
+    """Recognize an observed-data summary from a source-grounded native table."""
+    captions = {(b['section_id'], b['page'], b['source_node_id']): b['text'] for b in blocks
+                if b['block_type'] == 'Caption' and _DESCRIPTIVE_STATISTICS.search(b['text'])}
+    patterns = (
+        r'(?:变量|指标|维度|量表|variables?|measures?|dimensions?)',
+        r'(?:均值|平均值|mean)(?:\((?:m|mean)\))?',
+        r'(?:标准差|标准偏差|standarddeviation|sd)(?:\(sd\))?',
+    )
+    for table in model.get('tables', []):
+        if table.get('reliability') != 'reliable' or table.get('native_cells_grounded') is not True or table.get('cross_page'):
+            continue
+        section, page = table.get('section_id'), table.get('page')
+        caption = next(((sid, captions[(section, page, sid)]) for sid in table.get('source_node_ids', [])
+                        if (section, page, sid) in captions), None)
+        if not caption or normalized(caption[1]) != normalized(table.get('caption') or ''):
+            continue
+        matrix = table.get('matrix') or []
+        if not matrix:
+            continue
+        header = [lexical(unicodedata.normalize('NFKC', str(cell))) for cell in matrix[0]]
+        indexes = [next((i for i, label in enumerate(header) if re.fullmatch(pattern, label)), None)
+                   for pattern in patterns]
+        if None in indexes:
+            continue
+        variable, mean, deviation = indexes
+        measured_variables = {str(row[variable]).strip() for row in matrix[1:] if len(row) > max(indexes)
+                              and row[variable] and re.search(r'[A-Za-z\u3400-\u9fff]', str(row[variable]))
+                              and re.fullmatch(r'[+\-−]?\d+(?:\.\d+)?', str(row[mean]).strip())
+                              and re.fullmatch(r'\+?\d+(?:\.\d+)?', str(row[deviation]).strip())}
+        if len(measured_variables) >= 2:
+            node, text = caption
+            return [{'kind': 'section_text', 'source_node_id': node, 'page': page,
+                     'matched_signal': _DESCRIPTIVE_STATISTICS.search(text).group(), 'table_id': table['table_id']}]
+    return []
 
 
 def experimental_support(model, section_id):
@@ -333,6 +371,8 @@ def experimental_support(model, section_id):
                 support.append({'kind': 'section_text', 'source_node_id': block['source_node_id'],
                                 'page': block['page'], 'matched_signal': match.group(0)})
                 break
+    if not support and _DESCRIPTIVE_STATISTICS.search(title):
+        return _descriptive_statistics_support(model, blocks)
     return support
 
 
@@ -453,6 +493,11 @@ def structure_input(context):
 
 # Consume grouped integers atomically and keep matches in original PDF coordinates.
 _NUMBER = re.compile(r'(?:\d{1,3}(?:,\d{3})+(?!\d|,\d)|\d+)(?:\.\d+)?')
+_COEFFICIENT_VALUE = re.compile(r'(?P<sign>[+\-−＋－]?)\s*(?P<digits>\d+(?:\.\d+)?)')
+_COEFFICIENT_LIST = re.compile(
+    r'(?:(?<=[（(])\s*β\s*[=＝]|(?<![A-Za-z0-9_])β\s*分别为)\s*'
+    rf'(?P<values>{_COEFFICIENT_VALUE.pattern}(?:\s*[、和及与]\s*[+\-−＋－]?\s*\d+(?:\.\d+)?)*)'
+    r'(?=\s*(?:[）),，;；。！？!?]|$))')
 _CLASSIFICATION_METRIC = re.compile(r"(?<![a-z0-9_])(?:F1(?![a-z0-9_])|Cohen(?:['’]s)?\s*(?:κ|kappa)(?![a-z0-9_]))", re.I)
 _DATASET_CONSTRUCTION = re.compile(r'(?:构建|建立|形成|收集|采集)[^。！？]{0,90}?(?:实验数据|数据集|样本集)')
 _SAMPLE_UNIT = re.compile(r'\s*(?:个|份|条|例)\s*[\u3400-\u9fffA-Za-z\s]{0,18}?样\s*本')
@@ -460,6 +505,16 @@ _SAMPLE_UNIT = re.compile(r'\s*(?:个|份|条|例)\s*[\u3400-\u9fffA-Za-z\s]{0,1
 
 def number_value(match):
     return format(Decimal(match.group().replace(',', '')).normalize(), 'f')
+
+
+def _signed_coefficient(value, sign):
+    return '-' + value if value != '0' and sign in {'-', '−', '－'} else value
+
+
+def _coefficient_tokens(text):
+    return {token.span('digits'): _signed_coefficient(format(Decimal(token['digits']).normalize(), 'f'), token['sign'])
+            for group in _COEFFICIENT_LIST.finditer(text)
+            for token in _COEFFICIENT_VALUE.finditer(text, *group.span('values'))}
 
 
 def grounded_condition_counts(condition, source):
@@ -540,6 +595,7 @@ def numeric_candidates(text):
     metric = re.compile(r'准确率|精度|误差|提升|降低|减少|增加|时延|延迟|耗时|吞吐|性能|距离|次数|加速|召回|得分|分数|比例|Pass@|accuracy|latency|speedup|error|score', re.I)
     for span in abstract_spans(text):
         source = span['text']
+        coefficients = _coefficient_tokens(source)
         # Normalize metric glyphs only for recognition, never source or offsets.
         metric_source = unicodedata.normalize('NFKC', source)
         additional_metric = (_METRIC_EXTENSION.search(metric_source) and
@@ -598,10 +654,10 @@ def numeric_candidates(text):
             elif (match.group() == '2' and re.search(r'(?<![A-Za-z0-9_])R\s*(?:\^\s*)?$',
                     unicodedata.normalize('NFKC', before), re.I)):
                 reason = 'identifier_or_metric_index'
-            elif (not (negative_measure or interval_endpoint) and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
+            elif (match.span() not in coefficients and not (negative_measure or interval_endpoint) and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
                   or (re.search(r'[A-Za-z]\s+$', before) and re.match(r'\s*-\s*\d+[A-Za-z]', after)))):
                 reason = 'identifier_or_metric_index'
-            elif not (measured_unit or metric.search(source) or additional_metric
+            elif not (match.span() in coefficients or measured_unit or metric.search(source) or additional_metric
                       or (classification and re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?)', match.group())
                           and not re.match(r'[A-Za-z0-9_]', after))
                       or (dataset and _SAMPLE_UNIT.match(after))):
@@ -615,6 +671,8 @@ def numeric_candidates(text):
                     row.update(source_text=match.group(), unit=data_unit.group(1))
                 elif native_unit:
                     row.update(source_text=match.group(), unit=_canonical_result_unit(native_unit))
+                if match.span() in coefficients:
+                    row['signed_coefficient'] = coefficients[match.span()]
                 candidates.append(row)
         for token in chinese_multiplier_tokens(source):
             row = {**token, 'abstract_span_id': span['id'],
@@ -1045,6 +1103,7 @@ def structure_prompt(context):
             'abstract_numeric_inventory和numeric_candidates是程序筛选的可核验指标候选，不是所有数字。仅为实际实验结果构建论点；年份、章节号、引用编号、普通序号、模型名称和Pass@后的指标索引不得作为数值论点。excluded_numeric_tokens仅用于审计，不要求覆盖。候选仍需根据语义确认；不能仅因候选中有非实验数字就判第一项失败。不能漏掉非百分比的绝对数值、距离、次数、时延或误差；一个声明可保留同一指标区间的两个界限；不同指标须拆分。'
             'numeric_candidates中normalization=chinese-integer-multiplier/1.0表示有精确原文范围的中文倍数；'
             '保留该原文对应的数值number和倍数unit，不能因原文使用中文数字而遗漏。'
+            'signed_coefficient标记摘要原文中明确列出的回归系数；number保留其正负号，不含单位，按原文区分对象和交互项。'
             'declarations还可提供dataset、method、baseline字符串，便于本地检索。只使用给定真实section_id和source_node_id。每项声明必须关联贡献、正文主要研究章节和其下级实验子章节；'
             'condition只填写区分实验数值的具体设置，如硬件、数据、负载或工作模式；一般设计目标或方法性质不单独作为实验条件，没有具体设置时填空字符串，原文限定仍保留在摘要上下文中。'
             '输出前逐项核对declarations的每个id在mappings中恰好出现一次；新增或保留声明时不得漏掉其映射。'
@@ -1297,6 +1356,7 @@ def validate_structure(data, context, model, *, check_coverage=True):
     contributions = unique(rows(data, 'contributions'))
     declarations = unique(rows(data, 'declarations'))
     abstract = normalized(context['abstract'])
+    covered_coefficients = set()
     for c in contributions.values():
         require(isinstance(c.get('text'), str) and grounded_quote(c['text'], context['abstract']), 'contribution not grounded in abstract')
         sid = c.get('abstract_span_id')
@@ -1327,9 +1387,15 @@ def validate_structure(data, context, model, *, check_coverage=True):
             require(represented <= source_values, 'numeric value is not a candidate in declaration source')
             declared_unit = _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(d['unit'].strip()))
             for value in represented:
-                units = {c.get('unit') for c in scoped if c['value'] == value}
+                matching = [c for c in scoped if c['value'] == value]
+                units = {c.get('unit') for c in matching}
                 if declared_unit or units <= _NATIVE_RESULT_UNITS:
                     require(declared_unit in units, 'numeric unit is not a candidate in declaration source')
+                if all('signed_coefficient' in c for c in matching):
+                    supplied = _COEFFICIENT_VALUE.fullmatch(str(d['number']).strip())
+                    signed = _signed_coefficient(value, supplied['sign']) if supplied else None
+                    require(signed in _coefficient_tokens(d['text']).values(), 'coefficient sign or value does not match source declaration')
+                    covered_coefficients.add((sid, signed))
         require(not (len(percentage_values(d['text'])) > 1 and re.search(r'同时(?!期)|以及|并且', d['text']) and not d.get('abstract_span_id')), 'split independent numeric metrics into separate declarations')
     mappings = unique(rows(data, 'mappings'), 'declaration_id')
     require(set(mappings) <= set(declarations), 'mapping has unknown declaration')
@@ -1417,6 +1483,9 @@ def validate_structure(data, context, model, *, check_coverage=True):
             if not covered_here:
                 multiplier_missing.append(sid + '=' + value)
         require(not multiplier_missing, 'missing abstract multiplier declarations: ' + ', '.join(multiplier_missing))
+        coefficients = {(c['abstract_span_id'], c['signed_coefficient'])
+                        for c in context.get('numeric_candidates', []) if 'signed_coefficient' in c}
+        require(coefficients <= covered_coefficients, 'missing abstract coefficient declarations')
         required_measurements = {(c['abstract_span_id'], c['value'], c['unit'])
                                  for c in context.get('numeric_candidates', [])
                                  if c.get('unit') in _NATIVE_RESULT_UNITS}

@@ -94,6 +94,43 @@ def test_arabic_tokens_and_candidate_rows_remain_exactly_unchanged():
     assert [row['reason'] for row in excluded] == ['year', 'identifier_or_metric_index', 'identifier_or_metric_index']
 
 
+def test_signed_beta_and_coefficient_series_remain_source_grounded():
+    abstract = '负向作用（β=−0.410）、正向作用（β=0.286）。交互项β分别为0.072、0.089 和0.073，p<0.05。'
+    candidates, excluded = n.numeric_candidates(abstract)
+    assert [(row['value'], row['signed_coefficient']) for row in candidates] == [
+        ('0.41', '-0.41'), ('0.286', '0.286'), ('0.072', '0.072'),
+        ('0.089', '0.089'), ('0.073', '0.073')]
+    assert [abstract[row['start']:row['end']] for row in candidates] == [
+        '0.410', '0.286', '0.072', '0.089', '0.073']
+    assert [row['value'] for row in excluded] == ['0.05']
+
+
+@pytest.mark.parametrize('text', [
+    '搜索参数 alphaβ=0.6。', '公式 β=0.4+2x。', '设 β=0.8 用于初始化。',
+    '参数中 F1、p<0.05。', '系数符号 β1 和 β2。',
+])
+def test_beta_shaped_symbols_and_non_result_parameters_are_not_admitted(text):
+    assert not [row for row in n.numeric_candidates(text)[0] if 'signed_coefficient' in row]
+
+
+def test_beta_validation_preserves_sign_and_requires_coverage():
+    _, model, context, structure = source_structure('本文提出模型。负向作用（β=-0.41），正向作用（β=0.286）。')
+    first = structure['declarations'][0]
+    first.update(number=-0.41, metric='负向回归系数', unit='')
+    structure['declarations'].append({**first, 'id': 'd2', 'number': 0.286, 'metric': '正向回归系数'})
+    structure['mappings'].append({**structure['mappings'][0], 'declaration_id': 'd2'})
+    resolved = n.resolve_structure(structure, context, model)
+    assert n.validate_structure(resolved, context, model)
+    wrong_sign = copy.deepcopy(resolved)
+    wrong_sign['declarations'][0]['number'] = 0.41
+    with pytest.raises(n.ContractError, match='coefficient sign'):
+        n.validate_structure(wrong_sign, context, model)
+    resolved['declarations'].pop()
+    resolved['mappings'].pop()
+    with pytest.raises(n.ContractError, match='missing abstract coefficient'):
+        n.validate_structure(resolved, context, model)
+
+
 @pytest.mark.parametrize('method', ['二倍稀释法', '两倍稀\n释法', '二 倍\n稀释法'])
 def test_named_dilution_method_is_not_a_numeric_result(method):
     ir, _, _ = fixture()
@@ -267,6 +304,45 @@ def test_real_experiment_source_keeps_original_acceptance():
     ir, facts, structure = fixture()
     model = n.source_model(ir)
     assert n.validate_structure(structure, n.structure_context(facts, model), model)
+
+
+def descriptive_statistic_table_structure():
+    ir, facts, structure = fixture()
+    for node in ir['nodes']:
+        if node['id'] in {'eh', 'caption'}:
+            node['text'] = '3.4 描述性统计' if node['id'] == 'eh' else '表3-2 描述性统计'
+            node['provenance'][0]['node_text_end'] = len(node['text'])
+    model = n.source_model(ir)
+    model['tables'] = [{
+        'table_id': 'p8-t1', 'section_id': 'exp', 'page': 8, 'caption': '表3-2 描述性统计',
+        'source_node_ids': ['caption'], 'reliability': 'reliable', 'native_cells_grounded': True,
+        'matrix': [['变量', '平均值（M）', '标准差（SD）'],
+                   ['参与度', '3.5', '0.8'], ['体验评分', '4', '0.6']],
+    }]
+    return model, n.structure_context(facts, model), structure
+
+
+def test_native_mean_and_standard_deviation_table_establishes_empirical_result_scope():
+    model, context, structure = descriptive_statistic_table_structure()
+    assert n.validate_structure(structure, context, model)
+    support, = n.experimental_support(model, 'exp')
+    assert (support['source_node_id'], support['page'], support['table_id']) == ('caption', 8, 'p8-t1')
+
+
+@pytest.mark.parametrize('change', [
+    {'reliability': 'limited'},
+    {'native_cells_grounded': False},
+    {'section_id': 'other'},
+    {'source_node_ids': ['data']},
+    {'caption': '表3-2 描述性统计示例'},
+    {'matrix': [['变量', '平均值', '标准差'], ['甲', 'M', 'SD'], ['乙', 'M', 'SD']]},
+    {'matrix': [['变量', '平均值', '最大值'], ['甲', '3.5', '5'], ['乙', '4', '5']]},
+])
+def test_descriptive_statistics_label_alone_is_not_empirical_result_support(change):
+    model, context, structure = descriptive_statistic_table_structure()
+    model['tables'][0].update(change)
+    with pytest.raises(n.ContractError, match='mapped experiment classification lacks supporting source text'):
+        n.validate_structure(structure, context, model)
 
 
 def quantitative_comparison_section(text, kind='Paragraph'):

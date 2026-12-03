@@ -95,3 +95,22 @@ def test_both_languages_in_one_native_paragraph_are_counted_separately(tmp_path,
     assert any(zh in (n['text'] or '') and en in (n['text'] or '') for n in ir['nodes'])
     found=findings(ir)
     assert [f['message'] for f in found]==[MESSAGE.format(lang,n) for lang,n in [('中文',chinese_count),('英文',english_count)] if n<3]
+
+
+@pytest.mark.parametrize('count', [2, 5])
+def test_count_reads_values_positioned_to_the_right_of_keyword_label(tmp_path, count):
+    path = tmp_path / 'positioned-keywords.pdf'
+    values = ['document planning', 'structure analysis', 'source matching', 'review', 'evaluation'][:count]
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=600, height=800)
+        page.insert_text((80, 90), 'Abstract', fontsize=18)
+        page.insert_text((80, 140), 'This study describes a method for document review.', fontsize=12)
+        page.insert_text((80, 210), 'Key words:', fontname='hebo', fontsize=12)
+        page.insert_text((160, 210), '; '.join(values[:-1]) + ';', fontsize=12)
+        page.insert_text((80, 230), values[-1], fontsize=12)
+        doc.save(path)
+
+    ir = _build_source_tree(path, include_citations=False)
+    result = detect_ir(ir, [36])['36']
+    assert result['status'] == 'completed'
+    assert [finding['message'] for finding in result['findings']] == ([MESSAGE.format('英文', 2)] if count == 2 else [])

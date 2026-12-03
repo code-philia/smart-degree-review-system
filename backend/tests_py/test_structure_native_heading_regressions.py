@@ -36,6 +36,25 @@ def test_prominent_peer_chapter_does_not_require_intro_bold_style():
     assert result["structure"]["observed_sections"]["主体"] is True
 
 
+@pytest.mark.parametrize("heading", [
+    "第三章 研究结论与相关建议",
+    "第 3 章 主要结论、创新点与展望",
+])
+def test_composite_conclusion_is_recognized_as_core_chapter(heading):
+    pages = native_thesis()
+    pages[6]["lines"][0] = line(heading)
+    result = assess_document_pages(pages)
+    assert result["status"] == "accepted"
+    assert result["structure"]["observed_sections"]["结论"] is True
+
+
+@pytest.mark.parametrize("heading", ["第三章 本章小结", "第三章 主要结论、创新点与展望如下"])
+def test_summary_and_heading_mentions_do_not_supply_a_missing_conclusion(heading):
+    pages = native_thesis()
+    pages[6]["lines"][0] = line(heading)
+    assert "结论" in assess_document_pages(pages)["missing_sections"]
+
+
 def test_repeated_low_running_intro_header_does_not_hide_bilingual_abstracts():
     pages = native_thesis(running_intro=True)
     result = assess_document_pages(pages)
