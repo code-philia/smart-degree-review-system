@@ -160,13 +160,12 @@ export function FindingsPane({
     : visibleRuleOptions.some(option => option.status !== 'completed');
   const severityEmpty = !pending && !incomplete && filter !== 'all';
   const noResults = ruleRuns?.length === 0 && selectedRuleIds?.length === 0;
+  const hideIncompleteEmptyState = !noResults && !pending && (selectedOption ? selectedOption.status === 'needs_review' : incomplete);
   const emptyTitle = noResults ? '暂无可展示的检测结果。' : pending ? '正在检测相关问题'
     : severityEmpty ? filter === 'execution' ? '当前筛选未发现检测异常提醒' : `当前筛选未发现${severityLabels[filter as keyof typeof severityLabels]}级别的问题`
     : selectedOption?.status === 'error' ? '本规则检测失败'
-    : selectedOption?.status === 'needs_review' ? '本规则暂无法判定'
     : selectedOption?.status === 'execution_warning' ? '检测异常提醒'
     : selectedOption?.status === 'not_applicable' ? '本规则不适用'
-    : incomplete ? '部分规则未完成有效检测'
     : selectedRun?.rule_id === 'sjtu_rule_32' ? '未发现疑似不存在的引用'
     : selectedOption ? '本规则未检测出问题' : '未检测出问题';
   const emptyDescription = pending ? <RichMessage name="pending-description">检测完成后自动更新，您可以先查看其他已完成规则的结果。</RichMessage>
@@ -229,7 +228,7 @@ export function FindingsPane({
           onSelectEntry={selectedRun && onReferenceEntryClick ? (check, index) => onReferenceEntryClick(selectedRun, check, index) : undefined}/> : null}
         {filter !== 'execution' && filtered.length > 0 && incomplete && selectedRun?.rule_id === 'sjtu_rule_32' ? <p role="status" className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-800"><ReportProse text={referenceReviewMessage(selectedRun)} /></p> : null}
         {filter === 'execution' && visibleWarnings.length > 0 ? <p className="rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-600">如需使用以下规则，请按建议内容调整；如无需使用，请忽略以下内容</p> : null}
-        {cards.length > 0 || (filter === 'all' && referenceOverview) ? null : (
+        {cards.length > 0 || hideIncompleteEmptyState || (filter === 'all' && referenceOverview) ? null : (
           <div data-i18n-report-empty="" className="flex h-full min-h-60 flex-col items-center justify-center text-center">
             <EmptyIcon data-testid={!pending && !incomplete && !severityEmpty ? 'rule-empty-icon' : undefined} className={`size-8 ${pending ? 'animate-spin text-brand-600 motion-reduce:animate-none' : severityEmpty ? 'text-slate-400' : incomplete ? 'text-amber-600' : 'text-success-600'}`} />
             <p className="mt-3 text-sm font-bold text-slate-900">{emptyTitle}</p>

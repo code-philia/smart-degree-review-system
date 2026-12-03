@@ -1,16 +1,16 @@
-"""Numeric-only regressions from native thesis line geometry (no PDF outline)."""
+"""Numeric-only regressions from native thesis line geometry and PDF outlines."""
 import copy
 import pytest
 from numeric_navigation import attach_navigation, navigation_model
 
 
-def native_ir(monkeypatch, rows):
+def native_ir(monkeypatch, rows, outline=()):
     # Tuples: page, native text, x0, y0, font size, x1, font.
     import pymupdf
     class Doc:
         def __enter__(self): return self
         def __exit__(self, *args): pass
-        def get_toc(self, **kwargs): return []
+        def get_toc(self, **kwargs): return list(outline)
     monkeypatch.setattr(pymupdf, 'open', lambda *args: Doc())
     pages, nodes = {}, [{'id': 'body', 'kind': 'Body', 'children': [], 'attrs': {}}]
     for i, (page, text, x, y, size, right, font) in enumerate(rows):
@@ -38,6 +38,41 @@ def chapters():
     return [row(2, '第1 章', 230, right=278), row(2, '绪论', 294, right=326),
             row(2, '这是一段普通正文，用来说明所采用方法及其具体实验条件。', y=170, size=12, right=524, font='FandolSong-Regular'),
             row(3, '第2 章', 230, right=278), row(3, '融合模型', 294, right=358)]
+
+
+@pytest.mark.parametrize('title', ['第 2 章 融合模型', '第 二 章 融合模型'])
+def test_native_outline_accepts_a_numbered_chapter_with_pdf_whitespace(monkeypatch, title):
+    outline = [(1, '第2章 融合模型', 3), (2, '2.1 实验结果', 3), (2, '2.2 小结', 4)]
+    rows = [row(3, title), row(3, '2.1 实验结果', y=220, size=14),
+            row(4, '16.64 表格中的数值', y=125, size=12, font='FandolSong-Regular'),
+            row(4, '测试的正确率为95%。', y=155, size=12, font='FandolSong-Regular'),
+            row(4, '2.2 小结', y=240, size=14)]
+    ir = native_ir(monkeypatch, rows, outline)
+    attach_navigation('unused.pdf', ir)
+    assert 'numeric_navigation' in ir
+    model = navigation_model(ir)
+    sections = list(model['sections'].values())
+    assert [s['title'] for s in sections] == [title, '2.1 实验结果', '2.2 小结']
+    assert sections[1]['parent_id'] == sections[0]['section_id']
+    witness = next(b for b in model['blocks'] if b['text'] == '测试的正确率为95%。')
+    assert witness['section_id'] == sections[1]['section_id'] and witness['page'] == 4
+
+
+@pytest.mark.parametrize(('native_title', 'bookmark'), [
+    ('2.1 实验结果', '2.1 实验结果'),
+    ('第 2 章 实验结果', '第3章 实验结果'),
+])
+def test_native_outline_does_not_promote_subsections_or_conflicting_numbers(monkeypatch, native_title, bookmark):
+    ir = native_ir(monkeypatch, [row(3, native_title)], [(1, bookmark, 3)])
+    attach_navigation('unused.pdf', ir)
+    assert 'numeric_navigation' not in ir
+
+
+@pytest.mark.parametrize('title', ['2 Methods', 'CHAPTER 2 Methods', 'Introduction'])
+def test_outline_preserves_existing_root_title_styles(monkeypatch, title):
+    ir = native_ir(monkeypatch, [row(3, title)], [(1, title, 3)])
+    attach_navigation('unused.pdf', ir)
+    assert [s['title'] for s in ir['numeric_navigation']['sections']] == [title]
 
 
 def test_recovers_same_visual_row_number_and_experiment_title(monkeypatch):

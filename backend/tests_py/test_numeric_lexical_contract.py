@@ -94,6 +94,96 @@ def test_arabic_tokens_and_candidate_rows_remain_exactly_unchanged():
     assert [row['reason'] for row in excluded] == ['year', 'identifier_or_metric_index', 'identifier_or_metric_index']
 
 
+@pytest.mark.parametrize('method', ['二倍稀释法', '两倍稀\n释法', '二 倍\n稀释法'])
+def test_named_dilution_method_is_not_a_numeric_result(method):
+    ir, _, _ = fixture()
+    def unexpected_request(messages):
+        pytest.fail('a method name alone should not call the model')
+    result = n.run_numeric(ir, {'chinese_abstract': f'采用{method}测量响应。'}, unexpected_request)
+    assert result['execution_status'] == 'completed'
+    assert result['outcome'] == 'not_applicable'
+    assert result['params']['stage'] == 'preconditions'
+
+
+def test_a_real_numeric_result_survives_the_named_dilution_method_in_the_same_sentence():
+    abstract = '采用两倍稀释法，设备的处理速度提高两倍。'
+    candidates, excluded = n.numeric_candidates(abstract)
+    result, = candidates
+    method, = excluded
+    assert result['value'] == '2' and result['start'] == abstract.rindex('两倍')
+    assert method['start'] == abstract.index('两倍') and method['reason'] == 'method_name'
+
+
+@pytest.mark.parametrize(('source', 'unit', 'written_values'), [
+    ('测得体积为14.70 mm³。', 'mm³', ['14.70']),
+    ('测得体积为14.70 和15.31 mm³。', 'mm³', ['14.70', '15.31']),
+    ('两组的均值分别为42.38和46.12\ng / 株。', 'g/株', ['42.38', '46.12']),
+    ('均值为71.23 g／株。', 'g/株', ['71.23']),
+    ('偏差对应的体积为14.70 mm^3。', 'mm³', ['14.70']),
+])
+def test_native_measurements_preserve_each_value_and_its_shared_source_unit(source, unit, written_values):
+    candidates, _ = n.numeric_candidates(source)
+    assert [source[row['start']:row['end']] for row in candidates] == written_values
+    assert [row.get('source_text') for row in candidates] == written_values
+    assert [row.get('unit') for row in candidates] == [unit] * len(written_values)
+
+
+@pytest.mark.parametrize(('source', 'measured'), [
+    ('用Q-14和15 mm³对照。', {'15'}),
+    ('表达式x=14 mm³。', set()),
+    ('标签14 mm³A和15 g/株A。', set()),
+    ('表中速率为14 mm³/s。', set()),
+    ('给出14个样片及15 mm³。', {'15'}),
+])
+def test_native_units_do_not_inherit_across_identifiers_formulas_or_unrelated_counts(source, measured):
+    candidates, _ = n.numeric_candidates(source)
+    assert {row['value'] for row in candidates} == measured
+
+
+@pytest.mark.parametrize('label', ['16S rRNA', '16 S\nrRNA'])
+def test_complete_rna_identifier_does_not_supplant_measured_seconds(label):
+    source = f'在{label}分析中测量时间为16 s，准确率92.5%。'
+    candidates, excluded = n.numeric_candidates(source)
+    assert [row['value'] for row in candidates] == ['16', '92.5']
+    assert excluded == [{'abstract_span_id': 'a1', 'value': '16', 'start': 1, 'end': 3,
+                         'reason': 'identifier_or_metric_index'}]
+
+
+def test_cubic_millimeter_alias_is_source_compatible_but_other_units_are_not():
+    _, model, context, structure = source_structure('本文提出融合模型。测得体积为14.70 mm³。')
+    declaration = structure['declarations'][0]
+    declaration.update(number='14.70', unit='mm^3')
+    assert n.validate_structure(n.resolve_structure(structure, context, model), context, model)
+    declaration['unit'] = 'g/株'
+    with pytest.raises(n.ContractError, match='numeric unit is not a candidate in declaration source'):
+        n.validate_structure(n.resolve_structure(structure, context, model), context, model)
+
+
+def test_native_measurement_coverage_requires_both_shared_values():
+    _, model, context, structure = source_structure('本文提出融合模型。均值分别为42.38和46.12 g/株。')
+    primary = structure['declarations'][0]
+    primary.update(number='42.38', unit='g/株')
+    with pytest.raises(n.ContractError, match='missing abstract physical quantity declarations'):
+        n.validate_structure(n.resolve_structure(structure, context, model), context, model)
+    secondary = {**primary, 'id': 'd2', 'number': '46.12', 'unit': 'g / 株'}
+    structure['declarations'].append(secondary)
+    structure['mappings'].append({**structure['mappings'][0], 'declaration_id': 'd2'})
+    assert n.validate_structure(n.resolve_structure(structure, context, model), context, model)
+
+
+def test_equal_numbers_with_different_physical_units_keep_separate_coverage():
+    _, model, context, structure = source_structure(
+        '本文提出融合模型。体积为12.5 mm³，单株质量为12.5 g/株。')
+    structure['declarations'][0].update(number='12.5', unit='mm³')
+    resolved = n.resolve_structure(structure, context, model)
+    assert n.validate_structure(resolved, context, model, check_coverage=False)
+    assert n._uncovered_structure_candidates(resolved['declarations'], context) == [
+        {'abstract_span_id': 'a2', 'value': '12.5', 'unit': 'g/株'},
+    ]
+    with pytest.raises(n.ContractError, match='missing abstract physical quantity declarations'):
+        n.validate_structure(resolved, context, model)
+
+
 @pytest.mark.parametrize('text', ['相对误差控制在-5.02%至6.93%。', '误差为-5.02毫秒。',
                                  'The error is -5.02% with a maximum of 6.93%.',
                                  'Latency changed by -5.02 ms.'])
@@ -177,6 +267,40 @@ def test_real_experiment_source_keeps_original_acceptance():
     ir, facts, structure = fixture()
     model = n.source_model(ir)
     assert n.validate_structure(structure, n.structure_context(facts, model), model)
+
+
+def quantitative_comparison_section(text, kind='Paragraph'):
+    ir, facts, structure = unsupported_experiment()
+    heading = next(row for row in ir['nodes'] if row['id'] == 'eh')
+    heading['text'] = '3.4 处理差异'
+    heading['provenance'][0]['node_text_end'] = len(heading['text'])
+    node = next(row for row in ir['nodes'] if row['id'] == 'data')
+    node.update(text=text, kind=kind)
+    node['provenance'][0]['node_text_end'] = len(text)
+    model = n.source_model(ir)
+    return model, n.structure_context(facts, model), structure
+
+
+def test_native_statistical_comparison_supports_a_generically_titled_results_section():
+    source = '处理组较对照组的平均偏差下降\n12.5%（p <\n0.05）。'
+    model, context, structure = quantitative_comparison_section(source)
+    assert n.validate_structure(structure, context, model)
+    evidence, = n.experimental_support(model, 'exp')
+    assert (evidence['source_node_id'], evidence['page']) == ('data', 8)
+    assert evidence['matched_signal'] in source
+
+
+@pytest.mark.parametrize(('text', 'kind'), [
+    ('处理组较对照组的平均偏差下降12.5%。预先设定统计阈值p < 0.05。', 'Paragraph'),
+    ('数据的平均偏差较历史记录下降12.5%（p < 0.05）。', 'Paragraph'),
+    ('处理组较对照组的平均偏差下降12.5%。', 'Paragraph'),
+    ('处理组较对照组的平均偏差下降12.5%（p < 0.05）。', 'Caption'),
+    ('若处理组较对照组的平均偏差下降12.5%且p < 0.05，则登记该项。', 'Paragraph'),
+])
+def test_statistical_comparison_requires_a_native_paragraph_with_an_observed_result(text, kind):
+    model, context, structure = quantitative_comparison_section(text, kind)
+    with pytest.raises(n.ContractError, match='mapped experiment classification lacks supporting source text'):
+        n.validate_structure(structure, context, model)
 
 
 def test_same_numeric_value_with_percent_unit_cannot_cover_a_chinese_multiplier():
@@ -796,6 +920,24 @@ def test_precondition_metadata_failure_diagnostic_names_each_field_without_norma
     with pytest.raises(n.ContractError, match='precondition suggestion must be text'):
         n.validate_structure(structure, context, model)
 
+
+
+@pytest.mark.parametrize('suggestion', [{}, {'suggestion': None}])
+def test_locator_normalizes_unspecified_suggestions_only_for_passed_preconditions(suggestion):
+    ir, facts, structure = fixture()
+    first = structure['preconditions'][0]
+    first.pop('suggestion')
+    first.update(suggestion)
+    model = n.source_model(ir)
+    context = n.structure_context(facts, model)
+    resolved = n.resolve_structure(structure, context, model)
+    assert n.validate_structure(resolved, context, model)
+    assert resolved['preconditions'][0] == {**first, 'suggestion': ''}
+    assert first.get('suggestion') is None
+
+    first['passed'] = False
+    with pytest.raises(n.ContractError, match='precondition suggestion must be text'):
+        n.validate_structure(n.resolve_structure(structure, context, model), context, model)
 
 
 def test_valid_numeric_main_path_never_calls_failure_helper_or_adds_model_calls(monkeypatch):

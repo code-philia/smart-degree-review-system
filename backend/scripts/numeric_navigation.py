@@ -329,6 +329,10 @@ def attach_navigation(pdf, ir):
     for item in resolved:
         if item['level'] == 1:
             has_number = bool(re.match(r'^(?:第[一二三四五六七八九十百\d]+章|\d+\s|chapter\s+\d+)', item['title'], re.I))
+            number = _numbered(item['title'])
+            outline_number = _numbered(item['outline_title'])
+            has_number = has_number or bool(number and outline_number and
+                                            len(number[0]) == 1 and number[0] == outline_number[0])
             is_body = has_number or bool(re.fullmatch(r'Introduction|Conclusions?', item['outline_title'], re.I))
             active_root = item['section_id'] if is_body else None
         if active_root:

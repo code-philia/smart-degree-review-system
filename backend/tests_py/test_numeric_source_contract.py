@@ -244,6 +244,52 @@ def test_native_numbered_experiment_recovers_from_intervening_false_parent():
     assert nodes['ch']['children'] == ['h', 'intro']
 
 
+def numbered_chapter_with_misclassified_references(*, peer_top=550, next_chapter_on_same_page=False):
+    ir, facts, structure = fixture()
+    nodes = {row['id']: row for row in ir['nodes']}
+    nodes['body']['children'] = ['peer', 'ch', 'noise', 'other']
+    nodes['ch']['children'].remove('exp')
+    nodes['h']['provenance'][0]['bbox'] = [80, 125, 280, 145]
+    nodes['eh']['provenance'][0].update(page_index=4, bbox=[80, 610, 250, 630])
+    if next_chapter_on_same_page:
+        nodes['oh']['provenance'][0].update(page_index=4, bbox=[80, 580, 250, 600])
+    for sid, title, page, y, children in (
+        ('peer', '第三章将说明采用的算法，并报告评估结果', 1, peer_top, []),
+        ('noise', '第二章中给出了详细方案，后文讨论其效果', 5, 490, ['exp']),
+    ):
+        hid = sid + '_title'
+        ir['nodes'].extend([
+            {'id': sid, 'kind': 'Section', 'children': [hid, *children]},
+            {'id': hid, 'kind': 'Heading', 'text': title,
+             'provenance': [{'page_index': page - 1, 'node_text_start': 0, 'node_text_end': len(title),
+                             'bbox': [80, y, 300, y + 18]}]},
+        ])
+    structure['mappings'][0].pop('evidence')
+    model = n.source_model(ir)
+    context = n.structure_context(facts, model)
+    return n.resolve_structure(structure, context, model), context, model
+
+
+def test_recovery_uses_pdf_heading_order_when_an_earlier_chapter_reference_is_on_the_same_page():
+    structure, context, model = numbered_chapter_with_misclassified_references()
+    recovered, recovered_model, unresolved, actions = n.recover_structure_subset([structure], context, model)
+    assert [row['id'] for row in recovered['declarations']] == ['d1']
+    assert recovered_model['sections']['exp']['parent_id'] == 'ch'
+    assert model['sections']['exp']['parent_id'] == 'noise'
+    assert not unresolved
+    assert actions[0]['original_parent_id'] == 'noise'
+    assert recovered['mappings'][0]['evidence'][0]['source_node_id'] == 'eh'
+
+
+@pytest.mark.parametrize('settings', [{'peer_top': 125}, {'next_chapter_on_same_page': True}])
+def test_same_page_ancestry_recovery_preserves_competing_heading_and_next_chapter_boundaries(settings):
+    structure, context, model = numbered_chapter_with_misclassified_references(**settings)
+    recovered, recovered_model, unresolved, actions = n.recover_structure_subset([structure], context, model)
+    assert recovered['declarations'] == []
+    assert recovered_model['sections']['exp']['parent_id'] == 'noise'
+    assert unresolved and not actions
+
+
 def test_truncated_locator_gets_one_compact_retry_and_keeps_token_usage():
     from test_numeric_consistency import valid_output
     class Truncation(ValueError):

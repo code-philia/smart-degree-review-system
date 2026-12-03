@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 RULE = 'abstract_numeric_consistency_check'
-CONTEXT_VERSION = 'numeric-context/4.6'
-CONTRACT_VERSION = 'numeric-contract/3.3'
+CONTEXT_VERSION = 'numeric-context/4.8'
+CONTRACT_VERSION = 'numeric-contract/3.6'
 RETRIEVAL_VERSION = 'numeric-lexical/1.9'
 TABLE_RECOVERY_VERSION = 'native-table-recovery/1.1'
 CONDITIONS = {'abstract_numeric', 'contribution_mapping', 'experiment_subsection'}
@@ -295,6 +295,14 @@ def section_blocks(model, section_id):
     return [b for b in model['blocks'] if b['section_id'] == section_id or descendant(model, b['section_id'], section_id)]
 
 
+_STATISTICAL_COMPARISON = re.compile(
+    r'(?:较|相\s*比|与).{0,55}(?:增\s*加|提\s*高|升\s*高|下\s*降|减\s*少|降\s*低)'
+    r'.{0,35}\d+(?:[.．]\d+)?\s*[%％]', re.S)
+_TREATMENT_COMPARISON = re.compile(r'处\s*理.{0,45}(?:对\s*照|较|与|相\s*比|(?<![a-z])CK(?![a-z]))', re.I | re.S)
+_P_VALUE = re.compile(r'(?<![a-z])p\s*[<≤=＜＝]\s*0[.．]\d+', re.I)
+_HYPOTHETICAL_RESULT = re.compile(r'^(?:如果|假如|若|假设|预期|预计|计划|拟)')
+
+
 def experimental_support(model, section_id):
     """Require source corroboration for an LLM's experimental-section classification.
 
@@ -306,10 +314,25 @@ def experimental_support(model, section_id):
     title = model['sections'][section_id]['title']
     if pattern.search(title):
         support.append({'kind': 'section_title', 'section_id': section_id, 'text': title})
-    for block in section_blocks(model, section_id):
+    blocks = section_blocks(model, section_id)
+    for block in blocks:
         match = pattern.search(block['text'])
         if block['block_type'] != 'Heading' and match:
             support.append({'kind': 'section_text', 'source_node_id': block['source_node_id'], 'page': block['page'], 'matched_signal': match.group(0)})
+    if support:
+        return support
+    # A results subsection may have a topical title and describe the measured
+    # comparisons directly. Keep treatment, effect size and p-value together.
+    for block in blocks:
+        if block['block_type'] != 'Paragraph':
+            continue
+        for sentence in re.split(r'[。；;！？]', block['text']):
+            match = _STATISTICAL_COMPARISON.search(sentence)
+            if (match and _TREATMENT_COMPARISON.search(sentence) and _P_VALUE.search(sentence)
+                    and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())):
+                support.append({'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                                'page': block['page'], 'matched_signal': match.group(0)})
+                break
     return support
 
 
@@ -458,6 +481,12 @@ _MEASURED_UNIT = re.compile(r'\s*(?:[%％]|毫秒|秒|分钟|小时|厘米|毫�
 # SI symbols may directly precede Chinese text; reject ASCII identifier suffixes.
 _ELECTRICAL_UNIT = re.compile(r'\s*(?:[fpnumkMGTµμ]?[VA]|毫伏|微伏|千伏|伏特|伏|毫安|微安|安培)(?![A-Za-z0-9_])')
 _SCIENTIFIC_UNIT = re.compile(r'\s*(?:℃|°\s*C|摄氏度|纳米|nm|[kMG]?Pa|HV(?:\s*\d+(?:\.\d+)?)?)(?![A-Za-z0-9_])')
+_NATIVE_RESULT_UNIT = re.compile(
+    r'\s*(?:(?P<cubic>mm\s*(?:³|\^\s*(?P<exponent>3)))|g\s*[/／]\s*株)'
+    r'(?![A-Za-z0-9_²³]|\s*[/／])')
+_NATIVE_RESULT_UNITS = {'mm³', 'g/株'}
+_SHARED_UNIT_NUMBER = re.compile(r'\s*(?:和|以及|及|与|、|(?i:and)\b)\s*' + _NUMBER.pattern)
+_RNA_IDENTIFIER_TAIL = re.compile(r'\s*S\s*rRNA(?![A-Za-z0-9_])', re.I)
 _INTERVAL_TAIL = re.compile(r'\s*[-–—−~～∼至到]\s*\d+(?:\.\d+)?')
 _CHINESE_MULTIPLIER = re.compile(
     r'(?<![A-Za-z0-9零〇一二两三四五六七八九十百千万亿兆点分之负正第几多余半])'
@@ -499,6 +528,12 @@ def numeric_values(text):
     return values | {token['value'] for token in chinese_multiplier_tokens(text)}
 
 
+def _canonical_result_unit(match):
+    if match:
+        return 'mm³' if match['cubic'] is not None else 'g/株'
+    return None
+
+
 def numeric_candidates(text):
     """Classify source tokens before asking the locator to construct claims."""
     candidates, excluded = [], []
@@ -513,15 +548,23 @@ def numeric_candidates(text):
         dataset = _DATASET_CONSTRUCTION.search(source)
         vickers_loads = [(tail.start(1), tail.end(1)) for tail in
                          re.finditer(r'(?<=\d)\s*HV\s*(\d+(?:\.\d+)?)', source)]
+        unit_exponents = {unit.span('exponent') for unit in _NATIVE_RESULT_UNIT.finditer(source)
+                          if unit['exponent'] is not None}
         for match in _NUMBER.finditer(source):
             before, after = source[:match.start()], source[match.end():]
             reason = None
             data_unit = _DATA_SIZE_UNIT.match(after)
             scientific_unit = _SCIENTIFIC_UNIT.match(after)
+            native_unit = _NATIVE_RESULT_UNIT.match(after)
+            if not native_unit:
+                shared_value = _SHARED_UNIT_NUMBER.match(after)
+                if shared_value:
+                    native_unit = _NATIVE_RESULT_UNIT.match(after, shared_value.end())
             interval_tail = _INTERVAL_TAIL.match(after)
             if interval_tail and not scientific_unit:
                 scientific_unit = _SCIENTIFIC_UNIT.match(after[interval_tail.end():])
-            measured_unit = _MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after) or data_unit or scientific_unit
+            measured_unit = (_MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after)
+                             or data_unit or scientific_unit or native_unit)
             # A measured interval's right endpoint is not an identifier suffix.
             # Require a source-admitted left endpoint, an explicit unit, and no
             # identifier/formula prefix; keep original values and offsets.
@@ -547,7 +590,10 @@ def numeric_candidates(text):
             elif (re.search(r'(?:^|[：:；;，,\n])\s*$', before)
                   and re.match(r'\s*[）)](?!\s*\d)', after)):
                 reason = 'citation_or_list_index'
-            elif (match.start(), match.end()) in vickers_loads:
+            elif (match.span() in vickers_loads or match.span() in unit_exponents
+                  or (match.group() == '16' and _RNA_IDENTIFIER_TAIL.match(after))):
+                reason = 'identifier_or_metric_index'
+            elif native_unit and re.search(r'[@/_=<>^+*]\s*$', before):
                 reason = 'identifier_or_metric_index'
             elif (match.group() == '2' and re.search(r'(?<![A-Za-z0-9_])R\s*(?:\^\s*)?$',
                     unicodedata.normalize('NFKC', before), re.I)):
@@ -567,11 +613,16 @@ def numeric_candidates(text):
             else:
                 if data_unit:
                     row.update(source_text=match.group(), unit=data_unit.group(1))
+                elif native_unit:
+                    row.update(source_text=match.group(), unit=_canonical_result_unit(native_unit))
                 candidates.append(row)
         for token in chinese_multiplier_tokens(source):
-            candidates.append({**token, 'abstract_span_id': span['id'],
-                               'start': span['start'] + token['start'],
-                               'end': span['start'] + token['end']})
+            row = {**token, 'abstract_span_id': span['id'],
+                   'start': span['start'] + token['start'], 'end': span['start'] + token['end']}
+            if re.match(r'\s*倍\s*稀\s*释\s*法', source[token['end']:]):
+                excluded.append({**row, 'reason': 'method_name'})
+            else:
+                candidates.append(row)
     candidates.sort(key=lambda row: row['start'])
     return candidates, excluded
 
@@ -711,6 +762,12 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
     resolved = copy.deepcopy(data)
     if not isinstance(resolved, dict):
         return resolved
+    conditions = resolved.get('preconditions')
+    if isinstance(conditions, list):
+        for condition in conditions:
+            if (isinstance(condition, dict) and condition.get('passed') is True
+                    and condition.get('suggestion') is None):
+                condition['suggestion'] = ''
     spans = {s['id']: s for s in context.get('abstract_spans', [])}
     for field in ('contributions', 'declarations'):
         for row in resolved.get(field, []) if isinstance(resolved.get(field), list) else []:
@@ -1208,6 +1265,20 @@ def structure_failure_diagnostics(data, context, model):
     return bounded
 
 
+def _native_measurements_covered(declarations, spans):
+    covered = set()
+    for declaration in declarations:
+        unit = _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(declaration['unit'].strip()))
+        if not unit:
+            continue
+        span_id = declaration.get('abstract_span_id')
+        matching_spans = [span_id] if span_id else [
+            sid for sid, span in spans.items() if grounded_quote(declaration['text'], span['text'])]
+        covered.update((sid, value, unit) for sid in matching_spans
+                       for value in numeric_values(str(declaration['number'])))
+    return covered
+
+
 def validate_structure(data, context, model, *, check_coverage=True):
     require(isinstance(data, dict), 'structure output must be object')
     conditions = unique(rows(data, 'preconditions'))
@@ -1251,9 +1322,14 @@ def validate_structure(data, context, model, *, check_coverage=True):
         represented = numeric_values(str(d['number']))
         require(represented and represented <= source_values, 'numeric value not grounded in declaration source')
         if d.get('abstract_span_id') and 'numeric_candidates' in context:
-            source_values = {c['value'] for c in context['numeric_candidates']
-                             if c['abstract_span_id'] == d['abstract_span_id']}
+            scoped = [c for c in context['numeric_candidates'] if c['abstract_span_id'] == d['abstract_span_id']]
+            source_values = {c['value'] for c in scoped}
             require(represented <= source_values, 'numeric value is not a candidate in declaration source')
+            declared_unit = _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(d['unit'].strip()))
+            for value in represented:
+                units = {c.get('unit') for c in scoped if c['value'] == value}
+                if declared_unit or units <= _NATIVE_RESULT_UNITS:
+                    require(declared_unit in units, 'numeric unit is not a candidate in declaration source')
         require(not (len(percentage_values(d['text'])) > 1 and re.search(r'同时(?!期)|以及|并且', d['text']) and not d.get('abstract_span_id')), 'split independent numeric metrics into separate declarations')
     mappings = unique(rows(data, 'mappings'), 'declaration_id')
     require(set(mappings) <= set(declarations), 'mapping has unknown declaration')
@@ -1326,8 +1402,7 @@ def validate_structure(data, context, model, *, check_coverage=True):
         missing = (candidate_percentages if 'numeric_candidates' in context
                    else percentage_values(context['abstract'])) - covered
         require(not missing, 'missing abstract percentage declarations: ' + ', '.join(sorted(missing)))
-        # Only the newly recognized source-explicit Chinese syntax gets this
-        # coverage check; existing Arabic admission/coverage stays unchanged.
+        # Keep the existing span-based coverage for source-explicit Chinese multipliers.
         multiplier_missing = []
         spans = {span['id']: span for span in context.get('abstract_spans', [])}
         for candidate in context.get('numeric_candidates', []):
@@ -1342,6 +1417,13 @@ def validate_structure(data, context, model, *, check_coverage=True):
             if not covered_here:
                 multiplier_missing.append(sid + '=' + value)
         require(not multiplier_missing, 'missing abstract multiplier declarations: ' + ', '.join(multiplier_missing))
+        required_measurements = {(c['abstract_span_id'], c['value'], c['unit'])
+                                 for c in context.get('numeric_candidates', [])
+                                 if c.get('unit') in _NATIVE_RESULT_UNITS}
+        if required_measurements:
+            missing_measurements = required_measurements - _native_measurements_covered(declarations.values(), spans)
+            require(not missing_measurements, 'missing abstract physical quantity declarations: ' + ', '.join(
+                f'{sid}={value} {unit}' for sid, value, unit in sorted(missing_measurements)))
     return passed
 
 
@@ -2315,26 +2397,55 @@ def _numbered_experiment_scope(mapping, context, model):
         return mapping, model, []
     chapter_number = _numbered(sections[chapter]['title'])
     roots = {sid: _numbered(section['title']) for sid, section in sections.items() if section['parent_id'] is None}
-    headings = {}
+    source_headings = {block['block_id']: block for block in model['blocks'] if block['block_type'] == 'Heading'}
+    headings, heading_y = {}, {}
     for block in context['blocks']:
         sid = block['section_id']
         if ((sid in roots or sid in selected) and block['block_type'] == 'Heading'
                 and block['source_node_id'] == sections[sid]['heading_node_id']
                 and normalized(block['text']) == normalized(sections[sid]['title'])):
-            headings[sid] = min(headings.get(sid, block['page']), block['page'])
+            if sid not in headings or block['page'] < headings[sid]:
+                headings[sid] = block['page']
+                source = source_headings.get(block['block_id'], {})
+                box = next((src['bbox'] for src in source.get('provenance', [])
+                            if len(src.get('bbox') or []) == 4 and type(src['bbox'][1]) in (int, float)), None)
+                heading_y[sid] = box[1] if box else None
     # Work exclusively with existing section IDs and native heading entries.
     if not all(headings.get(sid) for sid in [chapter, *selected]):
         return mapping, model, []
+
+    def precedes(first, second):
+        if headings[first] != headings[second]:
+            return headings[first] < headings[second]
+        first_y, second_y = heading_y[first], heading_y[second]
+        return first_y is not None and second_y is not None and first_y < second_y
+
     fixed_ids = list(dict.fromkeys(selected))
     if not all(descendant(model, sid, chapter) for sid in fixed_ids):
         if not chapter_number or len(chapter_number[0]) != 1:
             return mapping, model, []
         chapter_key, title = chapter_number
-        peers = [sid for sid, numbering in roots.items() if numbering and numbering[0] == chapter_key]
         parse_sections = [_numbered(sections[sid]['title']) for sid in fixed_ids]
         if any(not numbering or len(numbering[0]) <= 1 or numbering[0][:1] != chapter_key
                for numbering in parse_sections):
             return mapping, model, []
+        # The generic PDF model can classify an in-body reference to a
+        # chapter as a standalone chapter. Exclude it from the ownership
+        # decision only with an anchored chapter title and physical evidence
+        # that the reference is a clause in the lower portion of the page.
+        chapter_height = model.get('pages', {}).get(headings[chapter], {}).get('height') or 0
+        anchor_y = heading_y[chapter]
+        references = set()
+        if chapter_height and anchor_y is not None and chapter_height * .105 <= anchor_y <= chapter_height * .35:
+            for sid, numbering in roots.items():
+                y = heading_y.get(sid)
+                height = model.get('pages', {}).get(headings.get(sid), {}).get('height') or 0
+                if (numbering and height and y is not None and y > height * .35
+                        and re.match(r'中(?!国|文)|的|将|对|围绕|主要|介绍了|分析了|针对|讨论了|提出了', numbering[1].lstrip())
+                        and re.search(r'[，,。；;]', numbering[1])):
+                    references.add(sid)
+        peers = [sid for sid, numbering in roots.items()
+                 if numbering and numbering[0] == chapter_key and sid not in references]
         equivalent = [sid for sid in peers if headings.get(sid)
                       and title_key(roots[sid][1]) == title_key(title)
                       and all(descendant(model, eid, sid) for eid in fixed_ids)]
@@ -2344,9 +2455,9 @@ def _numbered_experiment_scope(mapping, context, model):
                         'chapter_id': new_chapter, 'experiment_section_ids': fixed_ids}]
             chapter = new_chapter
         elif peers == [chapter]:
-            next_chapter = min((headings[sid] for sid, numbering in roots.items()
-                                if numbering and len(numbering[0]) == 1 and numbering[0] > chapter_key
-                                and headings.get(sid, 0) > headings[chapter]), default=float('inf'))
+            later_chapters = [sid for sid, numbering in roots.items()
+                              if numbering and len(numbering[0]) == 1 and numbering[0] > chapter_key
+                              and sid not in references and sid in headings and not precedes(sid, chapter)]
             actions, repaired_sections = [], dict(sections)
             for sid in fixed_ids:
                 if descendant(model, sid, chapter):
@@ -2358,10 +2469,10 @@ def _numbered_experiment_scope(mapping, context, model):
                 # spurious root by the parser, even if it contains that number.
                 root_number = roots.get(root)
                 earlier_chapter_reference = (root_number and root_number[0] < chapter_key
-                    and headings.get(root, 0) > headings[chapter]
-                    and re.match(r'围绕|主要|介绍了|分析了|针对|讨论了|提出了', root_number[1])
-                    and re.search(r'[，,。；;]', root_number[1]))
-                if (not headings[chapter] < headings[sid] < next_chapter
+                    and root in headings and precedes(chapter, root)
+                    and (root in references or (re.match(r'围绕|主要|介绍了|分析了|针对|讨论了|提出了', root_number[1])
+                        and re.search(r'[，,。；;]', root_number[1]))))
+                if (not precedes(chapter, sid) or any(not precedes(sid, boundary) for boundary in later_chapters)
                         or (root != sid and root_number and not earlier_chapter_reference)):
                     return mapping, model, []
                 repaired_sections[sid] = {**sections[sid], 'parent_id': chapter}
@@ -2451,18 +2562,28 @@ def recover_structure_subset(outputs, context, model, *, counterpart_abstract=''
 
 
 def _uncovered_structure_candidates(declarations, context):
-    spans = {span['id']: span['text'] for span in context['abstract_spans']}
+    spans = {span['id']: span for span in context['abstract_spans']}
     covered = {}
     for declaration in declarations:
         represented = numeric_values(str(declaration['number']))
         claimed_span = declaration.get('abstract_span_id')
-        for sid, text in spans.items():
+        for sid, span in spans.items():
+            text = span['text']
             if sid == claimed_span or (not claimed_span and grounded_quote(declaration['text'], text)):
                 covered.setdefault(sid, set()).update(represented)
                 covered[sid].update(grounded_condition_counts(declaration['condition'], text))
-    return [{'abstract_span_id': sid, 'value': value} for sid, value in dict.fromkeys(
-        (row['abstract_span_id'], row['value']) for row in context['numeric_candidates'])
-        if value not in covered.get(sid, set())]
+    native_measurements = _native_measurements_covered(declarations, spans)
+    uncovered = []
+    for sid, value, unit in dict.fromkeys(
+        (row['abstract_span_id'], row['value'], row.get('unit') if row.get('unit') in _NATIVE_RESULT_UNITS else None)
+        for row in context['numeric_candidates']
+    ):
+        if unit:
+            if (sid, value, unit) not in native_measurements:
+                uncovered.append({'abstract_span_id': sid, 'value': value, 'unit': unit})
+        elif value not in covered.get(sid, set()):
+            uncovered.append({'abstract_span_id': sid, 'value': value})
+    return uncovered
 
 
 def _incomplete_structure_coverage(declarations, unresolved, context, error):

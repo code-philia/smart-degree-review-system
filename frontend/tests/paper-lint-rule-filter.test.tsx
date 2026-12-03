@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PaperLintRule, PaperLintRuleRun } from '../src/api/paperLint';
 import { FindingsPane } from '../src/components/paperLint/FindingsPane';
 import { flattenPaperLintFindings, genericExecutionWarnings, numericExecutionWarnings } from '../src/components/paperLint/model';
 import { RuleFilter, type RuleFilterOption } from '../src/components/paperLint/RuleFilter';
+import { setLocale } from '../src/i18n/locale';
 
 const rules = [
   { rule_id: 'sjtu_rule_18', title: '正文公式引用目标缺失' },
@@ -29,6 +30,8 @@ async function selectRule(title: string) {
 }
 
 describe('clear report rule selector', () => {
+  afterEach(() => act(() => setLocale('zh')));
+
   it('keeps finding explanations intact and uses plain rule names for execution warnings', () => {
     const message = '原文误用了英文分号 “;”，应使用中文分号 “；”。';
     const run = { ...issues, findings: [{ ...issues.findings[0], message }] };
@@ -36,7 +39,7 @@ describe('clear report rule selector', () => {
     render(<FindingsPane {...props} ruleRuns={[run, unavailable]}
       findings={flattenPaperLintFindings({ rule_runs: [run] })}
       executionWarnings={genericExecutionWarnings([unavailable])} />);
-    expect(screen.getByText(message).tagName).toBe('P');
+    expect(screen.getByText((_, element) => element?.tagName === 'P' && element.textContent === message)).toBeInTheDocument();
     expect(screen.queryByText(/规则未完成检测：/)).not.toBeInTheDocument();
     expect(screen.getByText('章标题另起一页')).toBeInTheDocument();
     expect(screen.getByText('缺少前置条件')).toBeInTheDocument();
@@ -76,7 +79,8 @@ describe('clear report rule selector', () => {
     expect(within(list).getAllByRole('option').map(row => row.textContent?.split('，')[0])).toEqual(['全部检查项', '引用上下文与文献不相关']);
     const reviewOption = within(list).getByRole('option', { name: '引用上下文与文献不相关，未完成检测' });
     reviewOption.focus(); fireEvent.keyDown(reviewOption, { key: 'Enter' });
-    expect(screen.getByText('等待核查引用身份')).toBeInTheDocument();
+    expect(screen.getByRole('combobox')).toHaveTextContent('引用上下文与文献不相关');
+    expect(screen.queryByText('等待核查引用身份')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '检测异常提醒 1', exact: true }));
     expect(screen.getByRole('combobox')).toHaveTextContent('全部检查项');
     list = await openMenu();
@@ -122,17 +126,38 @@ describe('clear report rule selector', () => {
 
   it.each([
     ['error', 'inconclusive', '检测失败', '本规则检测失败'],
-    ['completed', 'inconclusive', '未完成检测', '本规则暂无法判定'],
+    ['completed', 'inconclusive', '未完成检测', null],
     ['completed', 'not_applicable', '不适用', '本规则不适用'],
   ] as const)('keeps %s/%s separate from a successful zero count', async (execution_status, outcome, label, title) => {
-    const run = { ...zero, execution_status, outcome, message: '原文证据不足或检测未完成' };
-    render(<FindingsPane {...props} findings={[]} ruleRuns={[run]} />);
+    const run = { ...zero, execution_status, outcome };
+    const { container } = render(<FindingsPane {...props} findings={[]} ruleRuns={[run]} />);
     const list = await openMenu();
     const option = within(list).getByRole('option', { name: `章标题另起一页，${label}` });
     expect(within(option).queryByText('0处')).not.toBeInTheDocument();
     option.focus(); fireEvent.keyDown(option, { key: 'Enter' });
-    expect(screen.getByText(title)).toBeInTheDocument();
+    if (title) expect(screen.getByText(title)).toBeInTheDocument();
+    else expect(container.querySelector('[data-i18n-report-empty]')).not.toBeInTheDocument();
     expect(screen.queryByTestId('rule-empty-icon')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['zh', '按检查项筛选', /章标题另起一页.*未完成检测/],
+    ['en', 'Filter by check', /Chapter page breaks.*check incomplete/],
+  ] as const)('keeps incomplete status in the %s menu without either centered placeholder', async (locale, filterLabel, optionLabel) => {
+    setLocale(locale);
+    const review = { ...zero, outcome: 'inconclusive' as const };
+    const { container } = render(<FindingsPane {...props} selectedRuleIds={[review.rule_id]} findings={[]} ruleRuns={[review]} />);
+    expect(container.querySelector('[data-i18n-report-empty]')).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('combobox', { name: filterLabel }), { key: 'ArrowDown' });
+    const option = within(await screen.findByRole('listbox')).getByRole('option', { name: optionLabel });
+    act(() => option.focus());
+    fireEvent.keyDown(option, { key: 'Enter' });
+    expect(container.querySelector('[data-i18n-report-empty]')).not.toBeInTheDocument();
+  });
+
+  it('keeps the no-results placeholder when the report has no checks', () => {
+    render(<FindingsPane {...props} selectedRuleIds={[]} findings={[]} ruleRuns={[]} />);
+    expect(screen.getByText('暂无可展示的检测结果。')).toBeInTheDocument();
   });
 
   it('resets an excluded rule when changing severity and explains an empty severity filter', async () => {
@@ -160,7 +185,10 @@ describe('clear report rule selector', () => {
     const run = { ...issues, outcome: 'inconclusive' as const };
     render(<FindingsPane {...props} findings={flattenPaperLintFindings({ rule_runs: [run] })} ruleRuns={[run]} />);
     const list = await openMenu();
-    expect(within(list).getByRole('option', { name: '正文公式引用目标缺失，已发现 2 处问题，未完成检测' })).toBeInTheDocument();
+    const option = within(list).getByRole('option', { name: '正文公式引用目标缺失，已发现 2 处问题，未完成检测' });
+    option.focus(); fireEvent.keyDown(option, { key: 'Enter' });
+    expect(screen.getByText('公式引用问题 1')).toBeInTheDocument();
+    expect(screen.getByText('公式引用问题 2')).toBeInTheDocument();
   });
 
   it('filters completed results by severity while retaining pending live rules', async () => {
