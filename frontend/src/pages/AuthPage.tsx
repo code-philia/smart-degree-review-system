@@ -1,10 +1,14 @@
 import { LanguageSwitch } from '../i18n/LanguageSwitch';
 import { RichMessage } from '../i18n/jsx-runtime';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, ChevronDown } from 'lucide-react';
 import AuthCampusScene from './authCampus/AuthCampusScene';
 import TrialAccountEntry from '../auth/TrialAccountEntry';
 import { canonicalReviewUrl } from '../nav/reviewRoutes';
 import './auth-campus.css';
+
+function SystemDescription({className}: {className: string}) {
+  return <p className={className} aria-label="系统说明">本系统依托人工智能技术，对照国家标准与学校规范，为学位论文提供格式排版、文字表述、语言规范等自动化检测，并给出修改建议。<br /><RichMessage name="login-description-rest">论文数据均在校内处理，保障信息安全。检测结果仅供参考，系统尚在测试中，欢迎通过“使用反馈”提出建议，我们将持续优化。</RichMessage></p>;
+}
 
 function JaccountEntry({returnTo}:{returnTo?:string|null}) {
   const error = new URLSearchParams(window.location.search).get('jaccount_error');
@@ -51,6 +55,10 @@ export default function AuthPage({returnTo}:{returnTo?:string|null}={}) {
     <div className="service"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H5a1 1 0 0 0-1 1v3m12-4h3a1 1 0 0 1 1 1v3M4 16v3a1 1 0 0 0 1 1h3m8 0h3a1 1 0 0 0 1-1v-3M7 12h10"/></svg><span>文字表述</span></div>
     <div className="service"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 4 5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 15v5zm0 0h16"/></svg><span>语言规范</span></div>
    </section>
+   <details className="mobile-system-details">
+    <summary>系统说明<ChevronDown size={15} aria-hidden="true" /></summary>
+    <SystemDescription className="mobile-system-copy" />
+   </details>
   </section>
  </div>
  <footer role="contentinfo" className="preview-tools filing-footer" aria-label="网站备案信息"><p className="filing-number">沪交ICP备20260352</p></footer>
@@ -59,7 +67,7 @@ export default function AuthPage({returnTo}:{returnTo?:string|null}={}) {
 <header className="reference-masthead">
   <div className="reference-brand"><TrialAccountEntry /><h1><RichMessage name="login-brand">智慧学位AI评阅辅助系统</RichMessage></h1></div>
   <div className="reference-trial">试点验证版 V0.9</div>
-  <p className="reference-description" aria-label="系统说明">本系统依托人工智能技术，对照国家标准与学校规范，为学位论文提供格式排版、文字表述、语言规范等自动化检测，并给出修改建议。<br /><RichMessage name="login-description-rest">论文数据均在校内处理，保障信息安全。检测结果仅供参考，系统尚在测试中，欢迎通过“使用反馈”提出建议，我们将持续优化。</RichMessage></p>
+  <SystemDescription className="reference-description" />
  </header></div>
     </main>
   );
