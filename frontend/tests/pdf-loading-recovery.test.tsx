@@ -39,13 +39,18 @@ it('provides a real retry after a rejected PDF load and preserves the direct PDF
   expect(api.destroy).toHaveBeenCalled();
 });
 
-it('stops an unresponsive loading task instead of leaving a permanent spinner', async () => {
+it('retries an unresponsive loading task once before offering manual recovery', async () => {
   vi.useFakeTimers();
   api.getDocument.mockImplementation(() => ({ promise: new Promise(() => {}), destroy: api.destroy }));
   render(<PdfPane {...props} />);
   await act(async () => { await Promise.resolve(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(45_001); });
+  expect(api.getDocument).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await act(async () => { await vi.advanceTimersByTimeAsync(45_001); });
   expect(screen.getByRole('alert')).toHaveTextContent(/超时|长时间/);
+  await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+  expect(api.getDocument).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('button', { name: '重新加载 PDF' })).toBeEnabled();
   expect(api.destroy).toHaveBeenCalled();
 });
@@ -73,4 +78,18 @@ it('does not time out an already painted PDF when later range downloads finish',
   act(() => task.onProgress({ loaded: 500_000, total: 1_000_000 }));
   await act(async () => { await vi.advanceTimersByTimeAsync(45_001); });
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+it('recovers a stalled first paint without user input and clears the retry timer after success', async () => {
+  vi.useFakeTimers();
+  render(<PdfPane {...props} />);
+  await act(async () => {});
+  const firstTask = api.getDocument.mock.results[0].value;
+  await act(async () => { await vi.advanceTimersByTimeAsync(45_001); });
+  expect(api.getDocument).toHaveBeenCalledTimes(2);
+  expect(firstTask.destroy).toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '完成首屏渲染' }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+  expect(document.querySelector('[data-pdf-status="ready"]')).toBeInTheDocument();
+  expect(api.getDocument).toHaveBeenCalledTimes(2);
 });

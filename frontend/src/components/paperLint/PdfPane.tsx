@@ -74,6 +74,7 @@ export function PdfPane({
   const presentationRevision = useSyncExternalStore(subscribe, getPresentationRevision, getPresentationRevision);
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const autoRetried = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [phase, setPhase] = useState<'loading' | 'rendering' | 'ready' | 'error'>('loading');
   const [receivedBytes, setReceivedBytes] = useState(0);
@@ -102,6 +103,10 @@ export function PdfPane({
 
   const sourceUrl = 'url' in file ? file.url : null;
   const sourceFile = 'url' in file ? null : file;
+  useEffect(() => {
+    autoRetried.current = false;
+  }, [sourceUrl, sourceFile]);
+
   const [uploadedPdf, setUploadedPdf] = useState<{ file: File; url: string } | null>(null);
   useEffect(() => {
     if (!sourceFile || openPdfUrl || !(sourceFile instanceof Blob) || typeof URL.createObjectURL !== 'function') return;
@@ -126,7 +131,18 @@ export function PdfPane({
     }
     function armDeadline(message: string) {
       clearTimeout(deadline);
-      deadline = setTimeout(() => fail(new Error(message)), PDF_INACTIVITY_TIMEOUT_MS);
+      deadline = setTimeout(() => {
+        if (disposed || failed || painted) return;
+        if (autoRetried.current) {
+          fail(new Error(message));
+          return;
+        }
+        autoRetried.current = true;
+        failed = true;
+        setDocument(null);
+        setPhase('loading');
+        setAttempt(value => value + 1);
+      }, PDF_INACTIVITY_TIMEOUT_MS);
     }
     lifecycleRef.current = {
       fail,
@@ -353,7 +369,10 @@ export function PdfPane({
           <div className="flex h-full min-h-[var(--pdf-preview-min-height,520px)] flex-col items-center justify-center gap-4 p-8 text-center" role="alert">
             <p className="max-w-sm text-sm leading-6 text-slate-700">{error}</p>
             <div className="flex flex-wrap justify-center gap-3">
-              <Button size="sm" onClick={() => setAttempt(value => value + 1)}><RefreshCw className="size-4" />重新加载 PDF</Button>
+              <Button size="sm" onClick={() => {
+                autoRetried.current = false;
+                setAttempt(value => value + 1);
+              }}><RefreshCw className="size-4" />重新加载 PDF</Button>
               {browserPdfUrl ? <a href={browserPdfUrl} target="_blank" rel="noopener noreferrer" className={buttonClassName('secondary', 'sm')}>打开完整 PDF</a> : null}
             </div>
           </div>

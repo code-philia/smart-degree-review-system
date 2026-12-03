@@ -284,8 +284,12 @@ export async function runReviewPilotPaperLint(
   const notificationLocale = getLocale();
   let body: Blob = file;
   if (file.size >= 1024 * 1024 && typeof CompressionStream !== 'undefined') {
-    const compressed = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
-    if (compressed.size < file.size) body = compressed;
+    try {
+      const compressed = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+      if (compressed.size < file.size) body = compressed;
+    } catch {
+      // Compression is optional. The original File can still be uploaded directly.
+    }
   }
   const response = await apiClient.post<PaperLintRunResponse | PaperLintJobResponse>(
     '/normative/paper-lint/run',
