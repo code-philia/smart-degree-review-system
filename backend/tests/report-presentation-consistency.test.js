@@ -115,17 +115,36 @@ it('returns the same displayed count from saved history and detail without rewri
 
 it.each([
   ['abstract_numeric_consistency_check', {stage:'structure_locator',recovered_declarations:2,unresolved_declarations:1},
-    '部分摘要论点尚未核实', 'coverage'],
-  ['typo_detection_check', {stage:'typo-highlight',completed:166,total:167}, '已核查 166 个', 'generic'],
-  ['bilingual_keywords_correspondence_check', {stage:'keyword-comparison',completed:0,total:1}, '中英文关键词对应关系尚未核实', 'generic'],
-])('shows useful coverage without claiming execution failed for %s', (ruleId, coverage, expected, target) => {
+    '论点论据一致性检测未完成', '模型返回结果未通过校验，未能完成本项检测。此提示不代表论文存在问题。',
+    '请联系管理员处理，修复后重新检测，联系邮箱：j82279240@gmail.com', 'coverage'],
+  ['typo_detection_check', {stage:'typo-highlight',completed:77,total:79}, '正文错别字检测',
+    '正文共 79 个分块，已核查 77 个。其余分块尚未核实。', '', 'generic'],
+  ['bilingual_keywords_correspondence_check', {stage:'keyword-comparison',completed:0,total:1}, '中英文关键词语义对应',
+    '当前规则暂时无法完成，请稍后重试。', '请稍后重试；若持续失败，请联系管理员检查运行记录，联系邮箱：j82279240@gmail.com', 'generic'],
+])('keeps the existing warning card for incomplete coverage in %s', (ruleId, coverage, title, reason, suggestion, target) => {
   const run = {rule_id:ruleId, execution_status:'completed', outcome:'inconclusive',
-    findings:[{finding_id:'verified',message:'已核实的结果'}], severity:'warning',
-    params:{incomplete_coverage:coverage, chunk_count:167, completed_chunk_count:166}};
+    findings:[{finding_id:'verified',message:'已核实的结果'}], severity:'warning', message:'内部覆盖状态',
+    params:{incomplete_coverage:coverage, chunk_count:79, completed_chunk_count:77}};
   const [warning] = [...numericExecutionWarnings(run), ...genericExecutionWarnings([run])];
   const summary = displayedReportSummary({rule_runs:[run],summary:{}});
   expect(summary).toMatchObject({finding_count:2,warning_finding_count:1,execution_warning_count:1,error_rule_count:0});
-  expect(warning.reason).toContain(expected);
+  expect(warning).toMatchObject({title,reason,suggestion});
   expect(executionWarningFeedbackTargets(run)[0].kind).toBe(target);
   expect(warning.feedbackTarget.key).toBe(executionWarningFeedbackTargets(run)[0].findingId);
+});
+
+it('keeps the screenshot cards for a saved report with execution errors', () => {
+  const typo = {rule_id:'typo_detection_check', execution_status:'error', outcome:'issues_found', findings:[],
+    message:'错别字分块检测未完成：当前规则暂时无法完成，请稍后重试。',
+    params:{chunk_count:79, completed_chunk_count:77}};
+  const numeric = {rule_id:'abstract_numeric_consistency_check', execution_status:'error', outcome:'inconclusive', findings:[],
+    params:{failure:{error_type:'ContractError',message:'experiment is not a descendant of chapter'}}};
+  expect(genericExecutionWarnings([typo])[0]).toMatchObject({
+    title:'正文错别字检测', reason:'正文共 79 个分块，已核查 77 个。其余分块尚未核实。', suggestion:'',
+  });
+  expect(numericExecutionWarnings(numeric)[0]).toMatchObject({
+    title:'论点论据一致性检测未完成',
+    reason:'模型返回结果未通过校验，未能完成本项检测。此提示不代表论文存在问题。',
+    suggestion:'请联系管理员处理，修复后重新检测，联系邮箱：j82279240@gmail.com',
+  });
 });

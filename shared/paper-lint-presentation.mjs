@@ -56,8 +56,6 @@ export function semanticCoverageMessage(run) {
   const typo = run.rule_id === 'typo_detection_check';
   const abstract = run.rule_id === 'bilingual_abstract_consistency_check';
   const partial = hasSemanticCoverageNotice(run);
-  if (partial && run.rule_id === numericRule) return '部分摘要论点尚未核实。报告仅列出已核实的结果。';
-  if (partial && run.rule_id === 'bilingual_keywords_correspondence_check') return '中英文关键词对应关系尚未核实。';
   if (!typo && !abstract) return null;
   const legacyPartial = abstract && run.execution_status === 'completed' && run.params?.validation_incomplete === true;
   if (!partial && !legacyPartial && run.execution_status !== 'error') return null;

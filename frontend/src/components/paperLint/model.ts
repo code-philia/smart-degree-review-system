@@ -64,7 +64,7 @@ function warningFeedbackItem(run: PaperLintRuleRun, findingId: string, index: nu
     finding: { finding_id: findingId, rule_id: run.rule_id, message: run.message || '' } };
 }
 
-function numericFailureCopy(params: PaperLintRuleRun['params']) {
+function numericFailureCopy(params: PaperLintRuleRun['params'], incompleteCoverage = false) {
   // Inspect final failure diagnostics, never quoted thesis/model content or
   // transient errors from earlier successful retries.
   const failures = [params?.failure, ...(Array.isArray(params?.validation_errors) ? params.validation_errors : [])];
@@ -89,7 +89,7 @@ function numericFailureCopy(params: PaperLintRuleRun['params']) {
   if (/numeric value is not a candidate in declaration source/.test(detail)) {
     return {reason:'系统解析部分数值及单位时出错，未能完成本项检测。此提示不代表论文存在问题。', suggestion:contact};
   }
-  if (internal) {
+  if (internal || incompleteCoverage) {
     return {reason:'模型返回结果未通过校验，未能完成本项检测。此提示不代表论文存在问题。', suggestion:contact};
   }
   if (/\bHTTP(?:\s+Error)?[\s_:(（]*429\b|\brate.?limit(?:ed|ing)?\b|\btoo many requests\b/i.test(detail)) {
@@ -148,9 +148,8 @@ export function numericExecutionWarnings(run?: PaperLintRuleRun): RuleExecutionW
   if (run.execution_status === 'error' || params.failure || (Array.isArray(params.validation_errors) && params.validation_errors.length)) {
     warnings.push({ title: '论点论据一致性检测未完成', ...numericFailureCopy(params) });
   }
-  const coverage = semanticCoverageMessage(run);
-  if (coverage) {
-    warnings.push({ title: '论点论据一致性核验范围', reason: coverage, suggestion: '' });
+  if (targets.some(target => target.kind === 'coverage')) {
+    warnings.push({ title: '论点论据一致性检测未完成', ...numericFailureCopy(params, true) });
   }
   return warnings.map((warning, index) => ({ ...warning, ruleId: numericRule,
     feedbackTarget: warningFeedbackItem(run, targets[index].findingId, index) }));
@@ -182,7 +181,10 @@ export function genericExecutionWarnings(runs: PaperLintRuleRun[] = []): RuleExe
     .map(run => {
       const title = executionRuleTitles[run.rule_id] || run.rule_id;
       const coverage = semanticCoverageMessage(run);
-      const reason = String(coverage || referenceResourceMessage(run) || run.message || '本规则因缺少必要的论文结构，暂无法可靠判定。');
+      const keywordCoverageIncomplete = run.rule_id === 'bilingual_keywords_correspondence_check'
+        && run.execution_status === 'completed' && run.params?.incomplete_coverage;
+      const message = keywordCoverageIncomplete ? '当前规则暂时无法完成，请稍后重试。' : run.message;
+      const reason = String(coverage || referenceResourceMessage(run) || message || '本规则因缺少必要的论文结构，暂无法可靠判定。');
       return {
         ruleId: run.rule_id,
         feedbackTarget: warningFeedbackItem(run, executionWarningFeedbackTargets(run)[0].findingId, 0),
