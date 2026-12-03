@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 RULE = 'abstract_numeric_consistency_check'
-CONTEXT_VERSION = 'numeric-context/4.4'
+CONTEXT_VERSION = 'numeric-context/4.5'
 CONTRACT_VERSION = 'numeric-contract/3.2'
 RETRIEVAL_VERSION = 'numeric-lexical/1.8'
 TABLE_RECOVERY_VERSION = 'native-table-recovery/1.1'
@@ -252,12 +252,12 @@ def _table_row_indices(table, declaration=None, max_rows=40):
     if len(matrix) <= max_rows:
         return list(range(len(matrix)))
     declaration = declaration or {}
-    terms = set(re.findall(r'\d+(?:\.\d+)?', str(declaration.get('number', ''))))
-    terms.update(x for x in re.split(r'[，,；;、|/ ]+', str(declaration.get('metric', ''))) if len(x) >= 2)
+    numbers = numeric_values(str(declaration.get('number', '')))
+    terms = {x for x in re.split(r'[，,；;、|/ ]+', str(declaration.get('metric', ''))) if len(x) >= 2}
     selected = list(range(min(3, len(matrix))))
     for index, row in enumerate(matrix[3:], 3):
         row_text = ' '.join(str(cell or '') for cell in row)
-        if any(term and term in row_text for term in terms):
+        if any(term in row_text for term in terms) or (numbers and numbers & numeric_values(row_text)):
             selected.append(index)
     selected = sorted(dict.fromkeys(selected))[:max_rows]
     return selected
@@ -427,8 +427,28 @@ def structure_input(context):
     return public
 
 
+# Consume grouped integers atomically and keep matches in original PDF coordinates.
+_NUMBER = re.compile(r'(?:\d{1,3}(?:,\d{3})+(?!\d|,\d)|\d+)(?:\.\d+)?')
+_CLASSIFICATION_METRIC = re.compile(r"(?<![a-z0-9_])(?:F1(?![a-z0-9_])|Cohen(?:['’]s)?\s*(?:κ|kappa)(?![a-z0-9_]))", re.I)
+_DATASET_CONSTRUCTION = re.compile(r'(?:构建|建立|形成|收集|采集)[^。！？]{0,90}?(?:实验数据|数据集|样本集)')
+_SAMPLE_UNIT = re.compile(r'\s*(?:个|份|条|例)\s*[\u3400-\u9fffA-Za-z\s]{0,18}?样\s*本')
+
+
+def number_value(match):
+    return format(Decimal(match.group().replace(',', '')).normalize(), 'f')
+
+
+def grounded_condition_counts(condition, source):
+    for token in _NUMBER.finditer(condition):
+        if token.start() and re.match(r'[A-Za-z0-9.]', condition[token.start()-1]):
+            continue
+        unit = re.match(r'\s*(?:个\s*)?(?:应用|节点|样本|数据集|设备|处理器|线程|进程)', condition[token.end():])
+        if unit and grounded_quote(token.group() + unit.group(), source):
+            yield number_value(token)
+
+
 def percentage_values(text):
-    return {format(Decimal(value).normalize(), 'f') for value in re.findall(r'(?<![\d.])(\d+(?:\.\d+)?)\s*[%％]', text)}
+    return {number_value(m) for m in _NUMBER.finditer(text) if re.match(r'\s*[%％]', text[m.end():])}
 
 
 _METRIC_EXTENSION = re.compile(r'偏差|速度|加快|(?<![A-Za-z0-9_])(?:RMSD|R\s*(?:\^\s*)?2)(?![A-Za-z0-9_.])', re.I)
@@ -471,7 +491,8 @@ def chinese_multiplier_tokens(text):
 
 def numeric_values(text):
     """Return existing Arabic tokens plus source-explicit Chinese multipliers."""
-    values = {format(Decimal(value).normalize(), 'f') for value in re.findall(r'(?<![A-Za-z0-9])\d+(?:\.\d+)?', text)}
+    values = {number_value(m) for m in _NUMBER.finditer(text)
+              if not m.start() or not re.match(r'[A-Za-z0-9]', text[m.start()-1])}
     return values | {token['value'] for token in chinese_multiplier_tokens(text)}
 
 
@@ -485,7 +506,9 @@ def numeric_candidates(text):
         metric_source = unicodedata.normalize('NFKC', source)
         additional_metric = (_METRIC_EXTENSION.search(metric_source) and
                              not re.search(r'×\s*[A-Za-z0-9_(]', metric_source))
-        for match in re.finditer(r'\d+(?:\.\d+)?', source):
+        classification = _CLASSIFICATION_METRIC.search(metric_source)
+        dataset = _DATASET_CONSTRUCTION.search(source)
+        for match in _NUMBER.finditer(source):
             before, after = source[:match.start()], source[match.end():]
             reason = None
             data_unit = _DATA_SIZE_UNIT.match(after)
@@ -521,9 +544,12 @@ def numeric_candidates(text):
             elif (not (negative_measure or interval_endpoint) and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
                   or (re.search(r'[A-Za-z]\s+$', before) and re.match(r'\s*-\s*\d+[A-Za-z]', after)))):
                 reason = 'identifier_or_metric_index'
-            elif not (measured_unit or metric.search(source) or additional_metric):
+            elif not (measured_unit or metric.search(source) or additional_metric
+                      or (classification and re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?)', match.group())
+                          and not re.match(r'[A-Za-z0-9_]', after))
+                      or (dataset and _SAMPLE_UNIT.match(after))):
                 reason = 'no_measurable_result_context'
-            row = {'abstract_span_id': span['id'], 'value': format(Decimal(match.group()).normalize(), 'f'),
+            row = {'abstract_span_id': span['id'], 'value': number_value(match),
                    'start': span['start'] + match.start(), 'end': span['start'] + match.end()}
             if reason:
                 excluded.append({**row, 'reason': reason})
@@ -696,7 +722,7 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
             if isinstance(row, dict) and 'text' not in row and row.get('abstract_span_id') in spans:
                 text = spans[row['abstract_span_id']]['text']
                 if field == 'declarations':
-                    values = {format(Decimal(v).normalize(), 'f') for v in re.findall(r'\d+(?:\.\d+)?', str(row.get('number', '')))}
+                    values = numeric_values(str(row.get('number', '')))
                     clauses = [m.group() for m in re.finditer(r'[^，；。！？]+', text)]
                     matched = [c for c in clauses if values and values <= numeric_values(c)]
                     if len(matched) == 1:
@@ -798,7 +824,7 @@ def prune_non_numeric_declarations(data, context):
         # may see the decimal tail in Qwen2.5 as 5, but the recorded identifier
         # exclusion covers only the full original 2.5 token. A distinct real
         # quantity, including one sharing that value, must never be covered.
-        raw_source_tokens = list(re.finditer(r'\d+(?:\.\d+)?', span['text']))
+        raw_source_tokens = list(_NUMBER.finditer(span['text']))
         proven_excluded_offsets = {(token['start'], token['end']) for token in excluded_tokens
             if token['reason'] in {'year', 'section_or_ordinal', 'citation_or_list_index',
                                    'identifier_or_metric_index'}}
@@ -813,9 +839,7 @@ def prune_non_numeric_declarations(data, context):
             # require the explicit count phrase in both condition and source.
             condition = d.get('condition')
             if isinstance(condition, str):
-                for match in re.finditer(r'(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:个\s*)?(?:应用|节点|样本|数据集|设备|处理器|线程|进程)', condition):
-                    if grounded_quote(match.group(), span['text']):
-                        covered_values[sid].add(format(Decimal(match.group(1)).normalize(), 'f'))
+                covered_values[sid].update(grounded_condition_counts(condition, span['text']))
         elif not local and not (represented & values) and source_proven_non_numeric:
             removed.append({'declaration_id': d['id'], 'abstract_span_id': sid,
                             'reason': 'source_span_has_no_numeric_candidate',
@@ -1063,9 +1087,7 @@ def structure_failure_diagnostics(data, context, model):
             covered.setdefault(sid, set()).update(represented)
             condition = declaration.get('condition')
             if isinstance(condition, str):
-                for match in re.finditer(r'(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*(?:个\s*)?(?:应用|节点|样本|数据集|设备|处理器|线程|进程)', condition):
-                    if grounded_quote(match.group(), span['text']):
-                        covered[sid].add(format(Decimal(match.group(1)).normalize(), 'f'))
+                covered[sid].update(grounded_condition_counts(condition, span['text']))
     conditions = data.get('preconditions')
     if (isinstance(conditions, list) and len(conditions) == 3 and
             all(isinstance(c, dict) and c.get('passed') is True for c in conditions)):
@@ -1265,7 +1287,7 @@ def validate_structure(data, context, model):
         covered = set()
         for d in declarations.values():
             if d.get('abstract_span_id'):
-                represented = {format(Decimal(v).normalize(), 'f') for v in re.findall(r'\d+(?:\.\d+)?', str(d['number']))}
+                represented = numeric_values(str(d['number']))
                 covered.update(percentage_values(d['text']) & represented)
             else:
                 covered.update(percentage_values(d['text']))
@@ -1335,8 +1357,8 @@ def retrieval_signals(declaration, block):
         if matches:
             score += weight
             signals.append({'kind': field, 'terms': matches, 'weight': weight})
-    numbers = re.findall(r'\d+(?:\.\d+)?', str(declaration.get('number', '')))
-    if any(re.search(r'(?<![\d.])' + re.escape(x) + r'(?![\d.])', text) for x in numbers):
+    numbers = [number_value(m) for m in _NUMBER.finditer(str(declaration.get('number', '')))]
+    if numbers and any(number_value(m) in numbers for m in _NUMBER.finditer(block['text'])):
         score += 1
         signals.append({'kind': 'number', 'terms': numbers, 'weight': 1})
     if block['block_type'] in {'Table', 'Caption'}:
@@ -1582,10 +1604,10 @@ def verification_target(declaration):
     require(expected and expected <= numeric_values(text), 'verification target number is not source grounded')
     source_numbers = []
     occurrences = {}
-    for match in re.finditer(r'(?<![\d.])(\d+(?:\.\d+)?)(?![\d.])', text):
-        value = format(Decimal(match.group(1)).normalize(), 'f')
+    for match in _NUMBER.finditer(text):
+        value = number_value(match)
         if value in expected:
-            source_numbers.append({'text':match.group(1),'start':match.start(1),'end':match.end(1)})
+            source_numbers.append({'text':match.group(),'start':match.start(),'end':match.end()})
             occurrences[value] = occurrences.get(value, 0) + 1
     target = {key:declaration.get(key, '') for key in ('number','metric','unit','comparison','condition','dataset','method','baseline')}
     target['number'] = number
