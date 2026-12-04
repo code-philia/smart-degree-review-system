@@ -316,6 +316,28 @@ def test_retrieval_keeps_source_bound_result_despite_stronger_lexical_matches(me
         assert 'source' not in {row['source_node_id'] for row in candidates if row['is_primary']}
 
 
+def test_effect_observation_retrieves_the_measured_proportion_without_promoting_a_comparator():
+    ir, _, structure = fixture()
+    model = n.source_model(ir)
+    heading = '3.1 效果观察'
+    model['navigation'] = {'version': 'test'}
+    model['sections']['exp'].update(title=heading, page=8, heading_line_ids=['heading'])
+    model['pages'][8] = {'lines': [{'id': 'heading', 'text': heading}]}
+    structure['declarations'][0].update(metric='达到深度学习水平的学生比例', unit='%', number='62.5', condition='第二轮')
+    template = dict(model['blocks'][-1], section_id='exp', block_type='Paragraph', page=8)
+    passages = [
+        ('setting', '第二轮观察达到深度学习水平的学生比例。'),
+        ('definition', '第二轮按上述标准计算达到深度学习水平的学生比例。'),
+        ('separator', '其他结果。'),
+        ('comparison', '第三轮学生比例为61.3%，与第二轮62.5%基本持平。'),
+        ('observed', '深度学习水平（关联和拓展）的学生比例从46.7%提升至62.5%。'),
+    ]
+    model['blocks'] = [{**template, 'block_id': sid, 'source_node_id': sid, 'text': text} for sid, text in passages]
+    candidates, _ = n.retrieve_candidates(structure['declarations'], structure['mappings'], model, top_k=2)
+    primary = {row['source_node_id'] for row in candidates if row['is_primary']}
+    assert primary == {'setting', 'definition', 'observed'}
+
+
 def test_empty_scope_and_recall_metric():
     ir, facts, data = fixture()
     model = n.source_model(ir)

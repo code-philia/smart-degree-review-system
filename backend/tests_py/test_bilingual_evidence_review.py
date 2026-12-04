@@ -95,6 +95,21 @@ def test_bulleted_english_contribution_starts_its_own_sentence():
     sentences=lint._abstract_sentences('This improves spatial signal transmission.\n• Fine-grained Sensing: RF signals are weak.')
     assert sentences==['This improves spatial signal transmission.','• Fine-grained Sensing: RF signals are weak.']
 
+@pytest.mark.parametrize('gap', [' ', '\n'])
+def test_numbered_abstract_item_keeps_its_source_body(gap):
+    body = 'Surface tests measured 1.5 V at 3.2 amperes.'
+    item = f'3.{gap}{body}'
+    assert lint._abstract_sentences(f'The prior evaluation was stable.\n{item} Another result followed.') == [
+        'The prior evaluation was stable.', item, 'Another result followed.',
+    ]
+
+
+def test_abstract_ignores_item_number_without_a_connected_statement():
+    assert lint._abstract_sentences('The first result was clear.\n3.\n\nAnother paragraph is separate.\n4.') == [
+        'The first result was clear.', 'Another paragraph is separate.',
+    ]
+
+
 def test_context_cannot_replace_missing_abstract_information():
     f=facts()
     prompt=lint.prompt_for('bilingual_keywords_correspondence_check',f)

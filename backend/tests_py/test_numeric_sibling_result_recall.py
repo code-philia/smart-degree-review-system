@@ -128,6 +128,46 @@ def test_capacity_recall_keeps_final_total_and_margin_outside_mapped_component_t
     assert not {'n1144', 'margin'} & {row['source_node_id'] for row in candidates}
 
 
+@pytest.mark.parametrize('condition', ['', '22组睡眠实验工况'])
+def test_temperature_error_recall_keeps_the_complete_cohort_and_its_actual_mean(condition):
+    model, declaration, mapping = repair_experiment()
+    model['navigation'] = {'version': 'test'}
+    chapter = model['sections'][mapping['chapter_id']]
+    chapter.update(title='第4章 睡眠人体模型的验证与应用分析', page=53, heading_line_ids=['chapter'])
+    result = model['blocks'][1]
+    section = model['sections'][result['section_id']]
+    section.update(title='4.3 模型预测偏差及其可能来源分析', page=66, heading_line_ids=['comparison'])
+    model['pages'] = {53: {'lines': [{'id': 'chapter', 'text': chapter['title']}]},
+                      66: {'lines': [{'id': 'comparison', 'text': section['title']}]}}
+    result.update(text='22 个实验工况下平均皮肤温度RMSE 的算术平均值为0.37℃。', page=66)
+    declaration.update(text='22 组工况的平均RMSE为0.32℃。', metric='平均RMSE', unit='℃', number='0.32',
+                       method='', condition=condition, dataset='')
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    assert any(c['source_node_id'] == 'n1144' and c['is_primary'] for c in candidates)
+    result['text'] = result['text'].replace('22', '18')
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    assert not any(c['source_node_id'] == 'n1144' for c in candidates)
+
+
+def test_ratio_recall_keeps_a_same_chapter_native_result_regardless_of_its_value():
+    model, declaration, mapping = repair_experiment()
+    model['navigation'] = {'version': 'test'}
+    result = model['blocks'][1]
+    result.update(text='双输入通道的平均处理速率约为1:3，见图5.5。', page=71)
+    result['provenance'][0].update(kind='source', source_id='pdf')
+    section = model['sections'][result['section_id']]
+    section.update(title='5.5.4 双输入通道的平均处理速率比较', page=71, heading_line_ids=['experiment'])
+    model['pages'] = {71: {'lines': [{'id': 'experiment', 'text': section['title']}]}}
+    declaration.update(text='双输入通道的平均处理速率约为1:2。', metric='平均处理速率比', unit='比例', number='1:2',
+                       comparison='absolute', condition='', method='', dataset='')
+
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    assert any(c['source_node_id'] == 'n1144' and c['is_primary'] for c in candidates)
+    result['text'] = result['text'].replace('双输入通道的平均处理速率', '电路总面积')
+    candidates, _ = n.retrieve_candidates([declaration], [mapping], model)
+    assert not any(c['source_node_id'] == 'n1144' for c in candidates)
+
+
 @pytest.mark.parametrize('change', ['dataset', 'metric', 'chapter', 'background', 'method_reference', 'no_dataset'])
 def test_same_number_without_dataset_metric_and_native_experiment_scope_is_not_recalled(change):
     model, declaration, mapping = repair_experiment()

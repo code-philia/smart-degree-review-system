@@ -94,6 +94,41 @@ def test_arabic_tokens_and_candidate_rows_remain_exactly_unchanged():
     assert [row['reason'] for row in excluded] == ['year', 'identifier_or_metric_index', 'identifier_or_metric_index']
 
 
+def test_observed_gene_expression_counts_keep_both_results_and_original_offsets():
+    abstract = '在24小时条件下，水稻中有986 个基因上调、1,347 个基因下调。'
+    candidates, excluded = n.numeric_candidates(abstract)
+    observed = [row for row in candidates if row.get('unit') == '个']
+    assert [(row['value'], abstract[row['start']:row['end']]) for row in observed] == [
+        ('986', '986'), ('1347', '1,347'),
+    ]
+    assert not {'986', '1347'} & {row['value'] for row in excluded}
+    assert not n.numeric_candidates('计划选取986 个基因检查是否上调。')[0]
+
+
+def test_measured_percentage_point_series_shares_its_unit():
+    abstract = '与原规则相比，两项指标分别提高9.64 和17.51 个百分点。'
+    rows, excluded = n.numeric_candidates(abstract)
+    assert [(row['value'], row.get('unit'), abstract[row['start']:row['end']]) for row in rows] == [
+        ('9.64', '个百分点', '9.64'), ('17.51', '个百分点', '17.51'),
+    ]
+    assert not excluded
+
+
+def test_theoretical_representation_overhead_is_not_an_experimental_outcome():
+    theory = '尽管证明得到压缩，但SAP 表达效率远低于\nR1CS，导致其 CRS 长度和证明计算开销至少增加一倍。'
+    candidates, excluded = n.numeric_candidates(theory)
+    assert not candidates
+    assert [item['source_text'] for item in excluded if item['reason'] == 'theoretical_baseline'] == ['一']
+    measured, _ = n.numeric_candidates('实验结果表明，' + theory)
+    assert [(row['value'], row['unit']) for row in measured] == [('1', '倍')]
+
+
+def test_unicode_minus_in_a_symbolic_policy_name_is_not_a_measurement():
+    rows, excluded = n.numeric_candidates('提升备件可用率时匹配(S−1,S)、(s,S)及EOQ。平均误差为1.5%。')
+    assert {row['value'] for row in rows} == {'1.5'}
+    assert [(row['value'], row['reason']) for row in excluded] == [('1', 'identifier_or_metric_index')]
+
+
 def test_signed_beta_and_coefficient_series_remain_source_grounded():
     abstract = '负向作用（β=−0.410）、正向作用（β=0.286）。交互项β分别为0.072、0.089 和0.073，p<0.05。'
     candidates, excluded = n.numeric_candidates(abstract)
@@ -172,6 +207,29 @@ def test_tensile_measurement_prose_can_support_topical_materials_section():
              'blocks': [{'section_id': 'mechanics', 'block_type': 'Paragraph', 'page': 137, 'source_node_id': 'measurement',
                          'text': '室温拉伸试验实测抗拉强度分别为 490 MPa 和 510 MPa。'}]}
     assert n.experimental_support(model, 'mechanics')[0]['source_node_id'] == 'measurement'
+
+
+@pytest.mark.parametrize('text', [
+    '达到关联结构及以上的学生共14 人，\n占46.7%。',
+    '达到深度学习水平的学生比例从46.7%提升至62.5%。',
+    '达到深度学习水平的学\n生比例为61.3%，与第二轮基本持平。',
+])
+def test_native_effect_observation_accepts_recorded_group_percentages(text):
+    heading = '5.3 效果观察'
+    model = {
+        'sections': {'observation': {'title': heading, 'parent_id': None, 'page': 96, 'heading_line_ids': ['heading']},
+                     'assignment': {'title': '5.3.2 作业质量', 'parent_id': 'observation'}},
+        'navigation': {'version': 'test'}, 'pages': {96: {'lines': [{'id': 'heading', 'text': heading}]}},
+        'blocks': [{'section_id': 'assignment', 'block_type': 'Paragraph', 'page': 99,
+                    'source_node_id': 'proportion', 'text': text}],
+    }
+    for section in ('observation', 'assignment'):
+        assert n.experimental_support(model, section)[0]['source_node_id'] == 'proportion'
+        assert not n.experimental_support({**model, 'pages': {}}, section)
+    model['blocks'][0]['text'] = '计划让参与学生的比例达到50%。'
+    assert not n.experimental_support(model, 'assignment')
+    model['blocks'][0]['text'] = '作业分值占60%，参与任务另行安排。'
+    assert not n.experimental_support(model, 'assignment')
 
 
 

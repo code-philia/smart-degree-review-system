@@ -783,7 +783,7 @@ class PageNumberSequenceRule:
         candidates = []
         for line in _lines(context):
             text = line.text.strip()
-            if line.bbox.y2 >= line.bbox.height * 0.85 and text.isdigit():
+            if line.bbox.y2 >= line.bbox.height * 0.85 and text.isdecimal():
                 candidates.append((int(text), line))
         if len(candidates) < 2:
             return unsupported(entry, message="page_numbers_not_detected")

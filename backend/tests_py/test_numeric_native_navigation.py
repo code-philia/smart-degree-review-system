@@ -104,6 +104,62 @@ def test_outline_preserves_existing_root_title_styles(monkeypatch, title):
     assert [s['title'] for s in ir['numeric_navigation']['sections']] == [title]
 
 
+def test_outline_keeps_split_chapter_number_even_when_title_is_closer_to_destination(monkeypatch):
+    from pymupdf import Point
+
+    rows = [row(14, '第1 章 绪论'),
+            row(33, '第2 章', 145, y=122.54, right=193),
+            row(33, '试验组检测研究', 209, y=122.91, right=464),
+            row(65, '第3 章', 202, y=122.54, right=251),
+            row(65, '实验机理分析', 267, y=122.91, right=408),
+            row(73, '3.2', 85, y=98.99, size=14, right=109),
+            row(73, '结果与分析', 121, y=99.26, size=14, right=250),
+            row(79, '3.2.5', 85, y=98.99, size=12, right=109),
+            row(79, '实验结果', 121, y=99.26, size=12, right=250),
+            row(79, '实验报告共发现986条记录。', y=140, size=12, font='SimSun'),
+            row(89, '参考文献', y=125),
+            row(89, '引文中的数值99.9%。', y=160, size=12, font='SimSun')]
+    outline = [(1, '第 1 章　绪论', 14),
+               (1, '第 2 章　试验组检测研究', 33, {'to': Point(145, 123.2)}),
+               (1, '第 3 章　实验机理分析', 65, {'to': Point(202, 123.2)}),
+               (2, '3.2 结果与分析', 73, {'to': Point(85, 99.2)}),
+               (3, '3.2.5 实验结果', 79, {'to': Point(85, 99.2)}), (1, '参考文献', 89)]
+    ir = native_ir(monkeypatch, rows, outline)
+
+    attach_navigation('unused.pdf', ir)
+
+    nav = ir['numeric_navigation']
+    assert [s['page'] for s in nav['sections'] if s['level'] == 1] == [14, 33, 65]
+    assert [end['page'] for end in nav['end_boundaries']] == [89]
+    model = navigation_model(ir)
+    parent, child = [s for s in model['sections'].values() if s['level'] in {2, 3}]
+    assert child['parent_id'] == parent['section_id'] and child['page'] == 79
+    assert parent['title'] == '3.2 结果与分析' and child['title'] == '3.2.5 实验结果'
+    assert len(parent['heading_line_ids']) == len(child['heading_line_ids']) == 2
+    assert any('986' in block['text'] and block['section_id'] == child['section_id'] for block in model['blocks'])
+    assert not any('99.9%' in block['text'] for block in model['blocks'])
+
+
+@pytest.mark.parametrize(('number', 'x', 'y', 'size'), [
+    ('第3 章', 145, 122.54, 16), ('第2 章', 145, 72, 9), ('第2 章', 65, 122.54, 16),
+])
+def test_chapter_bookmark_cannot_borrow_a_conflicting_header_or_remote_number(monkeypatch, number, x, y, size):
+    from pymupdf import Point
+
+    rows = [row(14, '第1 章 绪论'), row(33, number, x, y=y, size=size, right=x + 48),
+            row(33, '实验机理分析', 209, y=122.91, right=464), row(65, '第3 章 总结')]
+    outline = [(1, '第 1 章　绪论', 14), (1, '第 2 章　实验机理分析', 33, {'to': Point(145, 123.2)}),
+               (1, '第 3 章　总结', 65)]
+    ir = native_ir(monkeypatch, rows, outline)
+
+    attach_navigation('unused.pdf', ir)
+
+    nav = ir['numeric_navigation']
+    assert [s['page'] for s in nav['sections']] == [14, 65]
+    assert nav['end_boundaries'] == []
+    assert any(s['page'] == 33 for s in nav['unresolved'])
+
+
 def test_recovers_same_visual_row_number_and_experiment_title(monkeypatch):
     rows = chapters() + [row(3, '2.1', y=220, size=14, right=103),
                          row(3, '实验评估', 117, y=219, size=14, right=173),

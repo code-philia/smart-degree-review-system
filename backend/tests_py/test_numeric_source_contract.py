@@ -73,6 +73,24 @@ def test_wrong_number_in_same_source_span_is_contract_error():
         n.validate_structure(resolved, context, model)
 
 
+def test_recognized_weighting_and_plan_scope_do_not_replace_a_measured_claim():
+    abstract = '本文提出备件配置方案。准确率92.5%。对七项指标采用AHP 赋权，形成20 个前置仓的备件库存配置方案。'
+    _, model, context, structure = source_structure(abstract)
+    extra = {**structure['declarations'][0], 'id': 'weights', 'abstract_span_id': 'a3',
+             'number': '7', 'metric': '分类指标数量', 'unit': '项'}
+    structure['declarations'].append(extra)
+    structure['mappings'].append({**structure['mappings'][0], 'declaration_id': 'weights'})
+    resolved = n.resolve_structure(structure, context, model)
+    cleaned, actions = n.prune_non_numeric_declarations(resolved, context)
+    assert [item['declaration_id'] for item in actions] == ['weights']
+    assert [row['number'] for row in cleaned['declarations']] == ['92.5']
+    assert n.validate_structure(cleaned, context, model)
+    scope, _ = n.numeric_candidates('结合误差指标，形成20 个前置仓的备件库存配置方案。')
+    assert [(row['value'], row['role']) for row in scope] == [('20', 'comparison_condition')]
+    resolved['declarations'][-1]['number'] = '9'
+    assert not n.prune_non_numeric_declarations(resolved, context)[1]
+
+
 def test_missing_percentage_candidate_still_uses_original_coverage_guard():
     _, model, context, structure = source_structure('本文提出融合模型。准确率92.5%。召回率88%。')
     resolved = n.resolve_structure(structure, context, model)

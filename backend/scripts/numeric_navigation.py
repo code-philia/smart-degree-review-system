@@ -76,6 +76,22 @@ def _line_size(line):
     return max([float(line.get('font_size') or 0)] + [float(c.get('size') or 0) for c in line.get('chars', [])])
 
 
+def _joined_outline_chapter(number_line, title_line, page_height):
+    """Bind a bare chapter label to its neighboring native title."""
+    first, second = number_line['bbox'], title_line['bbox']
+    number_size, title_size = _line_size(number_line), _line_size(title_line)
+    if (not number_size or not title_size or abs(number_size - title_size) > 2.1
+            or min(first[1], second[1]) < page_height * .105):
+        return False
+    size = min(number_size, title_size)
+    center_gap = abs((first[1] + first[3] - second[1] - second[3]) / 2)
+    if center_gap <= max(2, size * .28):
+        return -1 <= second[0] - first[2] <= size * 2.2
+    aligned = (abs(first[0] - second[0]) <= size * .6
+               or abs((first[0] + first[2] - second[0] - second[2]) / 2) <= size * 1.8)
+    return aligned and size * .7 <= second[1] - first[1] <= size * 1.9
+
+
 def _native_rows(page):
     """Join separate PDF text lines only when they share a visual baseline."""
     rows = []
@@ -279,8 +295,9 @@ def attach_navigation(pdf, ir):
         # Named destinations in some PDFs expose bottom-origin coordinates.
         target_positions = [target_y, float(pages.get(page, {}).get('height', 0)) - target_y] if target_y is not None else []
         wanted = title_key(title)
-        expected = _numbered(title) if level == 1 else None
-        chapter_number = expected[0][0] if expected and len(expected[0]) == 1 else None
+        expected = _numbered(title)
+        outline_number = expected[0] if expected else None
+        chapter_number = outline_number[0] if level == 1 and outline_number and len(outline_number) == 1 else None
         options = []
         for i, line in enumerate(lines):
             visible = _visible_chapter_heading(line, chapter_number) if chapter_number else None
@@ -300,13 +317,24 @@ def attach_navigation(pdf, ir):
                     text = ' '.join([visible, *(g.get('text', '') for g in group[1:])])
                     if title_key(text) != wanted:
                         continue
+                if outline_number:
+                    numbered_source = _numbered(text)
+                    if not numbered_source or numbered_source[0] != outline_number:
+                        continue
+                    if any(nodes.get(owners.get(g['id']), {}).get('attrs', {}).get('role')
+                           in {'running_header', 'running_footer', 'page_number'} for g in group):
+                        continue
+                    chapter_label = _CHAPTER.fullmatch((visible or line.get('text', '')).strip()) if chapter_number else None
+                    if (chapter_label and not chapter_label[3] and count > 1
+                            and not _joined_outline_chapter(group[0], group[1], pages[page].get('height', 0))):
+                        continue
                 y = min(g['bbox'][1] for g in group)
                 distance = min((abs(y - ty) for ty in target_positions), default=0)
                 if target_y is not None and distance > 100:
                     continue
                 font = max(g.get('font_size', 0) for g in group)
                 # Prefer a full numbered heading over a separated title on the same baseline.
-                numbered = bool(re.match(r'^(?:第[一二三四五六七八九十百\d]+章|\d+(?:\.\d+)*\s|chapter\s+\d+)', text, re.I))
+                numbered = bool(outline_number or re.match(r'^(?:第[一二三四五六七八九十百\d]+章|\d+(?:\.\d+)*\s|chapter\s+\d+)', text, re.I))
                 options.append((-round(font, 1), round(distance, 1), not numbered, -count, y, group, text))
         if not options:
             # A destination can be off by one PDF page. Only admit an exact numbered

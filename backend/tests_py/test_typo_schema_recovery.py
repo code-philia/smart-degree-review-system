@@ -30,6 +30,30 @@ def test_incomplete_schema_retries_once_and_caches_validated_result(semantic, mo
     assert result==complete and cached=={'input_tokens':0,'output_tokens':0} and len(calls)==2
 
 
+def test_empty_positive_field_retry_can_switch_to_an_explicit_rejection(semantic, monkeypatch):
+    module, _, _, _ = semantic
+    calls = []
+
+    def opened(request, **kwargs):
+        payload = json.loads(request.data)
+        calls.append(payload)
+        rejected = payload['response_format'] == {'type': 'json_object'} and any(
+            '没有可逐字定位的替换' in message['content'] for message in payload['messages'][1:]
+        )
+        content = ({'accepted': False, 'reason': '没有可证实的单字替换'} if rejected else
+                   {'accepted': True, 'original': '的', 'corrected': '', 'reason': '此字多余'})
+        return io.BytesIO(json.dumps({'choices': [{'finish_reason': 'stop',
+            'message': {'content': json.dumps(content)}}],
+            'usage': {'prompt_tokens': 12, 'completion_tokens': 7}}).encode())
+
+    monkeypatch.setattr(module.urllib.request, 'build_opener', lambda *args: SimpleNamespace(open=opened))
+    messages = [{'role': 'user', 'content': '复核候选是否属于单字替换。'}]
+    result, usage = module.request_json(messages, response_contract='typo-fields')
+    assert result == {'accepted': False, 'reason': '没有可证实的单字替换'}
+    assert usage == {'input_tokens': 24, 'output_tokens': 14}
+    assert len(calls) == 2 and calls[0]['response_format']['type'] == 'json_schema'
+
+
 def test_persistently_incomplete_discovery_is_not_a_clean_chunk_or_unbounded_retry(semantic, monkeypatch):
     module,calls,response,root=semantic
     response['choices'][0]['message']['content']='{"errors":[{"original":"布"}]}'

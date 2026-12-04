@@ -26,3 +26,16 @@ def test_identifiers_and_unasserted_fractions_do_not_create_proportional_results
     candidates, _ = numeric.numeric_candidates(text)
 
     assert not any(row.get('normalization') == 'source-proportion/1.0' for row in candidates)
+
+
+@pytest.mark.parametrize(('target', 'native_source', 'reason', 'expected'), [
+    ('证明长度为基线方案的1/2', '其长度仅约为基线方案的一半。', '并非精确的1/2，数值量级相同。', 'inconclusive'),
+    ('证明长度约为基线方案的1/2', '其长度仅约为基线方案的一半。', '并非精确的1/2，数值量级相同。', 'consistent'),
+    ('证明长度为基线方案的1/2', '其长度为基线方案的1/2。', '结果直接支持1/2；另一实验条件下并非精确的1/3。', 'consistent'),
+])
+def test_relative_ratio_model_cannot_confirm_an_admittedly_inexact_fraction(target, native_source, reason, expected):
+    row = {'declaration_id': 'd1', 'status': 'consistent', 'reason': reason, 'suggestion': '',
+           'declaration': {'number': '1/2', 'unit': '比例', 'text': target, 'comparison': 'relative'},
+           'evidence': [{'quote': native_source}]}
+    numeric.conservative_evidence_guard([row])
+    assert row['status'] == expected

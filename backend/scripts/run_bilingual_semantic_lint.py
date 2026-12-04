@@ -177,9 +177,17 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
                        if isinstance(value, str) else value for name, value in message.items()}
                       for message in messages]
     if _format_retry and response_contract in _TYPO_JSON_SCHEMAS:
+        field_repair = ''
+        if response_contract == 'typo-fields':
+            field_repair = (
+                '只有原段落中明确可定位的错误汉字和另一个不同的替换汉字同时存在时才返回 accepted=true。'
+                '没有可逐字定位的替换、仅涉及删除或插入、内容原本正确或无法确认时，'
+                '必须返回 {"accepted":false,"reason":"简述当前候选不能确认的原因"}。'
+                '不要在否决结果中返回 original 或 corrected。'
+            )
         model_messages.append({'role':'user','content':
             '上次返回未满足 JSON 格式要求，请重新完成原任务。'+_TYPO_JSON_SCHEMAS[response_contract]+
-            '沿用原任务的判断标准和原文范围，不得补造候选或省略核验。'})
+            field_repair+'沿用原任务的判断标准和原文范围，不得补造候选或省略核验。'})
     output_limit=_output_limit if _output_limit is not None else _TYPO_OUTPUT_LIMITS.get(response_contract,8192)
     payload = {
         "model": model,
@@ -322,12 +330,16 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
         expand=truncated and output_limit<8192
         if response_contract in _TYPO_JSON_SCHEMAS and (expand or (not truncated and not _format_retry)):
             timeout_state['reason']='output_limit' if expand else 'format'
+            # A complete response can still select the positive branch of the
+            # gateway's union without producing a replacement. Reconsider the
+            # same candidate in JSON-object mode and keep local validation.
+            retry_object_only = _object_only or (not expand and response_contract == 'typo-fields')
             try:
                 result, retried_usage = request_json(messages, observer=observer,
                     response_contract=response_contract, _format_retry=_format_retry if expand else True,
                     _output_limit=min(8192,output_limit*2) if expand else output_limit,
                     _timeout_state=timeout_state,remaining_time=remaining_time,
-                    alignment_counts=alignment_counts, _object_only=_object_only, _compact=_compact)
+                    alignment_counts=alignment_counts, _object_only=retry_object_only, _compact=_compact)
             except Exception as retried_error:
                 if response_contract=='typo-discovery' and getattr(error,'partial_typo_result',None):
                     retried_error.partial_typo_result=merge_typo_discoveries(
@@ -402,6 +414,8 @@ def _keyword_prompt(facts, *, compact=False):
 
 
 _PDF_WRAP = '\ue000'
+_ABSTRACT_SENTENCE_BOUNDARY = re.compile(r"(?<=[。！？；])\s*|(?<=[.!?])\s+(?=(?:[•●▪]\s*)?[A-Z0-9(])")
+_ABSTRACT_ITEM_NUMBER = re.compile(r"[1-9][0-9]?\.(?!\S)")
 
 
 def _abstract_sentences(text: str, *, mark_wraps=False) -> list[str]:
@@ -410,8 +424,25 @@ def _abstract_sentences(text: str, *, mark_wraps=False) -> list[str]:
         # boundary can be discretionary. Keep the signed source text separately.
         text = re.sub(r"(?<=[A-Za-z])-[ \t]*\r?\n[ \t]*(?=[a-z])", _PDF_WRAP, text)
     normalized = _model_piece(text)
-    sentences = re.split(r"(?<=[。！？；])\s*|(?<=[.!?])\s+(?=(?:[•●▪]\s*)?[A-Z0-9(])", normalized)
-    return [sentence.strip() for sentence in sentences if sentence.strip()]
+    sentences = []
+    start = 0
+    for boundary in _ABSTRACT_SENTENCE_BOUNDARY.finditer(normalized):
+        sentence = normalized[start:boundary.start()].strip()
+        if _ABSTRACT_ITEM_NUMBER.fullmatch(sentence):
+            following = boundary.end()
+            # Preserve the original separator inside a numbered item. A
+            # detached number is not a proposition for the semantic rule.
+            if (boundary.group().count('\n') <= 1
+                    and not _ABSTRACT_ITEM_NUMBER.match(normalized, following)
+                    and normalized[following:following + 1] not in ('•', '●', '▪')):
+                continue
+        elif sentence:
+            sentences.append(sentence)
+        start = boundary.end()
+    tail = normalized[start:].strip()
+    if tail and not _ABSTRACT_ITEM_NUMBER.fullmatch(tail):
+        sentences.append(tail)
+    return sentences
 
 
 def _numbered_abstract(sentences: list[str], keys=None) -> str:

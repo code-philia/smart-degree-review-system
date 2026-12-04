@@ -43,6 +43,8 @@ _ALIASES = (
 _AVERAGE_GAP = '已定位相关数值，但引用原文未明确该指标的平均统计口径，需要核实统计范围。'
 _MAXIMUM_GAP = '已定位某个实验数值，但引用原文不足以证明它是摘要所述范围内的最高值。'
 _ROUNDING_GAP = '模型将不同数值视为近似，但引用证据不能按声明精度四舍五入得到该值，需要作者确认数值精度。'
+_FRACTION_VALUE = re.compile(r'(\d+)\s*[/／]\s*([1-9]\d*)')
+_APPROXIMATE_FRACTION = re.compile(r'约为|近似|大致|粗略|\b(?:around|roughly|approximately)\b', re.I)
 _CONFLICT_SOURCE_GAP = '所引原文未包含用于判定不一致的实验百分比，需要核实对应的实验数据。'
 _SUGGESTION = '请作者结合相应实验表格核实指标、基线和统计范围。'
 _PERCENT_SUFFIX = r'\s*(?:[%％]|percent\b)'
@@ -74,6 +76,25 @@ _TEMPERATURE_EXPERIMENT = re.compile(r'温升(?:实验|测试)|温升测量')
 _CHAPTER_SUMMARY = re.compile(r'本章小结|章节小结')
 _TEMPERATURE_COMPARISON_HEADING = re.compile(r'实测(?:数据|结果)?[与和](?:仿真|计算)(?:结果)?(?:对比|比较)')
 _TABLE_TEMPERATURE_ERROR = re.compile(r'(?:空气中|水下)?(?:实时温度(?:值)?|温度值)(?:的)?最大(?:误差|偏差)(?:[（(][%％][）)])?')
+_BENCHMARK_UP = r'提升|提高|增加|高(?:出)?'
+_BENCHMARK_DOWN = r'降低|减少|下降'
+_BENCHMARK_METRICS = {
+    '吞吐量提升倍数': ('吞吐量', '吞吐量', _BENCHMARK_UP, '倍'),
+    '吞吐量提升比例': ('吞吐量', '吞吐量', _BENCHMARK_UP, '%'),
+    '索引空间减少比例': ('索引(?:空间|大小)', '索引(?:空间|大小)', _BENCHMARK_DOWN, '%'),
+    '端到端时延降低比例': ('端到端时延', '时延', _BENCHMARK_DOWN, '%'),
+    '峰值吞吐量提升比例': ('峰值吞吐量', '吞吐量', _BENCHMARK_UP, '%'),
+    '端到端首词元时延降低比例': ('端到端首词元时延', '首词元时延', _BENCHMARK_DOWN, '%'),
+}
+_BENCHMARK_EXTREMUM = r'最高|最多|最大'
+_BENCHMARK_COMPARATOR = re.compile(r'^(?:相较于?|相比于?|(?:与|比).{1,45}(?:相比|比较))')
+_BENCHMARK_NON_RESULT = re.compile(r'^(?:假设|假如|如果|若|预计|预期|计划|拟|设定|要求)')
+_BENCHMARK_DATASET_BREAKDOWN = re.compile(r'^在[^，,。；;]{1,36}数据集(?:中|上)[，,]')
+_BODY_BENCHMARK_COMPARATOR = re.compile(
+    r'与(?P<suffix>[^，,；;。]{1,45}?)相比(?:较)?$|'
+    r'(?:相较于?|相比于?)(?P<prefix>[^，,；;。]{1,45}?)(?=(?:可)?将|(?:的)?(?:吞吐量|索引大小|端到端))')
+_DISK_INDEX_GROUP = re.compile(r'磁盘学习型索引[（(]([a-z0-9_,、和与-]+)[）)]')
+_UNCACHED_PREFILL = re.compile(r'无缓存方式不复用kv缓存[^。！？；;]{0,30}?完整的?预填充计算')
 
 
 def _key(value):
@@ -682,6 +703,189 @@ def _prose_maximum_support(row, model, mapping):
     return None
 
 
+def _benchmark_text(text):
+    text = _key(text)
+    text = re.sub(r'非推测(?:式)?(?:的)?(?:位置无关)?缓存基线', '非推测缓存基线', text)
+    return re.sub(r'集成(?:到|至)', '集成到', text)
+
+
+def _benchmark_effect(direction, unit):
+    maximum = rf'(?P<maximum>{_BENCHMARK_EXTREMUM})?'
+    amount = r'(?P<number>\d+(?:\.\d+)?)'
+    if unit == '倍':
+        return re.compile(maximum + r'(?:可)?(?:达到?|为)(?:(?P<denominator>[^，,；;。()（）]{1,45}?)的)?' + amount + '倍')
+    return re.compile(maximum + rf'(?:{direction})(?P<after>{_BENCHMARK_EXTREMUM})?(?:了|约为|约)?' + amount + r'[%％]')
+
+
+def _native_benchmark_paragraph(block, *, allow_caption=False):
+    page = block.get('page')
+    kinds = {'Paragraph', 'Caption'} if allow_caption else {'Paragraph'}
+    return (block.get('block_type') in kinds and type(page) is int and bool(block.get('source_node_id'))
+            and any(span.get('kind') == 'source' and span.get('source_id') == 'pdf'
+                    and span.get('page_index') == page - 1 and span.get('line_id') and span.get('bbox')
+                    for span in block.get('provenance') or []))
+
+
+def _benchmark_baseline_names(declaration, model, chapter):
+    baseline = _benchmark_text(declaration.get('baseline'))
+    names = {baseline} if baseline else set()
+    if baseline not in {'现有磁盘学习型索引', '完整预填充计算'}:
+        return names
+    preceding = None
+    for block in model.get('blocks') or []:
+        if not _native_benchmark_paragraph(block) or not _under(model, block.get('section_id'), chapter):
+            preceding = None
+            continue
+        text = _benchmark_text(block['text'])
+        if baseline == '完整预填充计算' and _UNCACHED_PREFILL.search(text):
+            names.add('无缓存方式')
+        if baseline == '现有磁盘学习型索引':
+            if preceding and preceding['page'] == block['page'] and preceding['section_id'] == block['section_id']:
+                text = _benchmark_text(preceding['text'])[-80:] + text
+            for match in _DISK_INDEX_GROUP.finditer(text):
+                names.update(re.findall(r'[a-z][a-z0-9_-]{2,}', match[1]))
+        preceding = block
+    return names
+
+
+def _benchmark_method_continuation(model, block, quote, method):
+    """Verify a hyphenated method name split across native PDF pages."""
+    if not block['text'].startswith(quote):
+        return None
+    suffix = re.match(r'\s*([A-Za-z0-9]{2,})(?![A-Za-z0-9_-])', quote)
+    if not suffix or not method.casefold().endswith(suffix[1].casefold()):
+        return None
+    page = block['page'] - 1
+    height = model.get('pages', {}).get(page, {}).get('height')
+    if not isinstance(height, (int, float)) or height <= 0:
+        return None
+    previous = next((item for item in reversed(model.get('blocks') or [])
+                     if item.get('page') == page and item.get('section_id') == block['section_id']
+                     and _native_benchmark_paragraph(item, allow_caption=True)
+                     and re.search(r'[A-Za-z\u3400-\u9fff]', item['text'])), None)
+    if not previous or not any(span['bbox'][3] >= .8 * height for span in previous['provenance'] if span.get('bbox')):
+        return None
+    prefix = re.search(r'(?<![A-Za-z0-9_-])([A-Za-z][A-Za-z0-9]+)[-‐]\s*$', previous['text'])
+    if prefix and (prefix[1] + suffix[1]).casefold() == method.casefold():
+        return {'block_id': previous['block_id'], 'page': page}
+    return None
+
+
+def _benchmark_cited_measurement(row, model, mapping, axis, shorter_axis, effect, expected):
+    declaration = row['declaration']
+    method = declaration['method']
+    baselines = _benchmark_baseline_names(declaration, model, mapping['chapter_id'])
+    blocks = {b['block_id']: b for b in model.get('blocks') or []}
+    for evidence in row.get('evidence') or []:
+        block = blocks.get(evidence.get('block_id'))
+        quote = evidence.get('quote') or ''
+        if (not block or not _native_benchmark_paragraph(block) or not quote
+                or evidence.get('page') != block.get('page') or evidence.get('source_node_id') != block['source_node_id']
+                or evidence.get('section_id') != block['section_id'] or quote not in block['text']
+                or not any(_under(model, block['section_id'], sid) for sid in mapping['experiment_section_ids'])):
+            continue
+        compact = _benchmark_text(quote)
+        continuation = _benchmark_method_continuation(model, block, quote, method)
+        if not (re.search(axis, compact) and (continuation or _named(compact, method))):
+            continue
+        preceding_method_and_axis = False
+        for index, sentence in enumerate(_SENTENCE_END.split(compact)):
+            continued_method = index == 0 and continuation
+            current_method = continued_method or _named(sentence, method)
+            follows_measured_datasets = preceding_method_and_axis and _BENCHMARK_DATASET_BREAKDOWN.match(sentence)
+            preceding_method_and_axis = bool(current_method and re.search(axis, sentence)
+                                             and not _BENCHMARK_NON_RESULT.match(sentence))
+            if _BENCHMARK_NON_RESULT.match(sentence) or not (current_method or follows_measured_datasets):
+                continue
+            acknowledged_axis, comparator = False, ''
+            for clause in re.split(r'[，,；;、]', sentence):
+                acknowledged_axis |= bool(re.search(shorter_axis, clause))
+                named = _BODY_BENCHMARK_COMPARATOR.search(clause)
+                if named:
+                    comparator = named['suffix'] or named['prefix']
+                for match in effect.finditer(clause):
+                    prefix = clause[:match.start()]
+                    baseline = match.groupdict().get('denominator') or comparator
+                    if (Decimal(match['number']) == expected and not _NON_EXACT_PROSE_VALUE.search(prefix)
+                            and (not baselines or not baseline or baseline in baselines)
+                            and (re.search(shorter_axis, prefix) or (acknowledged_axis and not prefix))):
+                        source = {'block_id': block['block_id'], 'page': block['page'], 'quote': quote}
+                        if continued_method:
+                            source['method_continuation'] = continuation
+                        return source
+    return None
+
+
+def _benchmark_summary_maxima(text, declaration, axis, effect):
+    baseline = _benchmark_text(declaration.get('baseline'))
+    condition = _benchmark_text(declaration.get('condition'))
+    names = [re.sub(r'^(?:相较于?|相比于?|相对于?)', '', name) for name in re.split(r'[，,；;]', condition) if name]
+    if re.search(r'(?<![A-Za-z0-9_-])TPC-C(?![A-Za-z0-9_-])', declaration['text'], re.I):
+        names.append('tpc-c')
+    compact = _benchmark_text(text)
+    any_percentage_effect = _benchmark_effect(_BENCHMARK_UP + '|' + _BENCHMARK_DOWN, '%')
+    any_ratio_effect = _benchmark_effect(_BENCHMARK_UP, '倍')
+    for sentence in _SENTENCE_END.split(compact):
+        if _BENCHMARK_NON_RESULT.match(sentence) or not _named(sentence, declaration['method']):
+            continue
+        for group in re.split(r'[；;]', sentence):
+            if not _named(group, declaration['method']) or any(not _named(group, name) for name in names):
+                continue
+            preceding_effect = preceding_axis = preceding_baseline = preceding_method = False
+            for clause in re.split(r'[，,]', group):
+                has_axis = bool(re.search(axis, clause))
+                has_baseline = not baseline or _named(clause, baseline)
+                comparator = bool(_BENCHMARK_COMPARATOR.match(clause))
+                metric_continuation = preceding_effect and bool(re.match(r'(?:将)?' + axis, clause))
+                same_metric = has_axis or (preceding_axis and comparator and has_baseline)
+                same_baseline = has_baseline or (preceding_baseline and metric_continuation and not comparator)
+                method = (_named(clause, declaration['method'])
+                          or (preceding_method and (metric_continuation or (comparator and preceding_axis))))
+                observed = list(effect.finditer(clause))
+                actual = not _BENCHMARK_NON_RESULT.match(clause)
+                if actual and method and same_metric and same_baseline:
+                    for match in observed:
+                        if (match['maximum'] or match.groupdict().get('after')) and not _NON_EXACT_PROSE_VALUE.search(clause[:match.start()]):
+                            yield Decimal(match['number']), group
+                preceding_effect = actual and bool(observed or any_percentage_effect.search(clause) or any_ratio_effect.search(clause))
+                preceding_axis = actual and same_metric and bool(observed)
+                preceding_baseline = actual and same_baseline and preceding_effect
+                preceding_method = actual and method and preceding_effect
+
+
+def _benchmark_maximum_support(row, model, mapping):
+    declaration = row['declaration']
+    spec = _BENCHMARK_METRICS.get(declaration.get('metric'))
+    if not spec or declaration.get('comparison') != 'relative' or not declaration.get('method') or declaration.get('dataset'):
+        return None
+    axis, shorter_axis, direction, unit = spec
+    if declaration.get('unit') != unit:
+        return None
+    effect = _benchmark_effect(direction, unit)
+    expected = _expected(declaration)
+    measurement = _benchmark_cited_measurement(row, model, mapping, axis, shorter_axis, effect, expected)
+    if not measurement:
+        return None
+    from numeric_consistency import _has_native_heading
+    matching, observed = [], []
+    for block in model.get('blocks') or []:
+        sid = block.get('section_id')
+        section = model['sections'].get(sid, {})
+        if not _native_benchmark_paragraph(block) or not _under(model, sid, mapping['chapter_id']):
+            continue
+        summary = bool(_CHAPTER_SUMMARY.search(section.get('title') or '') and _has_native_heading(model, section))
+        if not summary and not any(_under(model, sid, experiment) for experiment in mapping['experiment_section_ids']):
+            continue
+        for value, quote in _benchmark_summary_maxima(block['text'], declaration, axis, effect):
+            observed.append(value)
+            if summary and value == expected:
+                matching.append({'block_id': block['block_id'], 'page': block['page'], 'quote': quote})
+    if not matching or max(observed) != expected:
+        return None
+    return {'kind': 'native_benchmark_maximum_from_experiment_and_summary',
+            'maximum': str(expected), 'measurement': measurement, 'summary': matching[0]}
+
+
 def _temperature_section_scope(model, section_id, chapter_id):
     temperature, comparison, cohorts = False, False, set()
     if not _under(model, section_id, chapter_id):
@@ -991,7 +1195,9 @@ def _maximum_support(row, model, mapping):
     if not any((table.get('table_id'), table.get('page')) in selected for table in tables):
         # Unselected known comparisons (including incomplete ones) cannot be
         # bypassed by a prose sentence repeating the claimed maximum.
-        return None if tables else _prose_maximum_support(row, model, mapping)
+        if tables:
+            return None
+        return _benchmark_maximum_support(row, model, mapping) or _prose_maximum_support(row, model, mapping)
     observations, used, selected_observations, covered_headers, upper_bounds, exact_values = [], [], [], [], [], []
     for table in tables:
         if not _safe_table(table):
@@ -1162,6 +1368,17 @@ def _uncited_experimental_percentage(row):
     return False
 
 
+def _inexact_fraction_comparison(declaration, reason, source):
+    match = _FRACTION_VALUE.fullmatch(str(declaration.get('number') or '').strip())
+    if (not match or declaration.get('comparison') != 'relative'
+            or declaration.get('unit', '').strip().casefold() not in {'', '比例', 'ratio'}
+            or _APPROXIMATE_FRACTION.search(declaration['text'])
+            or not _APPROXIMATE_FRACTION.search(source)):
+        return False
+    fraction = rf'{match[1]}\s*[/／]\s*{match[2]}(?![\d./／])'
+    return bool(re.search(rf'(?:并非|不是|不等于)\s*(?:精确|严格)?\s*(?:的|等于)?\s*{fraction}', reason))
+
+
 def conservative_guard(results, *, model=None, mappings=None):
     """Admit only grounded contradictory measurements and statistical scope."""
     limitations = []
@@ -1183,6 +1400,8 @@ def conservative_guard(results, *, model=None, mappings=None):
         mapping = _mapping(row, model, mappings)
         if status == 'inconsistent' and _uncited_experimental_percentage(row):
             gap = _CONFLICT_SOURCE_GAP
+        elif status == 'consistent' and _inexact_fraction_comparison(row['declaration'], reason, source):
+            gap = _ROUNDING_GAP
         elif status == 'consistent' and re.search(r'近似|舍入|四舍五入|概数|approximately|rounding', reason, re.I):
             values = [Decimal(v) for v in re.findall(r'\d+(?:\.\d+)?', str(row['declaration'].get('number', '')))]
             observed = [Decimal(v) for v in re.findall(r'(?<![\d.])\d+(?:\.\d+)?(?![\d.])', source)]
