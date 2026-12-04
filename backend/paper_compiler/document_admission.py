@@ -116,8 +116,8 @@ def assess_pdf(pdf):
     return {**assessment, 'sha256': digest}
 
 
-def assert_paper_pages(pages, *, allow_incomplete_structure=False):
-    assessment = assess_document_pages(pages)
+def assert_paper_pages(pages, *, allow_incomplete_structure=False, thesis_only=False):
+    assessment = assess_document_pages(pages, thesis_only=thesis_only)
     if assessment['status'] != 'accepted':
         # Identity has already been established before the structure stage.
         # Partial compilation may relax chapter grammar, never that identity gate.
@@ -128,11 +128,15 @@ def assert_paper_pages(pages, *, allow_incomplete_structure=False):
     return assessment
 
 
-def assess_document_pages(pages):
+def assess_document_pages(pages, *, thesis_only=False):
     assessment = assess_pages(pages)
     if assessment['status'] != 'accepted':
         return {**assessment, 'stage': 'identity'}
     structure = assess_structure(pages, assessment)
+    if thesis_only and structure['profile'] == 'research-article':
+        return {**assessment, 'status': 'rejected', 'stage': 'identity',
+                'reason_code': 'research_article_not_thesis',
+                'reason': '上传的 PDF 是独立的研究论文，不是学位论文。'}
     language = assess_body_language(pages, structure)
     if language:
         return {**assessment, 'status': 'rejected', 'stage': 'language',

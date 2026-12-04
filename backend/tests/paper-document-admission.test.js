@@ -62,7 +62,22 @@ it('shows one severe language-gate card with a supported-language correction and
   expect(result.document_validation.skipped_rule_ids).toEqual(selected);
 });
 
-it.skipIf(process.platform === 'win32').each(['rejected', 'broken', 'crashed', 'stale', 'identity-only', 'truncated-proof', 'incomplete-proof', 'structure', 'language'])('blocks all detectors and records one severe document finding when admission is %s', async mode => {
+it('reports a standalone research article as a severe compilation failure', () => {
+  const selected = ['sjtu_rule_18', 'abstract_numeric_consistency_check'];
+  const result = documentRejectionResult({ status: 'rejected', stage: 'identity', compiled: false,
+    reason_code: 'research_article_not_thesis', reason: '上传的 PDF 是独立的研究论文，不是学位论文。' }, selected);
+  expect(result.rule_runs).toEqual([expect.objectContaining({
+    rule_id: 'document_type_check', severity: 'error',
+    message: expect.stringContaining('不是学位论文'),
+    findings: [expect.objectContaining({ finding_id: 'document_not_paper', severity: 'error',
+      message: expect.stringContaining('Paper Model 编译失败，所有论文规则均未检测。'),
+      suggestion: '请上传正文为中文或英文的学位论文 PDF。' })],
+  })]);
+  expect(result.document_validation.skipped_rule_ids).toEqual(selected);
+  expect(result.summary).toMatchObject({ rule_count: 0, completed_rule_count: 0, error_finding_count: 1 });
+});
+
+it.skipIf(process.platform === 'win32').each(['rejected', 'broken', 'crashed', 'stale', 'identity-only', 'truncated-proof', 'incomplete-proof', 'structure', 'language', 'article', 'compiled-article'])('blocks all detectors and records one severe document finding when admission is %s', async mode => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'paper-admission-test-'));
   const worker = path.join(directory, 'worker');
   const calls = path.join(directory, 'calls');
@@ -71,6 +86,19 @@ const fs=require('fs'),crypto=require('crypto');
 const args=process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n');
 if(args[0].endsWith('check_paper_document.py')) {
+ if(${JSON.stringify(mode)}==='compiled-article') {
+  const required=['摘要','引言','主体','结论','参考文献'];
+  console.log(JSON.stringify({version:'paper-admission/2.0',status:'accepted',reason_code:'paper_structure_confirmed',
+   reason:'已识别研究论文结构。',compiled:true,stage:'complete',
+   structure:{status:'accepted',profile:'research-article',required_sections:required,
+    observed_sections:Object.fromEntries(required.map(name=>[name,true])),missing_sections:[],incomplete_sections:[]},
+   sha256:crypto.createHash('sha256').update(fs.readFileSync(args[1])).digest('hex')}));process.exit(0);
+ }
+ if(${JSON.stringify(mode)}==='article') {
+  console.log(JSON.stringify({version:'paper-admission/2.0',status:'rejected',stage:'identity',compiled:false,
+   reason_code:'research_article_not_thesis',reason:'上传的 PDF 是独立的研究论文，不是学位论文。',
+   sha256:crypto.createHash('sha256').update(fs.readFileSync(args[1])).digest('hex')}));process.exit(0);
+ }
  if(${JSON.stringify(mode)}==='language') {
   console.log(JSON.stringify({version:'paper-admission/2.0',status:'rejected',stage:'language',compiled:false,
    reason_code:'unsupported_thesis_language',reason:'该论文不是中文或英文的学位论文',
@@ -120,6 +148,12 @@ else { console.error('DETECTOR MUST NOT RUN');process.exit(9); }
       expect(checked.result.document_validation.skipped_rule_ids).toEqual(selectedRuleIds);
       expect(snapshots.at(-1).completed_rule_ids).toEqual([]);
     }
+    if (mode === 'article') {
+      expect(checked.result.document_validation.reason_code).toBe('research_article_not_thesis');
+      expect(checked.result.rule_runs[0].message).toContain('不是学位论文');
+      expect(snapshots.at(-1).completed_rule_ids).toEqual([]);
+    }
+    if (mode === 'compiled-article') expect(checked.result.document_validation.reason_code).toBe('validation_unavailable');
     if (mode === 'rejected') expect(checked.result.document_validation.reason_code).toBe('non_paper_identity');
     expect(snapshots.at(-1).rule_runs.map(run => run.rule_id)).toEqual(['document_type_check']);
     const invoked = (await fs.readFile(calls, 'utf8')).trim().split('\n').map(row => JSON.parse(row));

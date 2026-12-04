@@ -16,7 +16,7 @@ def check_document(pdf):
         # Admission is deliberately able to compile a partial IR: callers can
         # then run independent rules and mark bibliography-dependent ones as
         # unavailable instead of skipping the entire review.
-        ir = build_paper(Path(pdf), include_citations=False, allow_incomplete_structure=True)
+        ir = build_paper(Path(pdf), include_citations=False, allow_incomplete_structure=True, thesis_only=True)
         return {**ir['metadata']['document_admission'], 'sha256': digest, 'compiled': True}
     except DocumentAdmissionError as error:
         return {**error.assessment, 'sha256': digest, 'compiled': False}

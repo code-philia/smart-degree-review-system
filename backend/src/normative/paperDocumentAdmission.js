@@ -9,7 +9,6 @@ const SCRIPT = path.resolve(__dirname, '../../scripts/check_paper_document.py');
 const REQUIRED_SECTIONS = {
   'chinese-thesis': ['摘要', '英文摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'],
   'english-thesis': ['摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'],
-  'research-article': ['摘要', '引言', '主体', '结论', '参考文献'],
 };
 
 function hasCompiledStructureProof(result) {
@@ -59,6 +58,8 @@ async function assessPaperDocument(pdfPath, pdfBuffer, { python, signal } = {}) 
       || !['accepted', 'rejected'].includes(result.status)
       || typeof result.reason !== 'string' || !result.reason.trim()
       || (result.status === 'accepted' && !hasCompiledStructureProof(result))
+      || (result.reason_code === 'research_article_not_thesis'
+        && (result.status !== 'rejected' || result.stage !== 'identity' || result.compiled !== false))
       || (result.reason_code === 'unsupported_thesis_language' && !hasUnsupportedLanguageProof(result))) {
       throw new Error('Invalid document admission proof');
     }
@@ -74,14 +75,16 @@ async function assessPaperDocument(pdfPath, pdfBuffer, { python, signal } = {}) 
 function documentRejectionResult(assessment, selectedRuleIds) {
   const confirmed = assessment.reason_code === 'non_paper_identity';
   const unsupportedLanguage = assessment.reason_code === 'unsupported_thesis_language';
+  const researchArticle = assessment.reason_code === 'research_article_not_thesis';
   const structureError = assessment.reason_code === 'paper_structure_incomplete';
+  const knownCompilationFailure = researchArticle || structureError;
   const compilationError = ['paper_model_compile_failed', 'validation_unavailable'].includes(assessment.reason_code);
   const affectedSections = [...new Set([assessment.missing_sections, assessment.incomplete_sections]
     .flatMap(sections => Array.isArray(sections) ? sections : [])
     .filter(section => typeof section === 'string' && section.trim()))]
     .map(section => section === '英文摘要' || (section === '摘要' && assessment.profile === 'english-thesis')
       ? '英文摘要（Abstract）' : section === '摘要' && assessment.profile === 'chinese-thesis' ? '中文摘要' : section);
-  const message = unsupportedLanguage ? '该论文不是中文或英文的学位论文' : structureError
+  const message = unsupportedLanguage ? '该论文不是中文或英文的学位论文' : knownCompilationFailure
     ? `${assessment.reason} Paper Model 编译失败，所有论文规则均未检测。`
     : compilationError ? 'Paper Model 编译校验未完成，所有论文规则均未检测。'
     : confirmed
@@ -91,8 +94,8 @@ function documentRejectionResult(assessment, selectedRuleIds) {
     execution_status: 'completed', evidence_mode: 'native', outcome: 'issues_found',
     message, findings: [{ finding_id: unsupportedLanguage ? 'unsupported_thesis_language' : 'document_not_paper',
       rule_id: DOCUMENT_CHECK_ID,
-      severity: 'error', message: unsupportedLanguage || structureError ? message : message + ' ' + assessment.reason,
-      suggestion: unsupportedLanguage ? '请上传正文为中文或英文的学位论文 PDF。' : structureError
+      severity: 'error', message: unsupportedLanguage || knownCompilationFailure ? message : message + ' ' + assessment.reason,
+      suggestion: unsupportedLanguage || researchArticle ? '请上传正文为中文或英文的学位论文 PDF。' : structureError
         ? `请核对并补齐${affectedSections.length ? affectedSections.join('、') : '缺失或不完整的核心章节'}，上传完整、文字可读取的论文 PDF 后重试。`
         : compilationError ? '请确认论文 PDF 完整且文字可读取，然后重试；若仍失败，请联系管理员核查编译过程，联系邮箱：j82279240@gmail.com'
         : '请上传论文正文 PDF；推荐表、申请材料、说明文档等不能作为论文检测。' }] };

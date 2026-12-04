@@ -274,9 +274,10 @@ def _back_matter_page_headers(pages, headings, normal):
 
 
 def build_paper(pdf: Path, *, client=None, layout_cache=None, include_citations=True,
-                allow_incomplete_structure=False) -> dict:
+                allow_incomplete_structure=False, thesis_only=False) -> dict:
     pages = _observe(Path(pdf).resolve())
-    admission = assert_paper_pages(pages, allow_incomplete_structure=allow_incomplete_structure)
+    admission = assert_paper_pages(pages, allow_incomplete_structure=allow_incomplete_structure,
+                                   thesis_only=thesis_only)
     ir = _build_source_tree(pdf, client=client, layout_cache=layout_cache,
                             include_citations=include_citations, pages=pages)
     ir['metadata']['document_admission'] = admission

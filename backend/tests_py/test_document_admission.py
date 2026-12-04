@@ -58,10 +58,13 @@ def test_real_thesis_missing_a_required_section_fails_structure_compilation(tmp_
 
 
 @pytest.mark.parametrize('abstract', [True, False])
-def test_english_research_article_without_thesis_cover(tmp_path, abstract):
+def test_english_research_article_can_compile_offline_but_is_rejected_by_thesis_admission(tmp_path, monkeypatch, abstract):
+    from scripts.check_paper_document import check_document
+    import paper_compiler.frontend as frontend
+
     prose = 'We study a method for document analysis and evaluate the proposed algorithm against a baseline. ' * 22
     text = '\n'.join(['A Study of Document Analysis', 'Journal of Software, doi:10.1234/test',
-                      'Abstract' if abstract else '', prose, '1 Introduction', prose,
+                      'Abstract' if abstract else '', prose, 'Contents', prose, '1 Introduction', prose,
                       '2 Methods', prose, '3 Results', prose, '4 Conclusion', prose,
                       'References', '[1] Author. Previous research, 2024.'])
     # Separate pages keep this a readable miniature article, not an overflowing text box.
@@ -76,6 +79,31 @@ def test_english_research_article_without_thesis_cover(tmp_path, abstract):
         assert build_paper(path)['nodes'][0]['kind'] == 'Paper'
     else:
         assert assess_pdf(path)['reason_code'] == 'paper_structure_incomplete'
+
+    constructed = []
+    monkeypatch.setattr(frontend, '_build_source_tree', lambda *args, **kwargs: constructed.append(True))
+    proof = check_document(path)
+    assert constructed == []
+    assert proof['status'] == 'rejected'
+    assert proof['stage'] == 'identity'
+    assert proof['reason_code'] == 'research_article_not_thesis'
+    assert proof['compiled'] is False
+
+
+@pytest.mark.parametrize('cover', [True, False])
+def test_thesis_admission_accepts_thesis_with_an_embedded_conference_paper(tmp_path, cover):
+    from scripts.check_paper_document import check_document
+    from test_paper_structure_compilation import thesis
+
+    with pymupdf.open(thesis(tmp_path, missing=None if cover else '博士学位论文')) as doc:
+        page = doc.new_page(pno=7 if cover else 6)
+        page.insert_text((50, 70), 'Under review as a conference paper at ICLR')
+        page.insert_text((50, 100), 'Journal of Software, doi:10.1234/test')
+        path = tmp_path / 'thesis-with-article.pdf'
+        doc.save(path)
+    proof = check_document(path)
+    assert proof['compiled'] is True
+    assert proof['structure']['profile'] == 'chinese-thesis'
 
 
 def test_appendix_form_does_not_reclassify_a_real_thesis(tmp_path):
