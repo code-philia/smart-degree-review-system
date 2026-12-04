@@ -2,6 +2,7 @@
 import unittest
 from paper_compiler.local_checks import detect_ir
 from test_fast_punctuation_scope import paper
+from test_display_math_period_scope import native_ir
 
 
 def findings(text):
@@ -9,6 +10,26 @@ def findings(text):
 
 
 class PunctuationPeriodTests(unittest.TestCase):
+    def test_single_contents_leaders_are_exempt_only_at_the_page_number_column(self):
+        ir = native_ir([
+            ('目 录', [275, 100, 318, 115], 1),
+            ('一、实验环境.............. 7', [90, 150, 515, 163], 2),
+            ('二、评估数据.............. 9', [90, 170, 515, 183], 3),
+            ('（一）研究设计. 12', [112, 190, 515, 203], 4),
+            ('（二）统计结果. 15', [112, 210, 515, 223], 5),
+            ('另有正文句子.随后继续说明。', [90, 230, 465, 243], 6),
+            ('正文中的示例编号. 25', [90, 250, 307, 263], 7),
+        ], merge_groups=[(3, 4, 5, 6)])
+        result = detect_ir(ir, [35])['35']['findings']
+        self.assertEqual([row['location']['bounding_rect']['y1'] for row in result], [230, 250])
+
+    def test_body_text_with_a_number_at_the_right_margin_is_still_checked(self):
+        ir = native_ir([
+            ('正文的说明. 25', [90, 200, 515, 213], 1),
+            ('下面给出计算结果。', [90, 225, 515, 238], 2),
+        ])
+        self.assertEqual([row['token'] for row in detect_ir(ir, [35])['35']['findings']], ['.'])
+
     def test_chinese_periods_are_detected_between_sentences_and_at_line_end(self):
         for text in ['缓冲容量.对从零开始的二维循环进行分块。', '后两个分量确定块内顺序.边界块需限制。',
                      '本文提出一种新的方法.', '实验结果可靠.\n因此可以完成检测。']:

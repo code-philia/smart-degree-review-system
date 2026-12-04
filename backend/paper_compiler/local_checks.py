@@ -22,6 +22,9 @@ _MEDIA = {'MT', 'DK', 'CD', 'OL', 'MM'}
 _YEAR = re.compile(r'(?<!\d)(?:1[5-9]|20)\d{2}(?!\d)')
 _PUNCT = re.compile(r'(?<=[\u4e00-\u9fff])\s*([,;:!?])\s*(?=[\u4e00-\u9fff])')
 _ZH_PERIOD = re.compile(r'(?<=[\u4e00-\u9fff])\s*(\.)(?!\s*\.)(?=[\u4e00-\u9fff\s”’"）)]|$)')
+_CONTENTS_PAGE_NUMBER = r'(?:\d{1,4}|[ivxlcdm]{1,8})\s*$'
+_CONTENTS_DOTTED_ENTRY = re.compile(r'(?:(?:[.．]\s*){3,}|…+|·{3,})\s*' + _CONTENTS_PAGE_NUMBER, re.I)
+_CONTENTS_SINGLE_DOT = re.compile(r'(?<![.．…·])\.(?=[ \t]+' + _CONTENTS_PAGE_NUMBER + ')', re.I)
 _KEYWORD_MARKER = re.compile(r'(?:(?:关键词|关键字)\s*[:：]|(?:^|(?<=[\r\n]))[ \t]*(?:key\s*words?|index\s+terms)\b(?:\s*[:：—–]|[ \t]+-[ \t]+|[ \t]*-[ \t]*(?=[\r\n])|[ \t]*[\r\n]))[ \t]*', re.I)
 _KEYWORD_LABEL = re.compile(_KEYWORD_MARKER.pattern + r'(.*)', re.I | re.S)
 _EN_KEYWORD_HEADING = re.compile(r'^\s*(?:key\s*words?|index\s+terms)\b\s*[:：—–-]?\s*$', re.I)
@@ -509,6 +512,34 @@ def punctuation_literals(text):
             if opening in '⟨〈[［' or (len(re.findall(r'[\u4e00-\u9fff]', inside)) <= 24 and not re.search(r'[。！？]', inside)):
                 ranges.append((start, index+1))
     return ranges
+
+
+def _contents_leader_positions(pages):
+    """Recognize a single dot leading to the native contents page-number column."""
+    positions = {}
+    for index, page in pages.items():
+        lines = [line for line in page.get('lines', []) if line.get('id') and line.get('bbox')]
+        column_edges = [line['bbox'][2] for line in lines if _CONTENTS_DOTTED_ENTRY.search(line['text'])]
+        if len(column_edges) < 2 or not _contents_page(page):
+            continue
+        for line in lines:
+            dot = _CONTENTS_SINGLE_DOT.search(line['text'])
+            if dot and sum(abs(edge - line['bbox'][2]) <= 3 for edge in column_edges) >= 2:
+                positions[index, line['id']] = dot.start()
+    return positions
+
+
+def _contents_node_leaders(node, positions):
+    offsets = set()
+    for span in node['provenance']:
+        source = _source(span)
+        if not source or (dot := positions.get((source['page_index'], source.get('line_id')))) is None:
+            continue
+        start = span.get('node_text_start', 0)
+        position = start + dot - source.get('text_offsets', [0])[0]
+        if start <= position < span.get('node_text_end', len(node['text'])):
+            offsets.add(position)
+    return offsets
 
 
 def _native_math_terminal_glyph(source, offset, page, equation_number, relation):
@@ -1146,17 +1177,20 @@ def detect_ir(ir, selected_rules=RULES):
     if 35 in selected_rules:
         pages = {page['page_index']: page for page in ir['layout']['pages']}
         math_periods = _display_math_periods(ir)
+        contents_leaders = _contents_leader_positions(pages)
         for node in prose_nodes(ir):
             if not punctuation_prose(node, pages):
                 continue
             text = node['text']
             literals = punctuation_literals(text)
+            leader_offsets = _contents_node_leaders(node, contents_leaders)
             matches = [(match, False) for match in _PUNCT.finditer(text)]
             matches.extend((match, False) for match in _ZH_PERIOD.finditer(text))
             if english_prose(text):
                 matches.extend((match, True) for match in _EN_PUNCT.finditer(text))
             for match, english in matches:
-                if match.group(1) == '.' and (node['id'], match.start(1)) in math_periods:
+                if match.group(1) == '.' and (
+                        match.start(1) in leader_offsets or (node['id'], match.start(1)) in math_periods):
                     continue
                 # A standalone label (e.g. Q： or a model name) is data, not an English clause.
                 if english and match.group(1) == '：' and re.fullmatch(r'\s*[A-Za-z][\w-]*', text[:match.start(1)]):
