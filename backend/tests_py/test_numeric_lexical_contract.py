@@ -1237,8 +1237,8 @@ def test_structural_self_check_instruction_is_not_added_to_numeric_verifier_repa
         calls.append(messages)
         return copy.deepcopy(next(responses)), {}
     result = n.run_numeric(ir, facts, request)
-    assert len(calls) == 3 and result['execution_status'] == 'error'
-    assert '修复后请逐项自查' not in calls[2][0]['content']
+    assert len(calls) == 5 and result['execution_status'] == 'error'
+    assert all('修复后请逐项自查' not in call[0]['content'] for call in calls[2:])
 
 
 

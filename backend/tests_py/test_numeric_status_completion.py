@@ -47,7 +47,8 @@ def test_bad_status_completion_is_bounded_and_never_becomes_a_verdict(answer):
     def request(messages):
         calls.append(messages);return (structure if len(calls)==1 else initial if len(calls)==2 else answer),{}
     result=n.run_numeric(ir,facts,request)
-    assert result['execution_status']=='error' and len(calls)==3
+    assert result['execution_status']=='error' and len(calls)==5
+    assert sum(row[0]['content'].startswith('numeric_verifier_retry') for row in calls) == 2
     assert result['params']['numeric_results'][0]['status']=='execution_error'
 
 

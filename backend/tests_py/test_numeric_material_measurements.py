@@ -167,3 +167,38 @@ def test_locator_validates_recovery_from_an_unsampled_native_result():
     assert n.validate_structure(completed, ctx, model)
     assert [block['source_node_id'] for block in ctx['blocks']] == ['decisive']
     assert all(mapping['experiment_section_ids'] == ['result'] for mapping in completed['mappings'])
+
+
+@pytest.mark.parametrize('unit', ['min⁻¹', 'min^-1', 'min−1', '分钟⁻¹'])
+def test_an_inverse_minute_is_a_rate_and_its_power_is_not_a_claim(unit):
+    text = f'实验测得吸附速率常数为0.0344 {unit}，过程用时40 min。'
+    assert measurement_rows(text) == [('0.0344', 'min⁻¹', None), ('40', 'min', None)]
+    assert n.numeric_values(f'0.0344 {unit}') == {'0.0344'}
+
+
+@pytest.mark.parametrize('unit,canonical', [('ng/L', 'ng/L'), ('µg／l', 'μg/L')])
+def test_source_reported_measurement_pair_inherits_its_concentration_unit(unit, canonical):
+    text = f'出水浓度平均值为116.99 ± 28.39 {unit}。'
+    assert measurement_rows(text) == [('116.99', canonical, None), ('28.39', canonical, None)]
+
+
+def test_locator_recovers_a_reciprocal_unit_only_when_the_same_rate_is_written_in_source():
+    from test_numeric_consistency import fixture
+    ir, facts, structure = fixture()
+    model = n.source_model(ir)
+    facts['chinese_abstract'] = '拟合测得吸附速率常数为0.0344 min⁻¹。过程用时0.0344 min。'
+    structure['declarations'][0].update(
+        abstract_span_id='a1', text='拟合测得吸附速率常数为0.0344 min⁻¹。', number='0.0344',
+        metric='吸附速率常数', unit='min')
+    context = n.structure_context(facts, model)
+    result = n.resolve_structure(structure, context, model)
+    row, = result['declarations']
+    assert row['unit'] == 'min⁻¹'
+
+
+def test_mass_normalized_measurement_differs_from_a_matching_untyped_or_percentage_value():
+    assert measurement_rows('实测平均饱和吸附量为0.61 mg/g，相应去除率为0.61%。') == [
+        ('0.61', 'mg/g', None), ('0.61', None, None),
+    ]
+    assert n._locator_source_unit('平均饱和吸附量为0.61 mg/g。', len('平均饱和吸附量为0.61')) == 'mg/g'
+    assert n._locator_source_unit('去除率为0.61%。', len('去除率为0.61')) != 'mg/g'

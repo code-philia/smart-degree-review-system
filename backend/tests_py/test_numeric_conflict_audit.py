@@ -127,3 +127,25 @@ def test_persistent_audit_schema_error_stays_unverified_after_one_repair():
     errors=n.audit_source_conflicts([row],{'declarations':[d],'mappings':[]},candidates,source,lambda p:{'tasks':[]},repair=repair)
     assert len(repairs)==1 and errors
     assert row['status']=='execution_error' and not row['evidence']
+
+
+def test_conflict_audit_restarts_after_a_failed_repair_and_preserves_both_sources():
+    d, source, candidates, row = case()
+    calls = []
+    invalid = {'results': [{'declaration_id': 'd1', 'status': 'inconsistent',
+                           'reason': '未完成独立对照', 'suggestion': '',
+                           'evidence': [{'candidate_id': 'd1:t1'}]}]}
+    valid = {'results': [{'declaration_id': 'd1', 'status': 'inconclusive',
+                         'reason': '同一指标在表格和正文使用不同数值。', 'suggestion': '',
+                         'evidence': [{'candidate_id': 'd1:t1'}, {'candidate_id': 'd1:e1'}]}]}
+
+    def request(prompt):
+        calls.append(prompt)
+        return valid if prompt.startswith('source_contradiction_audit_retry') else invalid
+
+    errors = n.audit_source_conflicts(
+        [row], {'declarations': [d], 'mappings': []}, candidates, source, request,
+        repair=lambda *_: invalid)
+    assert not errors and len(calls) == 2
+    assert row['status'] == 'inconclusive'
+    assert len(row['evidence']) == 2

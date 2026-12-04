@@ -708,7 +708,7 @@ def test_verifier_isolates_claim_inputs_and_preserves_other_claim_after_timeout(
         if task['declaration']['id'] == 'd1': raise TimeoutError('first claim timed out')
         return {'results': [{'declaration_id': 'd2', 'reason': '数值可核验', 'suggestion': '', 'status': 'consistent', 'evidence': [task['candidates'][0]['candidate_id']]}]}, {}
     result = n.run_numeric(ir, facts, request)
-    assert inputs == ['locator', 'd1', 'd2']
+    assert inputs == ['locator', 'd1', 'd2', 'd1', 'd1']
     assert [r['status'] for r in result['params']['numeric_results']] == ['execution_error', 'consistent']
 
 
