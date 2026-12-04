@@ -25,6 +25,9 @@ TITLES = {6: '摘要连续内容重复', 18: '公式引用目标不存在', 22: 
 _BRACKET_TRANSLATION = str.maketrans('［］', '[]')
 _CITATION = re.compile(r'[\[［](\d+(?:(?:\s*[-–—－,，、;；]\s*|\s+)\d+)*)[\]］]')
 _VECTOR_COMPONENTS = re.compile(r'\d+(?:\s*[,，]\s*\d+)+')
+_HIDDEN_LAYER_CONFIGURATION = re.compile(
+    r'(?:隐藏层|隐含层|隐层)\s*(?:(?:神经元|节点)(?:数(?:目|量)?|个数)?|宽度|尺寸|结构|维度)?'
+    r'\s*(?:(?:统一|分别)\s*)?(?:设(?:置|定)?为|取为|为|[:：=])\s*$')
 _TRANSPOSE = re.compile(r'\s*(?P<symbol>\^?T(?!\w)|ᵀ|⊤)')
 _ARRAY_DECLARATOR = r'[*&\s]*[A-Za-z_]\w*(?:\s*\[\s*\d+\s*\])+'
 _ARRAY_DECLARATION = re.compile(
@@ -52,6 +55,7 @@ _FORMULA_LEFT_HAND_SIDE = re.compile(
     r'\s*(?:\([^()]{0,30}\)\s*)?[=≈≡]')
 _FORMULA_MATH_SYNTAX = re.compile(
     r'[\u0300-\u036f∑∫√−×÷\U0001d400-\U0001d7ff]|(?:\b\d+|\))\s*[+*/-]\s*(?:\w|\()')
+_FORMULA_RATIO = re.compile(rf'[{_FORMULA_VARIABLE}\d)]\s*/\s*[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_PROSE = re.compile(r'[\u3400-\u9fff]|[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2}')
 _FORMULA_SOURCE_CITATION = r'[\[［][0-9,，\s–—－-]+[\]］]'
 _FORMULA_SOURCE_PAGE = re.compile(
@@ -393,11 +397,18 @@ def _rule_18(body: list[Line]) -> dict:
             and bool(re.search(r'[=+−×∙∑<>≤≥]', expression)))
         # PDF text extraction sometimes returns the entire display equation
         # and the right-margin number on a single, wide text line.
-        wide_equation = (line.bbox[2] > line.page_width * .8
-                         and _FORMULA_LEFT_HAND_SIDE.match(expression)
-                         and _FORMULA_MATH_SYNTAX.search(expression)
-                         and not _FORMULA_PROSE.search(expression))
-        if (formula_like or wide_equation) and line.bbox[2] > line.page_width * .7:
+        equation_expression = (_FORMULA_LEFT_HAND_SIDE.match(expression)
+                               and not _FORMULA_PROSE.search(expression))
+        x0, _, x1, _ = line.bbox
+        wide_equation = (x1 > line.page_width * .8 and equation_expression
+                         and _FORMULA_MATH_SYNTAX.search(expression))
+        # Some typeset equations center the expression and its number together.
+        # Require a narrow, centered line with an explicit mathematical expression.
+        centered_equation = (line.page_width * .25 < x0 < x1 < line.page_width * .75
+                             and abs((x0 + x1) / 2 - line.page_width / 2) <= line.page_width * .075
+                             and equation_expression
+                             and (_FORMULA_MATH_SYNTAX.search(expression) or _FORMULA_RATIO.search(expression)))
+        if centered_equation or wide_equation or (formula_like and x1 > line.page_width * .7):
             displayed.add(_formula_key(trailing.group(1)))
     displayed_groups = {key[:-1] for key in displayed if key[-1].isalpha()}
     findings = []
@@ -745,13 +756,21 @@ def _citation_numbers(line: Line, max_ref: int, citation_style: float | None) ->
     for match in _CITATION.finditer(text):
         if _is_array_index(text, match) or _miller_direction(line, match) or _transposed_vector(line, match):
             continue
+        ratio = _marker_size_ratio(line, match)
+        # An explicit hidden-layer assignment gives a list of widths. Native
+        # links and raised citation markers still take precedence over prose.
+        if (_VECTOR_COMPONENTS.fullmatch(match[1])
+                and _HIDDEN_LAYER_CONFIGURATION.search(text, 0, match.start())
+                and (ratio is None or ratio >= .82)
+                and not any(start < match.end() and end > match.start()
+                            for start, end in (*line.citation_links, *line.superscript_ranges))):
+            continue
         numbers = []
         raw_numbers = match.group(1)
         space_separated = bool(re.fullmatch(r'\d+(?:\s+\d+)+', raw_numbers))
         if space_separated:
             # PDF extraction may omit separators between superscript references.
             # Ordinary brackets such as vector shapes remain data.
-            ratio = _marker_size_ratio(line, match)
             if ratio is None or ratio >= .82:
                 continue
         parts = re.split(r'\s+' if space_separated else r'[,，、;；]', raw_numbers)
@@ -778,7 +797,6 @@ def _citation_numbers(line: Line, max_ref: int, citation_style: float | None) ->
                     r'(?<![A-Za-z0-9_])' + re.escape(variable.group(1)) + r'\[[1-9]\d*\]',
                     text[match.end():].translate(_BRACKET_TRANSLATION)):
                 continue  # repeated indices of the same variable, e.g. V[0], V[1]
-            ratio = _marker_size_ratio(line, match)
             math_line = bool(re.search(r'[=∈∉←⊙∑{}]', text))
             if ratio is not None and ratio < .82 and not math_line:
                 found.append((0, match.group(0), [match.start(), match.end()]))
@@ -790,8 +808,7 @@ def _citation_numbers(line: Line, max_ref: int, citation_style: float | None) ->
                 if (re.search(r'[A-Z][A-Z0-9_]{1,}$', before)
                         and not re.search(r'(?:提出|采用|模型|方法|研究|技术|等人)[^，。；]{0,18}$', before)):
                     continue
-        if _numeric_bracket_is_data(text, match, numbers, max_ref,
-                                    _marker_size_ratio(line, match), citation_style):
+        if _numeric_bracket_is_data(text, match, numbers, max_ref, ratio, citation_style):
             continue
         found.extend((number, match.group(0), [match.start(), match.end()])
                      for number in numbers)

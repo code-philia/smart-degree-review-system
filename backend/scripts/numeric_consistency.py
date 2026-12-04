@@ -20,7 +20,7 @@ from numeric_validation_scope import (entailed_gray_bound_offsets, gray_parent_r
 RULE = 'abstract_numeric_consistency_check'
 CONTEXT_VERSION = 'numeric-context/4.8'
 CONTRACT_VERSION = 'numeric-contract/3.6'
-RETRIEVAL_VERSION = 'numeric-lexical/1.9'
+RETRIEVAL_VERSION = 'numeric-lexical/1.12'
 TABLE_RECOVERY_VERSION = 'native-table-recovery/1.1'
 CONDITIONS = {'abstract_numeric', 'contribution_mapping', 'experiment_subsection'}
 FIXED_PRECONDITION_SUGGESTIONS = {
@@ -432,6 +432,52 @@ def _native_genome_size_results(model, section_id):
                     yield block, {sample for sample in subject.groups() if sample}
 
 
+_NATIVE_REPORTED_SECTION_METRICS = (
+    (re.compile(r'浓度|进水水平|出厂水水平|出水水平'),
+     re.compile(r'浓度|年\s*(?:度\s*)?均\s*(?:值|浓度)'),
+     re.compile(r'\d+(?:\.\d+)?\s*±\s*\d+(?:\.\d+)?\s*(?:ng|[μµu]g|mg)\s*[/／]\s*L\b', re.I)),
+    (re.compile(r'吸附\s*(?:等温线|平衡|容量)'),
+     re.compile(r'饱和\s*吸附\s*(?:量|容量)|饱和\s*值|实测\s*容量'),
+     re.compile(r'\d+(?:\.\d+)?\s*(?:[μµu]g|mg)\s*[/／]\s*g\b', re.I)),
+    (re.compile(r'反射率|透射率'),
+     re.compile(r'反射率|透射率'),
+     re.compile(r'\d+(?:\.\d+)?\s*[%％]')),
+)
+_REPORTED_SECTION_ASSUMPTION = re.compile(r'产品说明书|产品规格|^\s*(?:假设|预计|预期|要求|目标|计划)|(?:须|应当|设计目标)\s*(?:为|达到)', re.I)
+
+
+def _native_reported_section_reading(title, sentence):
+    statement = re.sub(r'^\s*拟\s*合\s*', '', sentence).lstrip()
+    if (_HYPOTHETICAL_RESULT.match(statement) or _BACKGROUND_ATTRIBUTION.search(sentence)
+            or _REPORTED_SECTION_ASSUMPTION.search(statement)):
+        return None
+    for topic, metric, reading in _NATIVE_REPORTED_SECTION_METRICS:
+        if topic.search(title) and (label := metric.search(sentence)) and reading.search(sentence):
+            return label[0]
+    return None
+
+
+def _native_optical_table_support(model, section_id, blocks):
+    caption_signal = re.compile(r'反射率|透射率|\b(?:reflectance|transmittance)\b', re.I)
+    optical_header = re.compile(r'(?:反射率|透射率|reflectance|transmittance|[RT][ _](?:VIS|NIR))[^\d]{0,20}[%％]', re.I)
+    captions = {block['source_node_id']: block for block in blocks
+                if block['block_type']=='Caption' and caption_signal.search(block['text'])}
+    for table in model.get('tables', []):
+        matrix = table.get('matrix') or []
+        if (table.get('section_id') != section_id or table.get('native_cells_grounded') is not True
+                or table.get('reliability') != 'reliable' or table.get('limitations') or len(matrix)<3):
+            continue
+        caption = next((captions[sid] for sid in table.get('source_node_ids', []) if sid in captions), None)
+        if caption is None or caption['page']!=table['page']:
+            continue
+        columns = [index for index, label in enumerate(matrix[0]) if optical_header.search(str(label))]
+        if any(sum(index < len(row) and re.fullmatch(r'\d+(?:\.\d+)?', str(row[index]).strip()) is not None
+                   for row in matrix[1:])>=2 for index in columns):
+            return [{'kind':'section_text','source_node_id':caption['source_node_id'],'page':caption['page'],
+                     'matched_signal':caption_signal.search(caption['text'])[0]}]
+    return []
+
+
 def experimental_support(model, section_id):
     """Require source corroboration for an LLM's experimental-section classification.
 
@@ -450,6 +496,9 @@ def experimental_support(model, section_id):
             support.append({'kind': 'section_text', 'source_node_id': block['source_node_id'], 'page': block['page'], 'matched_signal': match.group(0)})
     if support:
         return support
+    if re.search(r'光谱|反射率|透射率|\b(?:spectr\w+|reflectance|transmittance)\b',title,re.I):
+        if support := _native_optical_table_support(model, section_id, blocks):
+            return support
     # Genome lengths in Mb are distinct from storage capacities in MB. Only
     # admit these units as outcomes when the native results bind named samples.
     size_result = next(_native_genome_size_results(model, section_id), None)
@@ -478,6 +527,9 @@ def experimental_support(model, section_id):
             and source.get('page_index') == block['page'] - 1 and source.get('bbox')
             for source in block.get('provenance') or [])
         for index, sentence in enumerate(sentences):
+            if local_native and (reading := _native_reported_section_reading(title, sentence)):
+                return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                         'page': block['page'], 'matched_signal': reading}]
             if (local_native and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())
                     and not _BACKGROUND_ATTRIBUTION.search(sentence)
                     and (comparison := baseline.search(re.sub(r'\s+', '', sentence)))):
@@ -810,7 +862,7 @@ _COATING_FAILURE_CRITERION = re.compile(
 _NATIVE_SCIENTIFIC_VALUE = re.compile(
     r'(?<![A-Za-z0-9_.@=+\-−*/^])(?P<number>(?P<mantissa>(?:[+\-−]\s*)?\d+(?:\.\d+)?)\s*×\s*10\s*'
     r'(?:\^\s*)?(?P<exponent>[+\-−]\s*\d{1,2}|[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,2}))'
-    rf'(?=\s*{_MASS_FLUX_UNIT}(?![A-Za-z0-9_²³]))'
+    rf'(?=\s*(?P<unit>{_MASS_FLUX_UNIT}|W\s*[/／]\s*K)(?![A-Za-z0-9_²³]))'
 )
 _DECIMAL_EXPONENT = re.compile(r'[+\-]?\d+(?:\.\d+)?[eE][+\-]?\d{1,2}')
 _RMSE_TEMPERATURE_LIST = re.compile(
@@ -920,8 +972,9 @@ def _native_scientific_values(text):
         exponent = re.sub(r'\s+', '', unicodedata.normalize('NFKC', match['exponent'])).replace('−', '-')
         mantissa = re.sub(r'\s+', '', match['mantissa']).replace('−', '-')
         value = Decimal(mantissa).scaleb(int(exponent))
+        unit = 'W/K' if match['unit'].startswith('W') else 'kg/(m²·s)'
         yield {'value': format(value.normalize(), 'f'), 'start': match.start('number'), 'end': match.end('number'),
-               'source_text': match['number'], 'unit': 'kg/(m²·s)', 'normalization': 'native-scientific-number/1.0'}
+               'source_text': match['number'], 'unit': unit, 'normalization': 'native-scientific-number/1.0'}
 
 
 def _observed_cardinal_values(text):
@@ -1257,6 +1310,15 @@ def _observed_duration_is_context(before, after, unit):
     return bool(_OBSERVATION_TIME_CONDITION.search(setting) and _OBSERVATION_TIME_OUTCOME.match(after[unit.end():]))
 
 
+_OPTICAL_ACQUISITION_BAND = re.compile(
+    rf'(?:通过|采用|利用|基于|在)\s*(?P<limits>{_NUMBER.pattern}\s*(?:nm\s*)?[~～–—-]\s*{_NUMBER.pattern})'
+    r'\s*nm\s*(?:波长(?:范围)?\s*(?:内)?\s*)?(?:的\s*)?光谱\s*(?:统计|测量|采集|扫描)(?![一二三四五六七八九\d])', re.I)
+_REPORTED_DETERMINATION_SCORES = re.compile(
+    r'(?<![A-Za-z0-9_])R\s*(?:²|\^?\s*2)\s*(?:分别\s*)?(?:为|达到?|等于|[=＝])\s*'
+    rf'(?P<values>(?:0(?:\.\d+)?|1(?:\.0+)?)(?:\s*[、和与及]\s*(?:0(?:\.\d+)?|1(?:\.0+)?))*)'
+    r'(?=\s*(?:[，,。；;！？）)]|$))', re.I)
+
+
 def numeric_candidates(text):
     """Classify source tokens before asking the locator to construct claims."""
     candidates, excluded = [], []
@@ -1291,9 +1353,13 @@ def numeric_candidates(text):
     for span in abstract_spans(text):
         source = span['text']
         coefficients = _coefficient_tokens(source)
+        fit_scores = {value.span() for scores in _REPORTED_DETERMINATION_SCORES.finditer(source)
+                      for value in _NUMBER.finditer(source, *scores.span('values'))}
         contextual_units, contextual_exclusions = _contextual_measurements(source)
         contextual_units.update(dict.fromkeys(operating_state_tokens(source), '种'))
         settings = _validation_settings(source) | _deposition_temperature_settings(source)
+        settings.update(number.span() for window in _OPTICAL_ACQUISITION_BAND.finditer(source)
+                        for number in _NUMBER.finditer(source, *window.span('limits')))
         rating_values = set()
         rating_context = set()
         if rating_reading:
@@ -1453,7 +1519,7 @@ def numeric_candidates(text):
                 reason = 'identifier_or_metric_index'
             elif count_unit == 'k Token' and not native_unit:
                 reason = 'no_measurable_result_context'
-            elif not (match.span() in coefficients or match.span() in thermal_settings
+            elif not (match.span() in coefficients or match.span() in fit_scores or match.span() in thermal_settings
                       or match.span() in rating_values or match.span() in rating_context
                       or protocol_duration or fixed_condition or measured_statistic or measured_workdays
                       or match.span() in process_settings or match.span() in settings
@@ -2866,6 +2932,185 @@ def _native_result_paragraph(block):
         and span.get('page_index') == block['page'] - 1 for span in block.get('provenance') or [])
 
 
+_DIRECT_STATISTIC_METRIC = re.compile(r'权重$|相关系数$|比率$|占比$|比例$')
+_DIRECT_READING_END = r'(?=$|[，,。；;！？）)])'
+_DIRECT_EVENT_SHARE = re.compile(
+    rf'(?<![\d.])(?P<value>{_NUMBER.pattern})[%％]\s*(?P<event>由[\u3400-\u9fff]{{5,24}}){_DIRECT_READING_END}'
+)
+_OPTICAL_MEAN_METRIC = re.compile(r'(?P<band>可见光|近红外|紫外)平均(?P<metric>透射率|反射率)')
+_SPECTRAL_RANGE_METRICS = (
+    (re.compile(r'(?:积分|总)热流'), re.compile(r'扭转|扭角|扭转角'), re.compile(r'(?:积分|总)热流')),
+    (re.compile(r'局部光谱'), re.compile(r'局部光谱'), re.compile(r'变化|改变|调制|差异')),
+)
+_EXPLICIT_PERCENT_RANGE = re.compile(
+    rf'(?P<low>{_NUMBER.pattern})\s*[%％]?\s*[-–—~～至到]\s*(?P<high>{_NUMBER.pattern})\s*[%％]')
+
+
+def _optical_mean_pattern(declaration):
+    if declaration.get('unit') not in ('%', '％'):
+        return None
+    if not (metric := _OPTICAL_MEAN_METRIC.fullmatch(lexical(declaration.get('metric') or ''))):
+        return None
+    return re.compile(
+        rf'{metric["band"]}(?:区|波段)?(?:的)?平均{metric["metric"]}(?:分别)?'
+        rf'(?:约为|仅为|为|达到?)(?P<values>{_NUMBER.pattern}[%％]'
+        rf'(?:[、和与及]{_NUMBER.pattern}[%％])*)')
+
+
+def _spectral_range_scope(declaration):
+    if declaration.get('unit') not in ('%', '％'):
+        return None
+    metric = lexical(declaration.get('metric') or '')
+    source = lexical(declaration.get('source_context') or declaration.get('text') or '')
+    expected = numeric_values(str(declaration.get('number') or ''))
+    if len(expected) != 2:
+        return None
+    for label, context, effect in _SPECTRAL_RANGE_METRICS:
+        if label.search(metric) and label.search(source) and context.search(source):
+            return label, context, effect, expected
+    return None
+
+
+def _rank_spectral_range(scope, block):
+    if scope is None or not _native_result_paragraph(block):
+        return 0
+    label, context, effect, expected = scope
+    source = lexical(block['text'])
+    if (_HYPOTHETICAL_RESULT.match(source) or _BACKGROUND_ATTRIBUTION.search(source)
+            or not context.search(source)):
+        return 0
+    related = [clause for clause in re.split(r'[。；;！？,，]', source)
+               if label.search(clause) and effect.search(clause)]
+    if any(numeric_values(match[0]) == expected for clause in related
+           for match in _EXPLICIT_PERCENT_RANGE.finditer(clause)):
+        return 30
+    return 14 if any(_EXPLICIT_PERCENT_RANGE.search(clause) for clause in related) else 0
+
+
+def _direct_reading_pattern(declaration):
+    """Build a body-search pattern from a literal abstract measurement."""
+    if declaration.get('comparison', 'absolute') not in {'', 'absolute'}:
+        return None
+    number = _NUMBER.fullmatch(str(declaration.get('number', '')).strip())
+    unit = normalized(declaration.get('unit') or '').replace('％', '%')
+    if number is None or unit not in {'', '%'}:
+        return None
+    target = Decimal(number_value(number))
+    source = normalized(declaration.get('text') or '')
+    if unit == '%':
+        event = next((match['event'] for match in _DIRECT_EVENT_SHARE.finditer(source)
+                      if Decimal(match['value'].replace(',', '')) == target), None)
+        if event:
+            return re.compile(
+                rf'(?<![\d.])(?P<value>{_NUMBER.pattern})(?P<percent>[%％])\s*'
+                rf'{re.escape(event)}{_DIRECT_READING_END}'), target, unit
+    metric = normalized(declaration.get('metric') or '')
+    if not _DIRECT_STATISTIC_METRIC.search(metric):
+        return None
+    metric_literal = re.escape(metric).replace(r'\ ', r'\s*')
+    reading = re.compile(
+        rf'{metric_literal}{_PERCENT_REPORTING_VERB}(?P<value>{_NUMBER.pattern})'
+        rf'(?P<percent>[%％])?{_DIRECT_READING_END}', re.I)
+    if any(Decimal(match['value'].replace(',', '')) == target
+           and bool(match['percent']) == (unit == '%') for match in reading.finditer(source)):
+        return reading, target, unit
+    return None
+
+
+def _rank_direct_body_reading(target, block):
+    if target is None or not _native_result_paragraph(block):
+        return 0
+    pattern, expected, unit = target
+    values = set()
+    for sentence in re.split(r'[。；;！？]', block['text']):
+        if _HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence):
+            continue
+        for match in pattern.finditer(normalized(sentence)):
+            raw = match['value']
+            value = Decimal(raw.replace(',', ''))
+            if bool(match['percent']) == (unit == '%'):
+                values.add(value)
+            elif unit == '%' and '.' in raw and 0 <= value <= 1:
+                values.add(value * 100)
+    # Keep other readings of precisely the same measurement available to the verifier.
+    return 24 if expected in values else 12 if values else 0
+
+
+_MINUTE_DURATION = r'(?:分钟|mins?(?![A-Za-z0-9])|minutes?(?![A-Za-z0-9]))'
+_AVERAGE_DURATION_PAIR = re.compile(
+    rf'由(?P<before>\d+(?:\.\d+)?){_MINUTE_DURATION}'
+    rf'(?:缩短(?:至|到)|延长(?:至|到)|变为|降至|升至|减少至|增加至)'
+    rf'(?P<after>\d+(?:\.\d+)?){_MINUTE_DURATION}(?=$|[，,。；;！？）)])', re.I)
+_NON_MEASURED_DURATION = re.compile(r'假设|预计|预期|拟定|计划|未(?:缩短|延长)|并未')
+
+
+def _paired_average_duration(declaration):
+    """Identify the two literal endpoints of an average process-time comparison."""
+    unit = normalized(declaration.get('unit') or '')
+    metric = normalized(declaration.get('metric') or '')
+    method = normalized(declaration.get('method') or '')
+    baseline = normalized(declaration.get('baseline') or '')
+    if (not re.fullmatch(_MINUTE_DURATION, unit, re.I) or not method or not baseline
+            or method.casefold() == baseline.casefold()
+            or not re.fullmatch(r'[\u3400-\u9fff]{0,16}(?:平均|均值)[\u3400-\u9fff]{0,12}(?:时间|时长|耗时)', metric)):
+        return None
+    expected = numeric_values(str(declaration.get('number') or ''))
+    source = normalized(declaration.get('text') or '')
+    figures = {_duration_endpoints(match) for match in _AVERAGE_DURATION_PAIR.finditer(source)
+               if source[:match.start()].endswith(metric)}
+    if len(figures) != 1:
+        return None
+    pair, = figures
+    if len(expected) != 1 or Decimal(next(iter(expected))) not in pair or pair[0] == pair[1]:
+        return None
+    qualifiers = [normalized(declaration.get(field) or '') for field in ('condition', 'dataset')]
+    labels = tuple(re.compile(
+        (r'(?<![A-Za-z0-9_-])' if value[0].isascii() else '') + re.escape(value).replace(r'\ ', r'\s*')
+        + (r'(?![A-Za-z0-9_-])' if value[-1].isascii() else ''), re.I) for value in [baseline, method, *filter(None, qualifiers)])
+    return metric, pair, labels
+
+
+def _duration_endpoints(match):
+    return Decimal(match['before']), Decimal(match['after'])
+
+
+def _native_average_duration_witness(scope, block):
+    if not scope or not _native_result_paragraph(block):
+        return False
+    metric, pair, (baseline, method, *qualifiers) = scope
+    for text in re.split(r'[。；;！？]', block['text']):
+        if (_HYPOTHETICAL_RESULT.match(text.lstrip()) or _BACKGROUND_ATTRIBUTION.search(text)
+                or _NON_MEASURED_DURATION.search(text)):
+            continue
+        text = normalized(text)
+        for match in _AVERAGE_DURATION_PAIR.finditer(text):
+            before = text[:match.start()]
+            if _duration_endpoints(match) != pair or not before.endswith(metric):
+                continue
+            labels = before[max(0, len(before) - len(metric) - 120):-len(metric)]
+            original = baseline.search(labels)
+            if original and method.search(labels, original.end()) and all(label.search(labels) for label in qualifiers):
+                return True
+    return False
+
+
+def _complete_paired_average_citation(declaration, citations, candidates):
+    if any(re.search(r'平均|均值|\b(?:mean|average)\b', item['quote'], re.I) for item in citations):
+        return
+    witness = next((item for item in candidates if item['declaration_id'] == declaration['id']
+                    and any(signal['kind'] == 'paired_average_duration' for signal in item.get('matched_signals', []))), None)
+    if witness is None:
+        return
+    _, pair, _ = _paired_average_duration(declaration)
+    if not any(_duration_endpoints(hit) == pair
+               for item in citations if item.get('evidence_role') not in {'metric_definition', 'experiment_context'}
+               for hit in _AVERAGE_DURATION_PAIR.finditer(normalized(item['quote']))):
+        return
+    keys = ('candidate_id', 'page', 'source_node_id', 'section_id', 'block_id', 'provenance')
+    citations.append({**{key: witness[key] for key in keys}, 'quote': witness['text'],
+                      'quote_origin': 'program_paired_average_duration'})
+
+
 def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars=8000):
     """Bound sibling results by native experiment scope and method/dataset anchors.
 
@@ -2918,8 +3163,11 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
                 chosen_ratio = decision
     named_percent = _named_percent_target(declaration) if native_navigation and unit in {'%', 'percent'} else None
     plan_target, plan_peers = _reported_portfolio_peers(declaration) if native_navigation else (set(), set())
+    direct_reading = _direct_reading_pattern(declaration)
+    average_duration = _paired_average_duration(declaration)
+    spectral_range = _spectral_range_scope(declaration)
     if not any((terms, physical_recall, capacity_recall, thermal_cohort, gray_parent_sections, ratio_anchors,
-                chosen_ratio, named_percent, plan_peers)):
+                chosen_ratio, named_percent, plan_peers, direct_reading, average_duration, spectral_range)):
         return [], audit
     peers_by_section = {}
     if plan_peers:
@@ -3007,7 +3255,13 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
             (ratio_result, 'native_ratio_comparison'),
         ) if matched]
         score, signals = retrieval_signals(declaration, block)
-        if not native_signals and (not ordinary_scope or not any(s['kind'] == 'metric' for s in signals)):
+        is_body = not any(background.search(title) for title in path)
+        direct_weight = _rank_direct_body_reading(direct_reading, block) if is_body else 0
+        paired_average = is_body and _native_average_duration_witness(average_duration, block)
+        spectral_weight = (_rank_spectral_range(spectral_range, block)
+                           if is_body or (len(path) == 1 and chapter_summary.fullmatch(path[0].strip())) else 0)
+        if not native_signals and not direct_weight and not paired_average and not spectral_weight and (
+                not ordinary_scope or not any(s['kind'] == 'metric' for s in signals)):
             continue
         method_match = any(anchored(source, term) for term in terms)
         # A result paragraph may call the abstract's long method name "系统".
@@ -3016,8 +3270,17 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
         metric_key = lexical(metric)
         dataset_match = bool(dataset and anchored(normalized(source), dataset) and metric_key and metric_key in text_key
                              and self_reference.search(source))
-        if not native_signals and not method_match and not dataset_match:
+        if not any((native_signals, direct_weight, paired_average, spectral_weight, method_match, dataset_match)):
             continue
+        if spectral_weight:
+            score += spectral_weight
+            signals.append({'kind': 'native_spectral_range', 'weight': spectral_weight})
+        if paired_average:
+            score += 24
+            signals.append({'kind': 'paired_average_duration', 'weight': 24})
+        if direct_weight:
+            score += direct_weight
+            signals.append({'kind': 'direct_body_measurement', 'weight': direct_weight})
         if native_signals:
             # Keep alternate values for the same measured subject and metric so
             # the verifier can assess conflicting readings under their conditions.
@@ -3268,10 +3531,31 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
             run_counts.intersection_update(numeric_values(str(d.get('number', ''))))
         chapter = mapping.get('chapter_id')
         ranked = []
+        direct_reading = _direct_reading_pattern(d)
+        average_duration = _paired_average_duration(d)
+        optical_mean = _optical_mean_pattern(d)
+        spectral_range = _spectral_range_scope(d)
+        native_proof = {(row['source_node_id'], row['page']) for row in mapping['evidence']
+                        } if mapping.get('native_result_ownership') else set()
         for index, block in enumerate(scoped):
             if block['block_type'] == 'Heading':
                 continue
             score, signals = retrieval_signals(d, block)
+            if (block['source_node_id'], block['page']) in native_proof:
+                score += 40
+                signals.append({'kind': 'native_result_ownership', 'weight': 40})
+            if optical_mean and _native_result_paragraph(block) and optical_mean.search(lexical(block['text'])):
+                score += 24
+                signals.append({'kind': 'optical_band_mean', 'weight': 24})
+            if spectral_weight := _rank_spectral_range(spectral_range, block):
+                score += spectral_weight
+                signals.append({'kind': 'native_spectral_range', 'weight': spectral_weight})
+            if _native_average_duration_witness(average_duration, block):
+                score += 24
+                signals.append({'kind': 'paired_average_duration', 'weight': 24})
+            if direct_weight := _rank_direct_body_reading(direct_reading, block):
+                score += direct_weight
+                signals.append({'kind': 'direct_body_measurement', 'weight': direct_weight})
             sid = block['section_id']
             if block['block_id'] in aggregate_primary:
                 score += 24
@@ -3705,6 +3989,20 @@ def validated_results(payload, declarations, candidates):
                 else:
                     problems.append('supporting_evidence_required')
             if not problems:
+                if entry['status'] == 'consistent':
+                    _complete_paired_average_citation(d, valid, candidates)
+                if entry['status'] == 'inconclusive' and d.get('native_optical_transition'):
+                    native = [c for c in candidates if c['declaration_id'] == d['id'] and
+                              any(s['kind'] == 'native_result_ownership' for s in c.get('matched_signals', []))]
+                    source = ' '.join(block['text'] for block in native)
+                    if (re.search(r'近红外\s*高透射', source)
+                            and (transition := _OPTICAL_BODY_TRANSITION.search(source))
+                            and numeric_values(str(d['number'])) <= numeric_values(transition[0])):
+                        keys = ('candidate_id', 'page', 'source_node_id', 'section_id', 'block_id', 'provenance')
+                        valid = [{**{key: block[key] for key in keys}, 'quote': block['text'],
+                                  'quote_origin': 'program_native_optical_transition'} for block in native]
+                        entry.update(status='consistent', reason='正文定义了光谱转换点，并报告了摘要对应的转换波长。')
+                        normalizations.append('native_optical_transition_measurement')
                 row.update(status=entry['status'], reason=entry['reason'], suggestion=entry['suggestion'], evidence=valid)
                 if normalizations:
                     row['contract_normalizations'] = normalizations
@@ -3737,9 +4035,20 @@ def conservative_evidence_guard(results, *, model=None, mappings=None, context=N
     from numeric_tolerance_evidence import apply_tolerance_evidence
 
     proven = apply_tolerance_evidence(results, model, mappings, context) if model is not None and mappings is not None else set()
+    by_id = {row['declaration_id']: row for row in mappings or ()}
+    if model and mappings:
+        for row in results:
+            if row['declaration_id'] in proven:
+                continue
+            proof = _verify_native_labeled_maximum(row, by_id.get(row['declaration_id'], {}), model)
+            if proof:
+                evidence = row['evidence'] + proof
+                row.update(status='consistent', evidence=evidence,
+                           reason='正文的全局优化结果及分组汇总均报告了该模型的最高值。',
+                           evidence_quote='\n'.join(item['quote'] for item in evidence), evidence_page=evidence[0]['page'])
+                proven.add(row['declaration_id'])
     unproven = [row for row in results if row['declaration_id'] not in proven]
     scoped = []
-    by_id = {row['declaration_id']: row for row in mappings or ()}
     for row in unproven:
         if (model and row['status'] == 'inconsistent' and row['declaration'].get('native_range_scope')
                 and _scope_restricted_range_conflict(row['declaration'], row['evidence'],
@@ -4378,6 +4687,129 @@ def _recover_paired_coating_claims(structure, context, model):
     return actions
 
 
+_ANALYTICAL_VALIDATION_METRICS = (
+    (re.compile(r'回\s*收\s*率|\brecovery\b', re.I), '%'),
+    (re.compile(r'相\s*对\s*标\s*准\s*偏?\s*差|(?<![A-Za-z0-9_])RSD(?![A-Za-z0-9_])|relative\s+standard\s+deviation', re.I), '%'),
+    (re.compile(r'基\s*质\s*效\s*应|\bmatrix\s+effects?\b', re.I), '%'),
+    (re.compile(r'检\s*(?:出|测)\s*限|limit of detection|\bLOD\b', re.I), 'concentration'),
+    (re.compile(r'定\s*量\s*限|limit of quantification|\bLOQ\b', re.I), 'concentration'),
+)
+_ANALYTICAL_VALIDATION_SECTION = re.compile(
+    r'回收|重复性|精密度|抗干扰|基质|检出限|检测限|定量限|方法.{0,6}(?:性能|验证)'
+    r'|recovery|precision|method\s+validation|matrix\s+effect|limit of (?:detection|quantification)', re.I)
+
+
+def _rebind_unstated_analytical_method(declaration, mapping, context, model):
+    """Replace an invented optional instrument only with a native measurement witness."""
+    method = declaration['method']
+    if lexical(method) in lexical(context['abstract']):
+        return None
+    unit = _locator_source_unit(' '+declaration['unit'].strip(),0)
+    unit_family = '%' if _PERCENT_UNIT.fullmatch(declaration['unit'].strip()) else 'concentration' if unit in _CONCENTRATION_UNITS else None
+    metric = next((pattern for pattern,family in _ANALYTICAL_VALIDATION_METRICS
+                   if family==unit_family and pattern.search(declaration['metric'])), None)
+    if metric is None or not metric.search(declaration['text']):
+        return None
+    values = numeric_values(str(declaration['number']))
+    wanted_chapter = mapping['chapter_id']
+    original_scopes = set(mapping['experiment_section_ids'])
+    choices = []
+    for block in model['blocks']:
+        sid = block['section_id']
+        section = model['sections'].get(sid)
+        if (not section or not descendant(model, sid, wanted_chapter) or not _native_result_paragraph(block)
+                or not _ANALYTICAL_VALIDATION_SECTION.search(section['title'])
+                or not _has_native_heading(model, section) or not experimental_support(model, sid)):
+            continue
+        for sentence in re.split(r'[。；;！？]', block['text']):
+            if (_HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence)):
+                continue
+            for clause in re.split(r'[,，]', sentence):
+                marker = metric.search(clause)
+                if not marker:
+                    continue
+                readings = (percentage_values(clause[marker.end():]) if unit_family=='%' else
+                            {number_value(match) for match in _NUMBER.finditer(clause,marker.end())
+                             if _locator_source_unit(clause,match.end())==unit})
+                if not values <= readings:
+                    continue
+                priority = (0 if sid in original_scopes else 1, block['page'])
+                choices.append((priority, block))
+                break
+            else:
+                continue
+            break
+    if not choices:
+        return None
+    priority = min(item[0] for item in choices)
+    eligible = [block for rank, block in choices if rank == priority]
+    if len({block['section_id'] for block in eligible}) != 1:
+        return None
+    witness = eligible[0]
+    section = witness['section_id']
+    repaired = {**mapping, 'experiment_section_ids': [section], 'evidence': [
+        {'source_node_id': witness['source_node_id'], 'page': witness['page'], 'quote': witness['text']}]}
+    return {**declaration, 'method': ''}, repaired, witness
+
+
+def _recover_paired_native_concentration(declaration, mapping, model):
+    """Recover an explicitly scoped mean and dispersion together from native text."""
+    unit = _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(declaration['unit'].strip()))
+    if unit not in _CONCENTRATION_UNITS or not re.search(r'均值|平均浓度|平均含量|\bmean\b', declaration['metric'], re.I):
+        return None
+    source = declaration['text']
+    readings = [match for match in _LOCATOR_PAIRED_READING.finditer(source)
+                if numeric_values(match[0])==numeric_values(str(declaration['number'])) and _locator_source_unit(source, match.end())==unit]
+    if len(readings)!=1:
+        return None
+    reading=readings[0]
+    inlet,outlet = re.compile(r'进水|进料|influent',re.I), re.compile(r'出(?:厂)?水|出料|effluent',re.I)
+    groups = [pattern for pattern in (inlet,outlet) if pattern.search(source)]
+    if len(groups)!=1:
+        return None
+    own_group=groups[0]
+    other_group=outlet if own_group is inlet else inlet
+    sections = {}
+    previous = {}
+    for block in model['blocks']:
+        section=block['section_id']
+        title=model['sections'].get(section, {}).get('title','')
+        if (not title or section in sections or not descendant(model, section, mapping['chapter_id'])
+                or _LOCATOR_RECAP_SECTION.search(title.strip()) or not _native_result_paragraph(block)):
+            continue
+        preceding=previous.get((section,block['page']))
+        previous[section,block['page']]=block
+        for sentence_index,sentence in enumerate(re.split(r'[。；;！？]', block['text'])):
+            if (_HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence)):
+                continue
+            for trial in _LOCATOR_PAIRED_READING.finditer(sentence):
+                if ((trial['center'],trial['dispersion'])!=(reading['center'],reading['dispersion'])
+                        or _locator_source_unit(sentence, trial.end())!=unit):
+                    continue
+                prefix=sentence[:trial.start()]
+                if other_group.search(prefix):
+                    continue
+                witnesses=[block]
+                if not own_group.search(prefix) and not own_group.search(title):
+                    if preceding is None or prefix.strip() or sentence_index:
+                        continue
+                    fragment=re.split(r'[。；;！？,，]',preceding['text'])[-1]
+                    if not own_group.search(fragment) or other_group.search(fragment) or not re.search(r'为\s*$',fragment):
+                        continue
+                    witnesses.append(preceding)
+                if experimental_support(model, section):
+                    sections[section]=witnesses
+                    break
+            if section in sections:
+                break
+    if len(sections)!=1:
+        return None
+    section,witnesses = next(iter(sections.items()))
+    repaired={**mapping,'experiment_section_ids':[section],'evidence':[
+        {'source_node_id':block['source_node_id'],'page':block['page'],'quote':block['text']} for block in witnesses]}
+    return repaired,witnesses
+
+
 def recover_structure_subset(outputs, context, model, *, counterpart_abstract=''):
     """Recover locally grounded declaration/scope pairs after a failed full repair."""
     original_model = model
@@ -4410,10 +4842,32 @@ def recover_structure_subset(outputs, context, model, *, counterpart_abstract=''
                     pair_actions = []
                 except ContractError as initial_error:
                     canonical = None
+                    concentration_repair = None
+                    method_repair = (_rebind_unstated_analytical_method(declaration, mappings[0], context, model)
+                                     if str(initial_error).startswith('named method ') else None)
                     if str(initial_error).startswith('mapped experiment classification lacks supporting source text'):
                         canonical = (_remove_redundant_experiment_descendants(mappings[0], model)
                                      or _recover_genome_size_sibling_scope(declaration, mappings[0], context, model))
-                    if canonical:
+                        if not canonical:
+                            concentration_repair = _recover_paired_native_concentration(declaration, mappings[0], model)
+                    if method_repair:
+                        declaration, repaired, witness = method_repair
+                        candidate['declarations'] = [declaration]
+                        candidate['mappings'] = [repaired]
+                        checked_model = model
+                        pair_actions = [{'kind': 'native_analytical_method_scope', 'source_node_id': witness['source_node_id'],
+                                         'page': witness['page'], 'section_id': witness['section_id']}]
+                        if witness not in context['blocks']:
+                            context['blocks'].append(witness)
+                    elif concentration_repair:
+                        repaired,witnesses=concentration_repair
+                        witness=witnesses[0]
+                        candidate['mappings']=[repaired]
+                        checked_model=model
+                        pair_actions=[{'kind':'native_paired_concentration_scope','source_node_id':witness['source_node_id'],
+                                       'page':witness['page'],'section_id':witness['section_id']}]
+                        context['blocks'].extend(block for block in witnesses if block not in context['blocks'])
+                    elif canonical:
                         repaired, action = canonical
                         checked_model, pair_actions = model, [action]
                         candidate['mappings'] = [repaired]
@@ -5884,6 +6338,9 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
     import copy
 
     completed = copy.deepcopy(recovered)
+    actions = _recover_native_optical_transitions(completed, context, model) if whole_body else []
+    if actions:
+        uncovered = _uncovered_structure_candidates(completed['declarations'], context)
     spans = {span['id']: span for span in context['abstract_spans']}
     abstract = context['abstract']
     by_value = {}
@@ -5912,7 +6369,6 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
     blocks = [block for block in chapter_context['blocks'] if block['block_type'] != 'Heading']
     contribution_ids = {row['abstract_span_id']: row['id'] for row in completed['contributions']
                         if row.get('abstract_span_id') in spans}
-    actions = []
     completed_pair_offsets = set()
     for index in range(0, len(targets) if whole_body else min(len(targets), 48), 8):
         batch = {ident: row for ident, row in targets[index:index + 8] if row['start'] not in completed_pair_offsets}
@@ -6303,6 +6759,217 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
     return completed, actions
 
 
+_OPTICAL_WAVELENGTH_PAIR = (
+    rf'(?P<first>{_NUMBER.pattern})\s*nm\s*(?:和|与|及|、)\s*(?P<second>{_NUMBER.pattern})\s*nm'
+)
+_OPTICAL_ABSTRACT_TRANSITION = re.compile(
+    rf'(?:在|于)\s*(?:约\s*)?{_OPTICAL_WAVELENGTH_PAIR}\s*(?:后|以上)\s*'
+    r'(?:转为|转入|转换为)\s*近红外\s*高透射', re.I)
+_OPTICAL_BODY_TRANSITION = re.compile(
+    r'光谱\s*转换\s*点[^。；！？]{0,70}?(?:T\s*(?:50|₅₀)\s*)?分别\s*(?:为|是)\s*'
+    rf'{_OPTICAL_WAVELENGTH_PAIR}', re.I)
+
+
+def _recover_native_optical_transitions(structure, context, model):
+    """Bind paired transition wavelengths only to a unique native experimental scope."""
+    missing = {(row['abstract_span_id'], row['value']) for row in
+               _uncovered_structure_candidates(structure['declarations'], context) if row.get('unit') == 'nm'}
+    declarations = {}
+    for declaration in structure['declarations']:
+        if declaration.get('unit') == 'nm':
+            for value in numeric_values(str(declaration['number'])):
+                declarations.setdefault((declaration.get('abstract_span_id'), value), []).append(declaration)
+    mappings = {row['declaration_id']: row for row in structure['mappings']}
+    groups = {}
+    for block in model['blocks']:
+        if _native_result_paragraph(block):
+            groups.setdefault((block['section_id'], block['page']), []).append(block)
+    actions = []
+    for span in context['abstract_spans']:
+        sid = span['id']
+        for claim in _OPTICAL_ABSTRACT_TRANSITION.finditer(span['text']):
+            values = tuple(number_value(_NUMBER.fullmatch(claim[field])) for field in ('first', 'second'))
+            pending = [value for value in values if (sid, value) in missing or
+                       len(declarations.get((sid, value), [])) == 1]
+            if not pending or len(set(values)) != 2:
+                continue
+            scopes = {}
+            for (section, _), blocks in groups.items():
+                if section in scopes:
+                    continue
+                for index, block in enumerate(blocks):
+                    parts = blocks[max(0, index - 1):index + 1]
+                    source = ' '.join(item['text'] for item in parts)
+                    if _BACKGROUND_ATTRIBUTION.search(source) or _HYPOTHETICAL_RESULT.match(source.lstrip()):
+                        continue
+                    result = _OPTICAL_BODY_TRANSITION.search(source)
+                    if not result or result.groups() != claim.groups() or not experimental_support(model, section):
+                        continue
+                    scopes[section] = parts
+                    break
+            if len(scopes) != 1:
+                continue
+            (section, blocks), = scopes.items()
+            chapter = next((root for root in context['main_chapter_ids'] if descendant(model, section, root)), None)
+            if chapter is None:
+                continue
+            contribution = next((row for row in structure['contributions'] if row.get('abstract_span_id') == sid),
+                                {'id': f'optical-{sid}', 'abstract_span_id': sid, 'text': span['text']})
+            pair_context = {**context, 'blocks': [*context['blocks'], *blocks]}
+            proof = [{'source_node_id': block['source_node_id'], 'page': block['page'], 'quote': block['text']}
+                     for block in blocks]
+            for value in pending:
+                previous = next(iter(declarations.get((sid, value), [])), None)
+                did = previous['id'] if previous else f'optical-{sid}-{value}'
+                declaration = {**(previous or {}), 'id': did, 'contribution_id': contribution['id'],
+                               'abstract_span_id': sid, 'text': claim[0], 'number': value, 'unit': 'nm', 'metric': '光谱转换点',
+                               'comparison': 'absolute', 'condition': '', 'method': '', 'dataset': '', 'baseline': '',
+                               'native_optical_transition': True}
+                mapping = {'declaration_id': did, 'chapter_id': chapter, 'experiment_section_ids': [section],
+                           'evidence': proof, 'native_result_ownership': True}
+                pair = {'declarations': [declaration], 'mappings': [mapping], 'contributions': [contribution],
+                        'preconditions': structure['preconditions']}
+                try:
+                    validate_structure(pair, pair_context, model, check_coverage=False)
+                except ContractError:
+                    continue
+                if contribution not in structure['contributions']:
+                    structure['contributions'].append(contribution)
+                context['blocks'].extend(block for block in blocks if block not in context['blocks'])
+                if previous:
+                    previous.update(declaration)
+                    mappings[did].update(mapping)
+                else:
+                    structure['declarations'].append(declaration)
+                    structure['mappings'].append(mapping)
+                missing.discard((sid, value))
+                actions.append({'kind': 'native_optical_transition', 'declaration_id': did})
+    return actions
+
+
+_MODEL_DIMENSION = re.compile(r'(?P<dimension>[一二三四五六七八九十0-9]+)(?:维|D(?![A-Za-z]))', re.I)
+_DIMENSIONAL_FIT_SERIES = re.compile(
+    rf'(?P<labels>{_MODEL_DIMENSION.pattern}(?:[、及和与][一二三四五六七八九十0-9]+(?:维|D))+)'
+    r'(?:多层感知机|模型|MLP){1,2}的?测试(?:集)?(?=R[²2]|R\^2)', re.I)
+
+
+def _fit_series(text):
+    source = lexical(text)
+    for labels in _DIMENSIONAL_FIT_SERIES.finditer(source):
+        scores = _REPORTED_DETERMINATION_SCORES.match(source, labels.end())
+        if scores:
+            dimensions = [match['dimension'] for match in _MODEL_DIMENSION.finditer(labels['labels'])]
+            values = [number_value(match) for match in _NUMBER.finditer(scores['values'])]
+            if len(dimensions) == len(values) == len(set(dimensions)):
+                yield tuple(zip(dimensions, values))
+
+
+def _bind_model_fit_chapters(structure, context, model):
+    """Repair chapter selection for distinguishable numbered model cohorts."""
+    spans = {row['id']: row['text'] for row in context['abstract_spans']}
+    native = [block for block in model['blocks'] if _native_result_paragraph(block)
+              and not _BACKGROUND_ATTRIBUTION.search(block['text'])
+              and not _HYPOTHETICAL_RESULT.match(block['text'].lstrip())]
+    chapters = {row['section_id']: row.get('main_chapter_id') for row in context['sections']}
+    mappings = {row['declaration_id']: row for row in structure['mappings']}
+    actions = []
+    for span_id in {row.get('abstract_span_id') for row in structure['declarations']}:
+        abstract = spans.get(span_id, '')
+        series = list(_fit_series(abstract))
+        if len(series) != 1:
+            continue
+        series, = series
+        witnesses = [block for block in native if not _LOCATOR_RECAP_SECTION.search(
+            model['sections'][block['section_id']]['title'].strip()) and series in _fit_series(block['text'])]
+        roots = {chapters.get(block['section_id']) for block in witnesses}
+        if len(roots) != 1 or None in roots:
+            continue
+        chapter, = roots
+        for declaration in structure['declarations']:
+            if declaration.get('abstract_span_id') != span_id:
+                continue
+            metric = lexical(declaration['metric'])
+            if re.search(r'测试(?:集)?r(?:²|\^?2)', metric) and numeric_values(str(declaration['number'])) <= {v for _, v in series}:
+                proof = witnesses
+            elif declaration['unit'] == 'W/K' and re.search(r'最大(?:传热系数|热导)', metric):
+                numbers = numeric_values(str(declaration['number']))
+                statements = [clause for clause in re.split(r'[。；;！？,，]', abstract)
+                              if any(row['value'] in numbers for row in _native_scientific_values(clause))]
+                if len(statements) != 1:
+                    continue
+                labels = list(_MODEL_DIMENSION.finditer(statements[0]))
+                if len(labels) != 1:
+                    continue
+                label = labels[0]['dimension']
+                proof = [block for block in native if chapters.get(block['section_id']) == chapter and any(
+                    re.search(r'传\s*热\s*系\s*数|热\s*导', sentence)
+                    and any(match['dimension'] == label for match in _MODEL_DIMENSION.finditer(sentence))
+                    and any(row['value'] in numbers and row['unit'] == 'W/K' for row in _native_scientific_values(sentence))
+                    for sentence in re.split(r'[。；;！？]', block['text']))]
+            else:
+                continue
+            proof = [block for block in proof if experimental_support(model, block['section_id'])]
+            if not proof:
+                continue
+            mapping = mappings[declaration['id']]
+            sections = list(dict.fromkeys(block['section_id'] for block in proof))
+            bound = [{'source_node_id': block['source_node_id'], 'page': block['page'], 'quote': block['text']}
+                     for block in proof]
+            corrected = {**mapping, 'chapter_id': chapter, 'experiment_section_ids': sections, 'evidence': bound,
+                         'native_result_ownership': True}
+            contribution = next(item for item in structure['contributions'] if item['id'] == declaration['contribution_id'])
+            pair = {'contributions': [contribution], 'declarations': [declaration], 'mappings': [corrected],
+                    'preconditions': structure['preconditions']}
+            try:
+                validate_structure(pair, {**context, 'blocks': [*context['blocks'], *proof]}, model, check_coverage=False)
+            except ContractError:
+                continue
+            context['blocks'].extend(block for block in proof if block not in context['blocks'])
+            mapping.update(corrected)
+            actions.append({'kind': 'native_labeled_model_cohort', 'declaration_id': declaration['id']})
+    return actions
+
+
+def _verify_native_labeled_maximum(row, mapping, model):
+    """Verify a stated maximum against the named model's optimization result."""
+    declaration = row['declaration']
+    if (row['status'] not in {'consistent', 'inconclusive'} or not mapping.get('native_result_ownership')
+            or declaration['unit'] != 'W/K' or not re.search(r'最大(?:传热系数|热导)', lexical(declaration['metric']))):
+        return []
+    expected = numeric_values(str(declaration['number']))
+    labels = {match['dimension'] for clause in re.split(r'[。；;！？,，]', declaration['text'])
+              if expected & {value['value'] for value in _native_scientific_values(clause)}
+              for match in _MODEL_DIMENSION.finditer(clause)}
+    if len(labels) != 1:
+        return []
+    label, = labels
+    owned = {(e['source_node_id'], e['page']) for e in mapping['evidence']}
+    details, summaries = {}, {}
+    for block in model['blocks']:
+        if ((block['source_node_id'], block['page']) not in owned or not _native_result_paragraph(block)
+                or block['section_id'] not in mapping['experiment_section_ids']):
+            continue
+        title = model['sections'][block['section_id']]['title']
+        for sentence in re.split(r'[。；;！？]', block['text']):
+            compact = lexical(sentence)
+            if (not any(match['dimension'] == label for match in _MODEL_DIMENSION.finditer(compact))
+                    or _HYPOTHETICAL_RESULT.match(compact) or _BACKGROUND_ATTRIBUTION.search(compact)):
+                continue
+            readings = {value['value'] for value in _native_scientific_values(sentence) if value['unit'] == 'W/K'}
+            if readings != expected:
+                continue
+            if re.search(r'最大(?:传热系数|热导)', compact):
+                summaries[block['block_id']] = (block, sentence.strip())
+            if re.search(r'全局优化|global\s+optimi[sz]ation', title, re.I) and re.search(r'最优参数|最优解', compact):
+                details[block['block_id']] = (block, sentence.strip())
+    if not details or not summaries or not any(a != b for a in details for b in summaries):
+        return []
+    keys = ('page', 'section_id', 'source_node_id', 'block_id', 'provenance')
+    return [{**{key: block[key] for key in keys}, 'quote': quote,
+             'candidate_id': f'{row["declaration_id"]}:native-max:{index}', 'quote_origin': 'program_native_model_maximum'}
+            for index, (block, quote) in enumerate({**details, **summaries}.values(), 1)]
+
+
 _RATING_REFERENCE_GROUPS = (
     (r'裸钢|未涂层钢(?:板)?|未处理钢(?:板)?', r'裸钢|未涂层钢|未处理钢|\b(?:bare|uncoated|untreated) steel\b'),
     (r'空白组|空白样品', r'空白组|空白样品|\bblank (?:group|control|sample)\b'),
@@ -6650,6 +7317,9 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                     return finish_without_structure(incomplete)
                 structure, model, passed = recovered, recovered_model, True
                 recovered_scopes.extend(actions)
+        if passed:
+            recovered_scopes.extend(_bind_model_fit_chapters(structure, context, model))
+            recovered_scopes.extend(_recover_native_optical_transitions(structure, context, model))
         if recovered_scopes:
             params['source_backed_experiment_recoveries'] = recovered_scopes
         for mapping in structure['mappings']:

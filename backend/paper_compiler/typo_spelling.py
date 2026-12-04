@@ -9,6 +9,21 @@ _CONFUSABLES = ('部布', '明名', '型形', '辨辩', '未末', '已己', '析
 _PEERS = {char: tuple(other for other in group if other != char)
           for group in _CONFUSABLES for char in group}
 _HAN_PAIR = re.compile(r'(?=([\u3400-\u9fff]{2}))')
+_CLAIMED_CORRECTION_WORD = re.compile(
+    r'应(?:该)?(?:改为|写为|写作|为|是)\s*[“「『"]([\u3400-\u9fff]{2,24})[”」』"]'
+    r'\s*的\s*[“「『"]([\u3400-\u9fff])[”」』"]')
+
+
+def typo_reason_matches_replacement(reason: str, context: str, offset: int, corrected: str) -> bool:
+    """Verify explicit claims that a replacement produces a specified word."""
+    for word, claimed_char in _CLAIMED_CORRECTION_WORD.findall(reason):
+        replacement = context[:offset] + corrected + context[offset + 1:]
+        if claimed_char != corrected or not any(
+            char == corrected and offset >= index and replacement.startswith(word, offset - index)
+            for index, char in enumerate(word)
+        ):
+            return False
+    return True
 
 
 def manuscript_contrasts(chunks):

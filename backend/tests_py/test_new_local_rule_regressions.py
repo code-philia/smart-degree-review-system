@@ -115,6 +115,33 @@ class NewLocalRulePdfRegressions(unittest.TestCase):
         self.assertEqual([item['token'] for item in found], ['第2章方法研究'])
         self.assertEqual(found[0]['location']['page_number'], 4)
 
+    def test_repeated_header_on_padded_chapter_pages_preserves_carryover_detection(self):
+        path = Path(self.temp.name) / 'padded-pages.pdf'
+        with pymupdf.open() as doc:
+            sections = [
+                ('第一章 绪论', '第一章 绪论', 370, False),
+                ('第一章 绪论', None, 370, False),
+                ('第二章 仿真方法和测试条件', '第二章 仿真方法', 208, False),
+                ('第二章 仿真方法和测试条件', None, 208, False),
+                ('第三章 实验结果和误差分析', '第三章 实验结果', 208, True),
+                ('第三章 实验结果和误差分析', None, 208, False),
+            ]
+            for heading, opening, header_x, carryover in sections:
+                page = doc.new_page(width=600, height=800)
+                page.insert_text((65, 170), '示例大学硕士学位论文', fontsize=9, fontname='china-s')
+                page.insert_text((header_x, 169), heading, fontsize=9, fontname='china-s')
+                if carryover:
+                    page.insert_text((65, 197), '上一章的结论在页眉下继续说明。', fontsize=12, fontname='china-s')
+                if opening:
+                    page.insert_text((205, 232 if carryover else 201), opening,
+                                     fontsize=18, fontname='china-s')
+                for y in range(278, 385, 16):
+                    page.insert_text((65, y), '本页介绍独立试验的条件和数据采集过程。', fontsize=12, fontname='china-s')
+            doc.save(path)
+        found = self.findings(build_paper(path, include_citations=False), 38)
+        self.assertEqual([(item['location']['page_number'], item['token']) for item in found],
+                         [(5, '第三章实验结果')])
+
 
 if __name__ == '__main__':
     unittest.main()

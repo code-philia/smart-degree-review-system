@@ -38,6 +38,17 @@ class RealPaperRegressionTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual([item['token'] for item in result['findings']], ['2—9'])
 
+    def test_centered_equation_with_inline_number_counts_as_a_target(self):
+        lines = [line(1, '第2章 方法', 60),
+                 line(1, '采用公式(2-2)和公式(2-3)，另见公式(2-9)。', 120),
+                 line(1, '(2-1)', 150, 490),
+                 Line(1, 'Arel = Aset / Aref （2-2）', (247, 190, 383, 204), 600, 800),
+                 Line(1, 'q = m × v （2-3）', (264, 218, 366, 232), 600, 800),
+                 Line(1, '结果使用另一组样本（2-9）', (243, 248, 387, 262), 600, 800)]
+        result = detect_lines(lines, [18])['18']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['token'] for item in result['findings']], ['2-9'])
+
     def test_malformed_numeric_bracket_does_not_crash_detection(self):
         lines = [line(1, '第1章 绪论', 60),
                  line(1, '范围[1-3-5]不是文献引用，已有研究[1]。', 100),

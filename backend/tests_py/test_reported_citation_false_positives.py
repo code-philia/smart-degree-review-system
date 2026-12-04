@@ -235,3 +235,40 @@ def test_native_transposed_vector_is_not_a_citation(tmp_path, equation, rhs):
         ('90', 'Other observations refer to [2,90].'),
         ('91', 'Source list = [2,91] T is discussed here.')]
     assert [f['token'] for f in rules['24']['findings']] == ['10']
+
+
+@pytest.mark.parametrize('left,right', [('[', ']'), ('［', '］')])
+def test_hidden_layer_configuration_is_not_a_citation(left, right):
+    layers = f'{left}48,48,32{right}'
+    text = f'隐藏层统一为 {layers}，另参见文献[46,47]。'
+    rows = [line(1, '第1章 绪论', 50),
+            line(1, '已有研究[1]支持该做法。', 80),
+            line(1, text, 110),
+            line(2, '参考文献', 50),
+            line(2, '[1] Author. Example method.', 100),
+            line(2, '[32] Author. Unused method.', 130),
+            line(2, '[46] Author. Earlier method.', 160)]
+    rules = detect_lines(rows, [22, 24])
+    assert [(f['token'], f['text_range']) for f in rules['22']['findings']] == [
+        ('47', [text.index('[46,47]'), text.index('[46,47]') + 7])]
+    assert [f['token'] for f in rules['24']['findings']] == ['32']
+
+
+@pytest.mark.parametrize('marker_support', ['superscript', 'linked'])
+def test_native_citation_proof_survives_hidden_layer_prefix(marker_support):
+    text = '隐藏层统一为 [48,49,32]'
+    start = text.index('[')
+    support = ((start, len(text)),)
+    styled = Line(1, text, (70, 100, 200, 112), 600, 800,
+                  ((0, start, 12), (start, len(text), 8 if marker_support == 'superscript' else 12)),
+                  support if marker_support == 'linked' else (),
+                  support if marker_support == 'superscript' else ())
+    rows = [line(1, '第1章 绪论', 50), styled,
+            line(2, '参考文献', 50),
+            line(2, '[1] Author. Example method.', 100),
+            line(2, '[32] Author. Relevant method.', 130)]
+    # Adjust the bibliography maximum so the marker cannot be rejected as an
+    # implausibly large reference number by the existing numeric-data heuristic.
+    rows.append(line(2, '[45] Author. Additional work.', 160))
+    rule = detect_lines(rows, [22])['22']
+    assert [f['token'] for f in rule['findings']] == ['48', '49']

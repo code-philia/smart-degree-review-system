@@ -111,6 +111,30 @@ def test_verifier_reads_across_native_pdf_wrap_for_short_model_quote(tmp_path, m
         assert result['params']['timeout_split_chunk_indices'] == [0]
 
 
+@pytest.mark.parametrize(('first_line', 'second_line', 'suggestion', 'reason_stage', 'expected'), [
+    ('先检查仪器状态，再验', '证仪器分辨率是否正常。', '保', 'typo-discovery', []),
+    ('先检查仪器状态，再确', '证仪器分辨率满足要求。', '保', 'typo-review', []),
+    ('调整设备配置以保', '正仪器运行稳定。', '证', 'typo-discovery', ['证']),
+    ('应调整设备配置，', '证证仪器运行稳定。', '保', 'typo-discovery', ['保']),
+])
+def test_claimed_corrected_word_must_result_from_the_exact_glyph_change(
+        tmp_path, monkeypatch, first_line, second_line, suggestion, reason_stage, expected):
+    ir = wrapped_native_ir(tmp_path, [first_line, second_line, '随后保证设备在允许温度内运行。'])
+
+    def respond(_messages, *, response_contract):
+        usage = {'input_tokens': 1, 'output_tokens': 1}
+        reason = f'此处应为“保证”的“{suggestion}”' if response_contract == reason_stage else '固定词语用字'
+        if response_contract == 'typo-review':
+            return {'accepted': True, 'reason': reason}, usage
+        return {'errors': [{'original': second_line[0], 'corrected': suggestion,
+                            'context': second_line, 'reason': reason}]}, usage
+
+    monkeypatch.setattr(lint, 'request_json', respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert result['execution_status'] == 'completed'
+    assert [finding['suggestion'] for finding in result['findings']] == expected
+
+
 @pytest.mark.parametrize('has_glyph_geometry', [True, False])
 def test_true_typo_keeps_full_line_and_exact_changed_glyph(tmp_path, monkeypatch, has_glyph_geometry):
     quote = '作到按时核验所有采集记录。'

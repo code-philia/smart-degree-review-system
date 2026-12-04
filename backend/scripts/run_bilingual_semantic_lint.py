@@ -28,7 +28,7 @@ from paper_compiler.campus_requests import campus_request
 from paper_compiler.semantic_cache import SemanticResponseCache
 from paper_compiler.semantic_schemas import campus_response_format
 from paper_compiler.abstract_metric_evidence import counterpart_measurement_hints, generic_metric_context, metric_evidence
-from paper_compiler.typo_spelling import manuscript_contrasts, discovery_hint
+from paper_compiler.typo_spelling import manuscript_contrasts, discovery_hint, typo_reason_matches_replacement
 from semantic_recovery import is_transient_failure, retry_transient_operation
 from paper_compiler.storage import json_bytes
 from paper_compiler.account_credit import bill_model_request, billing_rule
@@ -1332,6 +1332,8 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                         continue
                     locally_grounded, target_offset = _typo_occurrence_context(model_text, match_start, match_end)
                     reason = repaired_reason or str(row.get("reason") or "")
+                    if not typo_reason_matches_replacement(reason, locally_grounded, target_offset, suggestion):
+                        continue
                     # The verifier can accept or reject only this candidate at
                     # this source location and never invent a new correction.
                     try:
@@ -1353,7 +1355,8 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                         chunk_failed = True
                         continue
                     reviewed_chunk_spans.add(span_key)
-                    if verification.get("accepted") is not True:
+                    if verification.get("accepted") is not True or not typo_reason_matches_replacement(
+                            verification["reason"], locally_grounded, target_offset, suggestion):
                         continue
                     seen_chunk_spans.add(span_key)
                     if ambiguous:

@@ -51,6 +51,8 @@ _OBJECT_NUMBERS = (
 # Prose such as 第三章的… or 第一章是绪论，… therefore never becomes a chapter label.
 _CHAPTER_LABEL = re.compile(r'^第\s*[一二三四五六七八九十百零〇0-9]{1,4}\s*章(?:\s*[^\s，。；：！？、,;:!?]{1,40})?$')
 _NUMBERED_CHAPTER_LABEL = re.compile(r'^(?:chapter\s*\d+(?:\s+[^，。；！？,;!?]{1,100})?|\d{1,3}[.．、]?\s+[^\d\W][^，。；！？,;!?]{0,99})$', re.I)
+_INSTITUTION_THESIS_LABEL = re.compile(
+    r'[\u3400-\u9fff·]{2,30}(?:大学|学院|研究院|研究所|学校)[\u3400-\u9fff]{0,8}学位论文')
 _LEADER_LINE = re.compile(r'\.{3,}|…')
 # Page furniture above the top margin (running headers, page numbers) is not prior
 # chapter content; rows() drops small ones, but 12.6 pt headers survive its 12.5 cut.
@@ -804,16 +806,26 @@ def chapter_labels(ir):
                         and (_CHAPTER_LABEL.fullmatch(text.strip())
                              or _NUMBERED_CHAPTER_LABEL.fullmatch(text.strip()))
                         and not _LEADER_LINE.search(text)}
+    page_top = {}
+    for page, box, _, _ in visual:
+        page_top[page] = min(page_top.get(page, box[1]), box[1])
     full_size = {}
     for page, box, text, node in visual:
         height = page_height.get(page, 0)
-        if (body and height and box[1] < height * _TOP_MARGIN
-                and 0 < box[3] - box[1] <= body * 1.05
+        key = compact(text)
+        font = native_sizes.get((page, tuple(box), key))
+        margin_field = box[1] < height * _TOP_MARGIN and 0 < box[3] - box[1] <= body * 1.05
+        # Large page padding can move both fields below the usual top-margin
+        # band. Look for the named fields only in the first native text band.
+        padded_field = (body_font and font and 0 < font <= body_font * 1.05
+                        and box[1] - page_top[page] <= 3
+                        and (_INSTITUTION_THESIS_LABEL.fullmatch(key) or _CHAPTER_LABEL.fullmatch(key)))
+        if (height and (margin_field or padded_field)
                 and node['kind'] not in {'TableCell', 'Caption'}
-                and len(compact(text)) <= 60
+                and len(key) <= 60
                 and not re.search(r'[，。；：！？,;:!?]|[.]\s*$', text)
                 and horizontal(node, box)):
-            full_size.setdefault(compact(text), []).append((page, box, node))
+            full_size.setdefault(key, []).append((page, box, node))
     corroborated = {}
     widths = {page['page_index']: page['width'] for page in ir['layout']['pages']}
     for text, candidates in full_size.items():
@@ -826,13 +838,19 @@ def chapter_labels(ir):
             if len(peers) >= 2:
                 corroborated.setdefault(page, []).append((box, text, node))
     for page, candidates in corroborated.items():
+        margin = page_height[page] * _TOP_MARGIN
         for box, text, node in candidates:
-            if text not in prominent_titles:
+            chapter_label = _CHAPTER_LABEL.fullmatch(text)
+            if not chapter_label and text not in prominent_titles:
                 continue
-            for other_box, _, other_node in candidates:
+            for other_box, other_text, other_node in candidates:
+                thesis_pair = chapter_label and _INSTITUTION_THESIS_LABEL.fullmatch(other_text)
+                if not thesis_pair and (text not in prominent_titles or max(box[1], other_box[1]) >= margin):
+                    continue
                 separated = max(other_box[0] - box[2], box[0] - other_box[2])
-                if (separated >= max(widths[page] * .10, body * 4)
-                        and abs(other_box[1] - box[1]) <= 2
+                minimum_gap = max(widths[page] * .06, body * 3) if thesis_pair else max(widths[page] * .10, body * 4)
+                if (separated >= minimum_gap
+                        and abs(other_box[1] - box[1]) <= (3 if thesis_pair else 2)
                         and abs(other_box[3] - box[3]) <= 2):
                     running_headers.add((page, node['id'], tuple(box)))
                     running_headers.add((page, other_node['id'], tuple(other_box)))
@@ -840,6 +858,8 @@ def chapter_labels(ir):
             # title is long. Recover that case only if the prefix also recurs
             # independently at the same physical header position and size.
         for box, text, node in candidates:
+            if box[1] >= margin:
+                continue
             for title in prominent_titles:
                 if not text.endswith(title) or text == title:
                     continue
