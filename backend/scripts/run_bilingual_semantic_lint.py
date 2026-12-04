@@ -53,6 +53,14 @@ _TYPO_JSON_SCHEMAS = {
 _TYPO_OUTPUT_LIMITS = {'typo-discovery':2048,'typo-review':512,'typo-fields':512}
 _TYPO_AMBIGUOUS_REVIEW_LIMIT = 8
 _KEYWORD_RESPONSE_CONTRACT = 'keyword-comparison'
+# Complete bilingual terms only. Substrings and reordered words in other
+# terminology still require semantic review.
+_KEYWORD_EQUIVALENTS = (
+    ({'自动化机器学习'}, {'automated machine learning'}),
+    ({'算法受控优化', '受控算法优化'}, {
+        'controlled algorithm optimization', 'controlled optimization of algorithms',
+    }),
+)
 
 
 class ModelOutputTruncated(ValueError):
@@ -382,9 +390,45 @@ def prompt_for(rule_id: str, facts: dict[str, Any]) -> str | None:
     return _keyword_prompt(facts)
 
 
+def _keyword_source_key(value):
+    return re.sub(r'\s+', ' ', unicodedata.normalize('NFKC', str(value or ''))).strip().casefold()
+
+
+def _keyword_matching_forms(keywords):
+    source = keywords.get('values') or []
+    comparison = keywords.get('match_values') or []
+    return comparison if len(comparison) == len(source) else source
+
+
+def _known_keyword_matches(facts):
+    left = facts['chinese_keywords'].get('values') or []
+    right = facts['english_keywords'].get('values') or []
+    comparison = _keyword_matching_forms(facts['english_keywords'])
+    pairs = []
+    for chinese_terms, english_terms in _KEYWORD_EQUIVALENTS:
+        chinese = [value for value in left if _keyword_source_key(value) in chinese_terms]
+        english = [raw for raw, form in zip(right, comparison)
+                   if _keyword_source_key(raw) in english_terms or _keyword_source_key(form) in english_terms]
+        if len(chinese) == len(english) == 1:
+            pairs.append((chinese[0], english[0]))
+    return pairs
+
+
 def _keyword_prompt(facts, *, compact=False):
     left = facts['chinese_keywords'].get('values') or []
     right = facts['english_keywords'].get('values') or []
+    comparison = _keyword_matching_forms(facts['english_keywords'])
+    source_note = ''
+    if comparison != right:
+        source_note = (
+            '英文列表提供按 PDF 断行归并的比较写法。只按概念比较；'
+            '原文连字符照录也不代表拼写错误、有概念冲突或缺失。原文与比较列表按顺序对应。\n'
+            '英文关键词原文：' + json.dumps(right, ensure_ascii=False) + '\n'
+        )
+    confirmed = _known_keyword_matches(facts)
+    if confirmed:
+        source_note += '以下完整关键词已经确认语义对应：' + json.dumps(confirmed, ensure_ascii=False) + '\n'
+    right = comparison
     if compact:
         contract = (
             '两侧列表各自从 1 开始编号。只输出精简 JSON，格式为 '
@@ -403,10 +447,12 @@ def _keyword_prompt(facts, *, compact=False):
             'missing_chinese (array), missing_english (array)。\n'
         )
     return (
-        "按语义而不是数量匹配中文和英文关键词。英文关键词中，字母之间的单个连字符可能来自 PDF 跨行换行；语义匹配时忽略这种版式差异，不要将其判为拼写错误。请用简体中文填写 summary、reason 和其它说明字段。"
+        "按研究对象、作用和条件匹配中英文关键词。拼写及版式检查不属于本规则。请用简体中文填写 summary、reason 和其它说明字段。"
         + contract
-        + "关键词以逗号或分号等原文分隔符分项，and连接的短语仍是一项。保留原文连字符；"
-        + "不要因换行或同义译法、单复数、词性及修饰词细节直接认定概念冲突。\n"
+        + "关键词以逗号或分号等原文分隔符分项，and连接的短语仍是一项。"
+        + "换行、同义译法、词序、单复数和修饰位置本身不足以证明概念不同；"
+        + "报告冲突时，说明哪一个对象、操作或条件实际发生了变化。\n"
+        + source_note
         + "中文关键词：" + json.dumps(left, ensure_ascii=False)
         + "\n英文关键词：" + json.dumps(right, ensure_ascii=False)
         + _terminology_prompt(facts)
@@ -471,7 +517,7 @@ def _keyword_review_prompt(facts, *, compact=False):
     grounding = (
         '逐项完整覆盖两侧列表，pairs 的两侧编号必须来自对应原列表，match必须为布尔值。'
         if compact else
-        '逐项完整覆盖两侧列表，pairs.chinese/english必须逐字取自对应原列表，match必须为布尔值。'
+        '逐项完整覆盖两侧列表，pairs.chinese/english 必须来自对应列表，英文可使用原文或对应的断行归并写法，match 必须为布尔值。'
     )
     return (
         '独立复核中英文关键词，不沿用初审结论。只报告有证据的概念缺失或实质概念冲突。'
@@ -562,11 +608,68 @@ def _review_keyword_mismatch(facts):
     return _validate_keyword_review(payload, facts), usage
 
 
+def _ground_keyword_review(payload, facts):
+    def source_map(keywords):
+        values = keywords.get('values') or []
+        lookup = {_keyword_source_key(value): value for value in values}
+        aliases = {}
+        for raw, form in zip(values, _keyword_matching_forms(keywords)):
+            aliases.setdefault(_keyword_source_key(form), set()).add(raw)
+        for key, terms in aliases.items():
+            if key not in lookup and len(terms) == 1:
+                lookup[key] = next(iter(terms))
+        return lookup
+
+    lookups = {field: source_map(facts[field + '_keywords']) for field in ('chinese', 'english')}
+    def source(field, value):
+        return lookups[field].get(_keyword_source_key(value), value)
+
+    grounded = dict(payload)
+    if not isinstance(payload.get('pairs'), list):
+        return grounded
+    pairs = [{**row, **{field: source(field, row.get(field)) for field in lookups}}
+             if isinstance(row, dict) else row for row in payload['pairs']]
+    for key, field in [('missing_english', 'chinese'), ('missing_chinese', 'english')]:
+        if isinstance(payload.get(key), list):
+            grounded[key] = [source(field, value) for value in payload[key]]
+
+    confirmed = _known_keyword_matches(facts)
+    if confirmed:
+        matched_left, matched_right = zip(*confirmed)
+        unrelated = []
+        corrected = False
+        for row in pairs:
+            if not isinstance(row, dict):
+                unrelated.append(row)
+                continue
+            left, right = row.get('chinese'), row.get('english')
+            if left in matched_left or right in matched_right:
+                corrected |= (left, right) not in confirmed or row.get('match') is not True
+            else:
+                unrelated.append(row)
+        for key, terms in [('missing_english', matched_left), ('missing_chinese', matched_right)]:
+            if isinstance(grounded.get(key), list):
+                remaining = [value for value in grounded[key] if value not in terms]
+                corrected |= remaining != grounded[key]
+                grounded[key] = remaining
+        pairs = [{'chinese': left, 'english': right, 'match': True, 'reason': '两侧完整术语语义对应。'}
+                 for left, right in confirmed] + unrelated
+        if corrected:
+            reasons = [row['reason'] for row in unrelated if isinstance(row, dict)
+                       and row.get('match') is False and isinstance(row.get('reason'), str)]
+            for key, label in [('missing_english', '缺少英文对应项'), ('missing_chinese', '缺少中文对应项')]:
+                if isinstance(grounded.get(key), list) and grounded[key]:
+                    reasons.append(label + '：' + '、'.join(str(value) for value in grounded[key]))
+            grounded['summary'] = '；'.join(dict.fromkeys(reasons)) or '两侧已核对的关键词语义对应。'
+    grounded['pairs'] = pairs
+    return grounded
+
+
 def _validate_keyword_review(payload, facts):
     if not isinstance(payload, dict):
         raise ValueError('invalid keyword review')
-    def source_term(value):
-        return re.sub(r'\s+', ' ', unicodedata.normalize('NFKC', str(value or ''))).strip().casefold()
+    payload = _ground_keyword_review(payload, facts)
+    source_term = _keyword_source_key
     left_values = facts['chinese_keywords'].get('values') or []
     right_values = facts['english_keywords'].get('values') or []
     zh = {source_term(v) for v in left_values}

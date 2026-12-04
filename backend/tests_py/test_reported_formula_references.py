@@ -1,0 +1,52 @@
+"""Regressions for long display equations and explicit source formula references."""
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+from five_rule_detector import Line, detect_lines
+
+
+def line(page, text, y, left=85, right=525):
+    return Line(page, text, (left, y, right, y + 14), 595, 842)
+
+
+def test_full_width_display_equation_proves_its_number_without_promoting_prose():
+    lines = [
+        line(1, '第1章 绪论', 40),
+        line(1, '𝑥̇ = 𝑓(𝑥) + Δ𝑦(𝑡) − 𝛼 sin(𝑥) + Δ𝑦(𝑡) (5-12)', 160),
+        line(1, 'x=1+2 is the setup count for this analysis (5-99)', 220),
+        line(2, '依据式（5-12）求得候选时滞。', 300),
+        line(2, '另按式（5-99）计算。', 330),
+    ]
+    result = detect_lines(lines, [18])['18']
+    assert result['status'] == 'completed'
+    assert [finding['token'] for finding in result['findings']] == ['5-99']
+
+
+@pytest.mark.parametrize('source', [
+    '见 Li 与 Zhang[16] 的2017年作者稿第12–13页，式(24)–(26)',
+    '所引文献第69–72页，式(29)–(30)',
+    '文献[16]中提出的式(24)',
+])
+def test_external_formula_attribution_preserves_later_local_references(source):
+    lines = [
+        line(1, '第1章 绪论', 40),
+        line(1, '(5-1)', 90, left=480),
+        line(1, source + '，再依式(5-98)计算。', 160),
+        line(1, '本文的作者稿第12页，式(5-99)用于比较。', 220),
+    ]
+    result = detect_lines(lines, [18])['18']
+    assert [finding['token'] for finding in result['findings']] == ['5-98', '5-99']
+
+
+def test_external_formula_footnote_does_not_require_document_local_equations():
+    lines = [
+        line(1, '第1章 绪论', 40),
+        line(1, '见所引用文献第12页，', 650),
+        line(1, '式（24）中给出了该推导。', 667),
+    ]
+    result = detect_lines(lines, [18])['18']
+    assert result['status'] == 'completed'
+    assert result['findings'] == []

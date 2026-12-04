@@ -444,6 +444,42 @@ def assess_structure(pages, identity):
                and compact(heading) not in {'参考文献', 'references', 'bibliography'}
                and len(heading) <= 80 and body_heading(index, text, heading)
                for order, index, text, heading in headings)
+    if not body and intro_source and not intro_key:
+        # Some theses print unnumbered chapter titles but retain the chapter
+        # number in the first subsection. Corroborate both levels on the page.
+        def opening_chapter(index, title):
+            size, bold = styles.get((index, title), (0, False))
+            if (not normal_sizes[index] or size <= normal_sizes[index] * 1.15
+                    or not .9 * intro_style[0] <= size <= 1.1 * intro_style[0]
+                    or bold != intro_style[1] or _section_key(title)
+                    or not title or re.search(r'[。；;]|[.!?]$', title)):
+                return None
+            values = page_rows[index]
+            for position, row in enumerate(values[:-1]):
+                if row.get('font_size', 0) >= size * .7:
+                    break
+            else:
+                return None
+            if row['text'] != title or not (box := row.get('bbox')) or box[1] >= pages[index].get('height', 842) * .25:
+                return None
+            subsection = values[position + 1]
+            key = _section_key(subsection['text'])
+            if (not key or key[2] != 2 or not (number := re.fullmatch(r'([1-9]\d*)\.1', key[1]))
+                    or not heading_text(subsection['text']) or not (below := subsection.get('bbox'))
+                    or not 0 <= below[1] - box[3] <= size * 3
+                    or not size * .7 <= subsection.get('font_size', 0) < size):
+                return None
+            return int(number[1]), box[0]
+
+        opening = opening_chapter(*intro_source)
+        if opening:
+            end = next((opening_chapter(*rows[order]) for order, _ in conclusion if order == body_end), None)
+            body = any(first_body < order < body_end and index > intro_source[0]
+                       and not _INTRO.fullmatch(heading) and not _CONCLUSION.fullmatch(heading)
+                       and len(heading) <= 80 and (peer := opening_chapter(index, text))
+                       and opening[0] < peer[0] and (not end or peer[0] < end[0])
+                       and abs(peer[1] - opening[1]) <= intro_style[0]
+                       for order, index, text, heading in headings)
     # A required section may not select its own grammar: deleting Contents must
     # never downgrade a thesis, and adding Contents must not upgrade an article.
     chapter_cue = any(re.match(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+\b)', text, re.I)

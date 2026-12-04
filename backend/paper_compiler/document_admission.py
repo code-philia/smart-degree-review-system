@@ -28,6 +28,35 @@ _NON_PAPER = re.compile(
     r'|^(?:lecture\s+(?:notes|slides))(?:\s*[:—-].*)?$'
     r'|^(?:.{0,50}\b)?(?:reference|user|instruction|installation)\s+manual(?:\s*[\dv. -]+)?$', re.I)
 _COVER = re.compile(r'^(?:.{0,12})?(?:博士|硕士|学士)(?:研究生)?(?:学位|毕业)?论文(?:[（(].{0,15}[）)])?$|^(?:.{0,20}\s)?(?:doctoral\s+(?:thesis|dissertation)|master.?s\s+thesis|a\s+(?:thesis|dissertation))$', re.I)
+_PROPOSAL_TITLE_ZH = re.compile(
+    r'^(?:(?:博士|硕士|学士)?(?:研究生)?(?:学位|毕业)?论文|研究生)?开题(?:答辩(?:报告|汇报|材料)?|报告|汇报)$')
+_PROPOSAL_TITLE_EN = re.compile(
+    r"^(?:(?:graduate|doctoral|master(?:'s)?|ph\.?d\.?)\s+)?"
+    r'(?:thesis(?:\s*/\s*dissertation)?|dissertation)\s+proposal'
+    r'(?:\s+defen[sc]e)?(?:\s+(?:report|presentation))?$', re.I)
+_PROPOSAL_BODY_START = re.compile(
+    r'^(?:中文摘要|英文摘要|摘要|目录|abstract|contents|introduction)(?:\s|[:：—–-]|$)', re.I)
+_PROPOSAL_FIELD = re.compile(
+    r'^(?:开题答辩|开题)(?P<field>日期|时间|地点)(?:$|:|date\b|time\b|venue\b)', re.I)
+
+
+def _has_proposal_cover(opening):
+    title_found = False
+    for text in opening[:8]:
+        if _PROPOSAL_BODY_START.match(text):
+            break
+        if _PROPOSAL_TITLE_ZH.fullmatch(_SPACE.sub('', text)) or _PROPOSAL_TITLE_EN.fullmatch(text):
+            title_found = True
+            break
+    if not title_found:
+        return False
+    if not any(_COVER.fullmatch(text) or _COVER.fullmatch(_SPACE.sub('', text)) for text in opening):
+        return True
+    # A thesis cover may use “开题报告” as the research title. In that case
+    # require the proposal form's own scheduling fields as independent evidence.
+    fields = {match['field'] for text in opening
+              if (match := _PROPOSAL_FIELD.match(_SPACE.sub('', text)))}
+    return '地点' in fields and bool(fields & {'日期', '时间'})
 
 
 class DocumentAdmissionError(ValueError):
@@ -51,6 +80,7 @@ def assess_pages(pages):
     # Inspect the document's opening identity, never appendices or quoted prose.
     first_page = normalized[0][0] if normalized else 0
     opening = [text for index, text in normalized if index == first_page][:16]
+    proposal = _has_proposal_cover(opening)
     non_paper = any(_NON_PAPER.search(_SPACE.sub('', text) if re.search(r'[\u4e00-\u9fff]', text) else text)
                     for text in opening if len(text) <= 130)
     cover = any(index < 8 and len(text) <= 80 and _COVER.fullmatch(text)
@@ -74,6 +104,9 @@ def assess_pages(pages):
     signals = {'academic_cover': cover, 'abstract': abstract, 'references': references,
                'keywords': keywords, 'section_count': len(sections),
                'research_heading_count': len(research), 'text_units': units}
+    if proposal:
+        return {'version': VERSION, 'status': 'rejected', 'reason_code': 'thesis_proposal_not_thesis',
+                'reason': '文档首页表明这是学位论文开题报告或开题答辩材料。', 'signals': signals}
     # No single mandatory chapter: required-section rules must still catch omissions.
     thesis = cover and units >= 200 and (len(sections) >= 2 or len(research) >= 2
                                          or (abstract and (references or keywords)))

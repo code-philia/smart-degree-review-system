@@ -7,7 +7,7 @@ from .structure import (CONCLUSION_COMPOSITE_TITLES, abstract_sections, section_
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
 _CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+(?:[.．](?!\d))?|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:and(?:contextualization|thesisoverview))?)$', re.I)
-_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:未来)?(?:展望|工作|建议|讨论))?|总结|结论|总结[与和及](?:未来)?展望|结论[与和及](?:未来)?展望|总结[与和及]未来工作|研究结论|全文总结|研究总结|研究成果总结|总结展望|结论及建议|结语|结束语|thesisconclusions?|conclusions?(?:andfuturework)?|summary(?:and(?:futurework|outlook))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
+_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:未来)?(?:展望|工作|建议|讨论))?|总结|结论|总结[与和及](?:未来)?展望|结论[与和及](?:未来)?展望|总结[与和及]未来工作|研究结论|全文总结|研究总结|研究成果总结|总结展望|结论及建议|结语|结束语|thesisconclusions?|conclusions?(?:andfuture(?:work|research))?|summary(?:and(?:futurework|outlook))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'

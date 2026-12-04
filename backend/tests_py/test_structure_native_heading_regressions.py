@@ -102,3 +102,37 @@ def test_split_native_chapter_title_tolerates_font_bbox_ascent_difference():
                               line(title, x=280, y=136, bold=page_index != 5)]
         page["lines"][1]["bbox"][2] = 260
     assert assess_document_pages(pages)["status"] == "accepted"
+
+
+def thesis_with_unnumbered_chapter_titles():
+    pages = native_thesis()
+    for index, title, subsection in [(4, "绪论", "1.1 研究背景"),
+                                     (5, "静态程序的语义建模", "2.1 模型构建"),
+                                     (6, "结论与展望", "3.1 主要结论")]:
+        pages[index]["lines"][:1] = [line("学位论文", x=85, y=72, size=9, bold=False),
+                                     line(title, x=149, y=110),
+                                     line(subsection, x=85, y=154, size=14)]
+    pages[3]["lines"].extend([line("绪论 .......... 1"),
+                              line("静态程序的语义建模 .......... 19"),
+                              line("结论与展望 .......... 31")])
+    return pages
+
+
+def test_unnumbered_peer_heading_with_first_subsection_supplies_main_body():
+    assessment = assess_document_pages(thesis_with_unnumbered_chapter_titles())
+    assert assessment["stage"] == "complete"
+    assert assessment["structure"]["observed_sections"]["主体"] is True
+
+
+@pytest.mark.parametrize("altered_subsection", [None, "1.1 研究背景", "1.2 研究设计", "3.1 主要结论", "2.2 模型讨论"])
+def test_unnumbered_title_and_contents_entry_alone_do_not_supply_main_body(altered_subsection):
+    pages = thesis_with_unnumbered_chapter_titles()
+    pages[5]["lines"][2:3] = [line(altered_subsection, x=85, y=154, size=14)] if altered_subsection else []
+    assert assess_document_pages(pages)["missing_sections"] == ["主体"]
+
+
+def test_body_prose_and_a_later_caption_do_not_supply_an_unnumbered_main_chapter():
+    pages = thesis_with_unnumbered_chapter_titles()
+    earlier_prose = line("这段解释没有独立的章标题，仍属于前一章。", x=90, y=86, size=12, bold=False)
+    pages[5]["lines"].insert(1, earlier_prose)
+    assert assess_document_pages(pages)["missing_sections"] == ["主体"]

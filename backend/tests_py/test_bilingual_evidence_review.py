@@ -45,6 +45,38 @@ def test_genuine_keyword_concept_conflict_still_alarms():
     result,_=run_with(review)
     assert result['outcome']=='issues_found' and len(result['findings'])==1
 
+
+@pytest.mark.parametrize('real_difference', [False, True])
+def test_known_equivalent_keywords_override_format_and_word_order_only(real_difference):
+    left = ['自动化机器学习', '算法受控优化', '语言模型接口']
+    right = ['auto-mated machine learning', 'controlled algorithm optimization',
+             'language-model interfaces' if not real_difference else 'vision-model interfaces']
+    f = {'chinese_keywords': {'values': left}, 'english_keywords': {
+        'values': right, 'match_values': ['automated machine learning', *right[1:]]},
+        'locations': {}}
+    review = {
+        'outcome': 'inconsistent', 'summary': '拼写及语序存在差异。',
+        'pairs': [
+            {**pair(left[0], 'automated machine learning', False), 'reason': '换行连字符疑似造成拼写错误。'},
+            {**pair(left[1], right[1], False), 'reason': '语序侧重点不同，存在概念冲突。'},
+            {**pair(left[2], right[2], not real_difference), 'reason': '视觉模型与语言模型指不同模型。'},
+        ],
+        'missing_chinese': [], 'missing_english': [left[0]],
+    }
+    initial = {'outcome': 'inconsistent', 'summary': '初审', 'pairs': [pair(left[1], right[1])]}
+    with patch.object(lint, 'request_json', side_effect=[(initial, {}), (review, {})]):
+        result = lint._run_semantic_rule({}, f, 'bilingual_keywords_correspondence_check')
+    confirmed = result['params']['review']['pairs']
+    assert [(row['chinese'], row['english'], row['match']) for row in confirmed] == [
+        (left[0], right[0], True), (left[1], right[1], True), (left[2], right[2], not real_difference)]
+    assert result['params']['review']['missing_english'] == []
+    assert result['outcome'] == ('issues_found' if real_difference else 'passed')
+    if real_difference:
+        assert '视觉模型与语言模型' in result['findings'][0]['message']
+        assert '语序' not in result['findings'][0]['message']
+    else:
+        assert result['findings'] == []
+
 def test_missing_keyword_still_alarms():
     review={'outcome':'inconsistent','summary':'英文缺少不定跳路径对应项','pairs':[pair('图数据库','Graph Database')],
             'missing_chinese':['Recursive Path'],'missing_english':['不定跳路径']}

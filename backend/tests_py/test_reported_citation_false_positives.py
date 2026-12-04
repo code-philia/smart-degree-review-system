@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 import pymupdf
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from five_rule_detector import Line, detect_lines, detect_pdf
@@ -62,6 +63,26 @@ def test_fullwidth_bibliography_labels_and_citations_are_supported():
     assert [f['token'] for f in result['22']['findings']] == ['99']
     assert [f['token'] for f in result['24']['findings']] == ['2']
 
+@pytest.mark.parametrize('reference_page', [1, 2])
+def test_table_reference_column_remains_in_citation_scope(reference_page):
+    lines = [
+        line(1, '第1章 绪论', 50),
+        Line(1, '材料', (82, 150, 126, 162), 600, 800),
+        Line(1, '研究结果', (212, 150, 266, 162), 600, 800),
+        Line(1, '参考文献', (428, 152, 472, 164), 600, 800),
+        Line(1, '[3]', (441, 176, 459, 187), 600, 800),
+        Line(1, '[4]', (441, 196, 459, 207), 600, 800),
+        line(1, '参见文献[99]。', 240),
+        line(reference_page, '参考文献', 300),
+        line(reference_page, '[3] Author. First work.', 340),
+        line(reference_page, '[4] Author. Second work.', 370),
+        line(reference_page, '[5] Author. Unused work.', 400),
+    ]
+    result = detect_lines(lines, [22, 24])
+    assert result['22']['status'] == result['24']['status'] == 'completed'
+    assert [f['token'] for f in result['22']['findings']] == ['99']
+    assert [f['token'] for f in result['24']['findings']] == ['5']
+
 
 def test_native_citation_destination_recovers_bare_number_only(tmp_path):
     path = tmp_path / 'linked-citation.pdf'
@@ -86,9 +107,6 @@ def test_native_citation_destination_recovers_bare_number_only(tmp_path):
     result = detect_pdf(path, [22, 24])['rules']
     assert result['22']['findings'] == []
     assert [f['token'] for f in result['24']['findings']] == ['127']
-
-import pytest
-
 
 @pytest.mark.parametrize('left,right', [('[', ']'), ('［', '］')])
 @pytest.mark.parametrize('data', ['X{left}999{right}', 'F1-score 0.56{left}99{right}',

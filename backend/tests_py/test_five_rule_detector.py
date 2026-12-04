@@ -127,6 +127,36 @@ class FiveRuleDetectorTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual([finding['actual_page'] for finding in result['findings']], [1])
 
+    def test_rule_28_reads_terminal_dots_in_numbered_toc_headings(self):
+        headings = ['1. 绪论', '1.1. 研究背景', '1.1.1. 研究目标',
+                    '1.2．研究方法', '2． 结果', '2.1． 结果分析']
+        body = [item for page, heading in enumerate(headings, 1)
+                for item in (line(page + 4, heading, 90),
+                             line(page + 4, str(page), 728, 295))]
+        for wrong_page in (False, True):
+            with self.subTest(wrong_page=wrong_page):
+                contents = [line(2, '目 录', 40)]
+                for page, heading in enumerate(headings, 1):
+                    shown = 4 if wrong_page and page == 3 else page
+                    contents.append(line(2, f'{heading}........{shown}', 80 + page * 20))
+                result = detect_lines(contents + body, [28])['28']
+                self.assertEqual(result['status'], 'completed')
+                self.assertEqual([(f['token'], f['actual_page']) for f in result['findings']],
+                                 [('4', 3)] if wrong_page else [])
+
+    def test_rule_28_still_requires_five_entries_beside_lists_of_figures_and_tables(self):
+        contents = [line(2, '目 录', 40)]
+        body = []
+        for page in range(1, 5):
+            title = f'{page}. 章节{page}'
+            contents.append(line(2, f'{title}........{page}', 80 + page * 20))
+            body.append(line(page + 4, title, 90))
+        contents.extend(line(3, f'{kind}{page}.1 插图或表格........{page}', 80 + page * 20)
+                        for page, kind in enumerate('图图表表', 1))
+        result = detect_lines(contents + body, [28])['28']
+        self.assertEqual(result['status'], 'unsupported')
+        self.assertEqual(result['findings'], [])
+
     def test_missing_bibliography_is_unsupported_not_clean(self):
         result = detect_lines([line(1, '第1章 绪论'), line(1, '已有研究[1]')], [22, 24])
         self.assertEqual(result['22']['status'], 'unsupported')

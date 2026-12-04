@@ -117,6 +117,50 @@ def test_appendix_form_does_not_reclassify_a_real_thesis(tmp_path):
     assert build_paper(tmp_path / 'with-appendix.pdf')['nodes'][0]['kind'] == 'Paper'
 
 
+@pytest.mark.parametrize('title', [
+    '研究生学位论文开题报告',
+    '硕士学位论文开题答辩汇报',
+    'Graduate Thesis/Dissertation Proposal',
+])
+def test_proposal_cover_stops_admission_before_creating_paper_nodes(tmp_path, monkeypatch, title):
+    import paper_compiler.frontend as frontend
+    from scripts.check_paper_document import check_document
+    from test_paper_structure_compilation import thesis
+
+    path = tmp_path / 'proposal.pdf'
+    with pymupdf.open(thesis(tmp_path, missing='博士学位论文')) as doc:
+        page = doc.new_page(pno=0)
+        page.insert_text((80, 280), title, fontname='helv' if title.isascii() else 'china-s', fontsize=24)
+        doc.save(path)
+    constructed = []
+    monkeypatch.setattr(frontend, '_build_source_tree', lambda *args, **kwargs: constructed.append(True))
+    proof = check_document(path)
+    assert proof['reason_code'] == 'thesis_proposal_not_thesis'
+    assert proof['status'] == 'rejected'
+    assert proof['stage'] == 'identity'
+    assert proof['compiled'] is False
+    assert constructed == []
+
+
+@pytest.mark.parametrize('cover', [True, False])
+def test_proposal_topic_and_body_mentions_preserve_thesis_admission(tmp_path, cover):
+    from scripts.check_paper_document import check_document
+    from test_paper_structure_compilation import thesis
+
+    path = tmp_path / 'thesis-about-proposals.pdf'
+    with pymupdf.open(thesis(tmp_path, missing=None if cover else '博士学位论文')) as doc:
+        if cover:
+            doc[0].insert_text((120, 300), '开题报告', fontname='china-s', fontsize=22)
+        else:
+            doc[0].insert_text((65, 45), '高校学位论文开题报告质量研究', fontname='china-s', fontsize=22)
+        doc[-2].insert_text((80, 700), '开题答辩报告', fontname='china-s', fontsize=16)
+        doc.save(path)
+    proof = check_document(path)
+    assert proof['status'] == 'accepted'
+    assert proof['compiled'] is True
+    assert proof['structure']['profile'] == 'chinese-thesis'
+
+
 @pytest.mark.parametrize('kind', ['blank', 'scan', 'corrupt'])
 def test_unconfirmed_or_unreadable_documents_fail_closed(tmp_path, kind):
     path = pdf_with_text(tmp_path, '' if kind == 'blank' else 'Recommendation form', scanned_back=kind == 'scan')

@@ -38,10 +38,31 @@ _FORMULA_REFERENCE = re.compile(r'(?:公式[\s:：]*|(?<![公方模形范样类]
 _BARE_EN_FORMULA_REFERENCE = re.compile(r'\b(?:equations?|eqs?\.?)[\s:：]*(\d+(?:\s*[.．–—－−-]\s*\d+)+[a-z]?)(?!\w|[.．–—－−-]\s*\d|[–—－−-]\s*$)', re.I)
 _DISPLAY_FORMULA = re.compile(r'^[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]$', re.I)
 _DISPLAY_FORMULA_TAIL = re.compile(r'[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]\s*$', re.I)
+_FORMULA_VARIABLE = r'A-Za-z\u0370-\u03ff\U0001d400-\U0001d7ff'
+_FORMULA_LEFT_HAND_SIDE = re.compile(
+    rf'^[{_FORMULA_VARIABLE}][{_FORMULA_VARIABLE}\d_\u0300-\u036f]*'
+    r'\s*(?:\([^()]{0,30}\)\s*)?[=≈≡]')
+_FORMULA_MATH_SYNTAX = re.compile(
+    r'[\u0300-\u036f∑∫√−×÷\U0001d400-\U0001d7ff]|(?:\b\d+|\))\s*[+*/-]\s*(?:\w|\()')
+_FORMULA_PROSE = re.compile(r'[\u3400-\u9fff]|[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2}')
+_FORMULA_SOURCE_CITATION = r'[\[［][0-9,，\s–—－-]+[\]］]'
+_FORMULA_SOURCE_PAGE = re.compile(
+    rf'(?:所(?:引用|引)文献|(?:参考)?文献\s*{_FORMULA_SOURCE_CITATION}|'
+    rf'{_FORMULA_SOURCE_CITATION}\s*的\s*(?:(?:19|20)\d{{2}}\s*年\s*)?'
+    r'(?:作者稿|手稿|预印本|论文|文献))\s*'
+    r'第\s*\d{1,5}(?:\s*(?:[-–—－−]|至|到)\s*\d{1,5})?\s*页\s*[，,:：]?\s*$')
 _TOC_ENTRY = re.compile(r'^\s*(.+?)(?:(?:\.\s*){2,}|…{2,}|⋯{2,}|·{2,})[\s\u2060]*(\d{1,4})\s*$')
 _TOC_CHAPTER_PREFIX = re.compile(r'第\s*[一二三四五六七八九十百\d]+\s*章\s*')
-_TOC_HEADING = re.compile(r'^(?:第\s*[一二三四五六七八九十\d]+\s*章|[1-9]\d*(?:[.．]\d+)*(?=\s|[\u4e00-\u9fff])|chapter\s+[1-9]\d*|致谢|参考文献|附录|acknowledg(?:e)?ments?|references|bibliography|学术论文|科研成果|研究成果|攻读.{0,20}期间|发表.{0,12}论文|个人简历|作者简介|publications?|research\s+(?:outputs?|achievements?))', re.I)
+_TOC_SECTION_LEVELS = r'(?:[.．]\d+)*'
+_TOC_PAGE_CHAPTER = re.compile(
+    rf'^(?:第\s*(?:\d+|[一二三四五六七八九十]+)\s*章|\d+{_TOC_SECTION_LEVELS}(?:[.．](?=\s|[\u4e00-\u9fff])|\s))')
+_TOC_HEADING = re.compile(
+    rf'^(?:第\s*[一二三四五六七八九十\d]+\s*章|[1-9]\d*{_TOC_SECTION_LEVELS}[.．]?(?=\s|[\u4e00-\u9fff])'
+    r'|chapter\s+[1-9]\d*|致谢|参考文献|附录|acknowledg(?:e)?ments?|references|bibliography'
+    r'|学术论文|科研成果|研究成果|攻读.{0,20}期间|发表.{0,12}论文|个人简历|作者简介|publications?|research\s+(?:outputs?|achievements?))',
+    re.I)
 _REF_LABEL = re.compile(r'^\s*[\[［](\d+)[\]］]')
+_BIBLIOGRAPHY_HEADINGS = {'参考文献', 'references', 'bibliography'}
 _ACADEMIC_OUTPUT_HEADING = re.compile(
     r'^(?:学术论文和科研成果|学术论文|科研成果|研究成果|research(?:outputs?|achievements?)|攻读.{0,20}(?:期间|发表)|作者在学期间(?:取得的)?(?:学术|科研)成果|发表论文(?:和|与|及)参加科研情况说明|作者简介|个人简历)', re.I)
 _OUTPUT_LABEL = re.compile(r'^\s*(?:[•●▪◦*–—-]\s*)?[\[［]\d+[\]］]')
@@ -170,7 +191,7 @@ def _toc_pages(lines: list[Line], page_count: int) -> set[int]:
         entries = [_TOC_ENTRY.match(text) for text in texts]
         headings = [match.group(1).strip() for match in entries if match]
         headings_by_page[page] = headings
-        chapter_like = sum(bool(re.match(r'^(?:第\s*(?:\d+|[一二三四五六七八九十]+)\s*章|\d+(?:[.．]\d+)*\s+)', text)) for text in headings)
+        chapter_like = sum(bool(_TOC_PAGE_CHAPTER.match(text)) for text in headings)
         if len(headings) >= 3 and chapter_like >= 2:
             pages.add(page)
     if pages:
@@ -200,18 +221,27 @@ def _body_start(lines: list[Line], toc_pages: set[int]) -> int:
     return after_toc + 1
 
 
+def _bibliography_heading(page_lines: list[Line]) -> Line | None:
+    candidates = {line.bbox: line for line in page_lines
+                  if _heading(line.text) in _BIBLIOGRAPHY_HEADINGS}
+    if not candidates:
+        return None
+    # A body table can store its "References" column title as a separate PDF line.
+    # Compare the full visual row before treating that fragment as a section title.
+    return next((candidates[row.bbox] for row in _visual_rows(page_lines)
+                 if row.bbox in candidates and _heading(row.text) in _BIBLIOGRAPHY_HEADINGS), None)
+
+
 def _reference_start(lines: list[Line], body_start: int, page_count: int) -> int | None:
     by_page = defaultdict(list)
     for line in lines:
         by_page[line.page].append(line)
-    for line in lines:
-        if line.page < body_start:
+    for page, page_lines in by_page.items():
+        if page < body_start or _bibliography_heading(page_lines) is None:
             continue
-        if _heading(line.text) not in {'参考文献', 'references', 'bibliography'}:
-            continue
-        nearby = by_page[line.page] + by_page[line.page + 1]
+        nearby = page_lines + by_page.get(page + 1, [])
         if sum(bool(_REF_LABEL.match(item.text)) for item in nearby) >= 2:
-            return line.page
+            return page
     return None
 
 
@@ -282,12 +312,19 @@ def _formula_targets(number: str) -> list[str]:
 def _external_formula_reference(text: str, formula_start: int) -> bool:
     """Ignore a formula number explicitly attributed to another cited work."""
     clause = re.split(r'[。！？；;]', text[:formula_start])[-1]
-    attribution = re.search(
-        r'(?:参考)?文献\s*\[[0-9,，\s–—－-]+\]\s*'
-        r'(?:中|所|的|给出|提出)(?:[^。！？；;]{0,30})$', clause)
+    earlier = _formula_references(clause)
+    if earlier:
+        # An explicit list connector keeps the attributed source. A new
+        # calculation in the same sentence must establish its own scope.
+        continuation = clause[earlier[-1].end():]
+        if not re.fullmatch(r'\s*(?:以及|和|与|及|至|到|[、–—－−-])\s*', continuation):
+            clause = continuation
+    attribution = _FORMULA_SOURCE_PAGE.search(clause) or re.search(
+        rf'(?:参考)?文献\s*{_FORMULA_SOURCE_CITATION}\s*'
+        r'(?:中|所|的|给出|提出)[^。！？；;]{0,30}$', clause)
     if not attribution:
         return False
-    return not re.search(r'(?:本文|本研究|本论文|我们)(?:的|中|提出|使用)?$', attribution.group())
+    return not re.search(r'本文|本研究|本论文|我们', clause[attribution.start():])
 
 
 def _formula_references(text: str) -> list[re.Match]:
@@ -322,19 +359,20 @@ def _rule_18(body: list[Line]) -> dict:
             displayed.add(_formula_key(marker.group(1)))
             continue
         trailing = _DISPLAY_FORMULA_TAIL.search(content)
+        if not trailing:
+            continue
+        expression = content[:trailing.start()].rstrip()
         formula_like = line.bbox[0] > line.page_width * .45 or (
             line.bbox[0] > line.page_width * .25
-            and bool(re.search(r'[=+−×∙∑<>≤≥]', content[:trailing.start()] if trailing else '')))
-        if trailing and formula_like and line.bbox[2] > line.page_width * .7:
+            and bool(re.search(r'[=+−×∙∑<>≤≥]', expression)))
+        # PDF text extraction sometimes returns the entire display equation
+        # and the right-margin number on a single, wide text line.
+        wide_equation = (line.bbox[2] > line.page_width * .8
+                         and _FORMULA_LEFT_HAND_SIDE.match(expression)
+                         and _FORMULA_MATH_SYNTAX.search(expression)
+                         and not _FORMULA_PROSE.search(expression))
+        if (formula_like or wide_equation) and line.bbox[2] > line.page_width * .7:
             displayed.add(_formula_key(trailing.group(1)))
-    if not displayed:
-        has_reference = any(_formula_references(line.text) for line in body)
-        has_wrapped_reference = any(
-            _wrapped_formula_reference(body[index - 1], line)
-            for index, line in enumerate(body) if index)
-        if not has_reference and not has_wrapped_reference:
-            return _result()
-        return _result(reason='有公式引用，但未可靠识别独立公式编号')
     displayed_groups = {key[:-1] for key in displayed if key[-1].isalpha()}
     findings = []
     for index, line in enumerate(body):
@@ -358,6 +396,8 @@ def _rule_18(body: list[Line]) -> dict:
         for match, reference_context, formula_start, start, end in references:
             if _external_formula_reference(reference_context, formula_start):
                 continue
+            if not displayed:
+                return _result(reason='有公式引用，但未可靠识别独立公式编号')
             number = re.sub(r'\s+', '', match.group(1)).replace('．', '.')
             targets = _formula_targets(number)
             for target in targets:
@@ -373,10 +413,9 @@ def _reference_bounds(lines: list[Line], ref_start: int | None) -> tuple[int, in
     """Return only the bibliography, preserving every later section for citations."""
     if ref_start is None:
         return len(lines), len(lines)
-    start = next((i for i, line in enumerate(lines)
-                  if line.page == ref_start
-                  and _heading(line.text) in {'参考文献', 'references', 'bibliography'}),
-                 next((i for i, line in enumerate(lines) if line.page >= ref_start), len(lines)))
+    heading = _bibliography_heading([line for line in lines if line.page == ref_start])
+    start = (lines.index(heading) if heading is not None else
+             next((i for i, line in enumerate(lines) if line.page >= ref_start), len(lines)))
     end = next((i for i in range(start + 1, len(lines))
                 if re.match(r'^(?:致谢|附录|acknowledg(?:e)?ments?|appendix)',
                             _heading(lines[i].text), re.I)
@@ -425,7 +464,7 @@ def _references(lines: list[Line], ref_start: int | None) -> list[tuple[int, Lin
     def meaningful(line: Line) -> bool:
         text = _REF_LABEL.sub('', line.text, count=1).strip()
         heading = _heading(text)
-        if heading in {'参考文献', 'references', 'bibliography'}:
+        if heading in _BIBLIOGRAPHY_HEADINGS:
             return False
         if re.fullmatch(r'[^\W\d_]{2,}大学.*学位论文', heading):
             return False  # running university header

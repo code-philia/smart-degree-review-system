@@ -100,3 +100,16 @@ def test_semantic_prompt_keeps_the_actual_hyphenated_keyword(first,second,expect
     prompt=prompt_for('bilingual_keywords_correspondence_check',f)
     assert expected in prompt
     assert json.dumps(f['english_keywords']['values'],ensure_ascii=False) in prompt
+
+
+def test_keyword_prompt_uses_pdf_wrap_metadata_without_changing_source_terms():
+    f = facts(page(0, [
+        ('关键词：自动化机器学习；语言模型接口', [80, 200, 500, 212]),
+        ('Keywords: auto-', [80, 300, 550, 312]),
+        ('mated machine learning; language-model interfaces', [80, 324, 550, 336]),
+    ]))
+    prompt = prompt_for('bilingual_keywords_correspondence_check', f)
+    assert f['english_keywords']['values'] == ['auto-mated machine learning', 'language-model interfaces']
+    assert f['english_keywords']['match_values'] == ['automated machine learning', 'language-model interfaces']
+    assert json.dumps(f['english_keywords']['match_values'], ensure_ascii=False) in prompt
+    assert json.dumps(f['english_keywords']['values'], ensure_ascii=False) in prompt
