@@ -57,6 +57,8 @@ _FORMULA_MATH_SYNTAX = re.compile(
     r'[\u0300-\u036f∑∫√−×÷\U0001d400-\U0001d7ff]|(?:\b\d+|\))\s*[+*/-]\s*(?:\w|\()')
 _FORMULA_RATIO = re.compile(rf'[{_FORMULA_VARIABLE}\d)]\s*/\s*[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_PROSE = re.compile(r'[\u3400-\u9fff]|[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2}')
+_FORMULA_WRAP_OPERATORS = '+−-×*/⋅·'
+_FORMULA_TERM_START = re.compile(rf'^[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_SOURCE_CITATION = r'[\[［][0-9,，\s–—－-]+[\]］]'
 _FORMULA_SOURCE_PAGE = re.compile(
     rf'(?:所(?:引用|引)文献|(?:参考)?文献\s*{_FORMULA_SOURCE_CITATION}|'
@@ -379,9 +381,38 @@ def _wrapped_formula_reference(previous: Line, current: Line) -> tuple[re.Match,
     return None
 
 
+def _formula_base_text(line: Line, end: int | None = None) -> str:
+    text = line.text[:end]
+    base_size = max((size for start, _, size in line.span_sizes if start < len(text)), default=0)
+    parts, cursor = [], 0
+    for start, stop, size in line.span_sizes:
+        if start < len(text) and size <= base_size * .8:
+            parts.append(text[cursor:start])
+            cursor = stop
+    return (''.join(parts) + text[cursor:]).strip()
+
+
+def _wrapped_display_equation(previous: Line, line: Line, label_start: int) -> bool:
+    gap = line.bbox[1] - previous.bbox[3]
+    line_height = max(previous.bbox[3] - previous.bbox[1], line.bbox[3] - line.bbox[1])
+    if (previous.page != line.page or line.bbox[2] <= line.page_width * .8
+            or abs(previous.bbox[0] - line.bbox[0]) > line.page_width * .15
+            or not 0 <= gap <= line_height):
+        return False
+    # A native font-size change can identify subscript labels even when they use Han text.
+    first = _formula_base_text(previous)
+    continuation = _formula_base_text(line, label_start)
+    suffix = continuation.lstrip(_FORMULA_WRAP_OPERATORS).lstrip()
+    return bool(first and continuation
+                and (first[-1] in _FORMULA_WRAP_OPERATORS or continuation[0] in _FORMULA_WRAP_OPERATORS)
+                and _FORMULA_LEFT_HAND_SIDE.match(first) and _FORMULA_TERM_START.match(suffix)
+                and not _FORMULA_PROSE.search(first) and not _FORMULA_PROSE.search(suffix)
+                and (_FORMULA_MATH_SYNTAX.search(suffix) or _FORMULA_RATIO.search(suffix)))
+
+
 def _rule_18(body: list[Line]) -> dict:
     displayed = set()
-    for line in body:
+    for index, line in enumerate(body):
         content = line.text.strip()
         marker = _DISPLAY_FORMULA.match(content)
         if marker and (line.bbox[0] > line.page_width * .55
@@ -409,6 +440,9 @@ def _rule_18(body: list[Line]) -> dict:
                              and equation_expression
                              and (_FORMULA_MATH_SYNTAX.search(expression) or _FORMULA_RATIO.search(expression)))
         if centered_equation or wide_equation or (formula_like and x1 > line.page_width * .7):
+            displayed.add(_formula_key(trailing.group(1)))
+        elif index and _wrapped_display_equation(
+                body[index - 1], line, len(line.text) - len(line.text.lstrip()) + trailing.start()):
             displayed.add(_formula_key(trailing.group(1)))
     displayed_groups = {key[:-1] for key in displayed if key[-1].isalpha()}
     findings = []

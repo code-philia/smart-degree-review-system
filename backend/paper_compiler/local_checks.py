@@ -511,12 +511,54 @@ def punctuation_literals(text):
     return ranges
 
 
+def _native_math_terminal_glyph(source, offset, page, equation_number, relation):
+    """Recognize a math-font glyph extracted as a dot after a raised CJK label."""
+    chars = source.get('chars', [])
+    glyph = next((char for char in chars if char.get('start') == offset and char.get('text') == '.'), None)
+    if glyph is None or 'math' not in glyph.get('font', '').casefold() or not glyph.get('size'):
+        return False
+    x0, y0, x1, y1 = glyph['bbox']
+    size = glyph['size']
+    labels = [char for char in chars if char['end'] <= offset and char['text'].strip()]
+    if not labels or any(char['size'] > size * .85 or char['bbox'][1] >= y0 for char in labels):
+        return False
+    if not 0 <= x0 - labels[-1]['bbox'][2] <= size:
+        return False
+
+    def overlaps(box):
+        return min(y1, box[3]) - max(y0, box[1]) >= (y1 - y0) * .5
+
+    numbered = False
+    math_chars = []
+    for line in page['lines']:
+        if not overlaps(line['bbox']):
+            continue
+        if line.get('block_id') == source.get('block_id') and equation_number.fullmatch(line['text'].strip()):
+            opening = next((char for char in line.get('chars', []) if char['text'].strip()), None)
+            numbered |= bool(opening and opening['bbox'][0] >= max(x1, page['width'] * .72))
+        math_chars.extend(char for char in line.get('chars', []) if char['text'].strip()
+                          and char['font'] == glyph['font'] and char['bbox'][2] <= x0 and overlaps(char['bbox']))
+    if not numbered:
+        return False
+    frontier = x0
+    for char in sorted(math_chars, key=lambda item: -item['bbox'][2]):
+        left, _, right, _ = char['bbox']
+        # A superscript label can occupy the space between baseline glyphs.
+        if frontier - right > size * 2:
+            break
+        frontier = min(frontier, left)
+        if relation.fullmatch(char['text']):
+            return True
+    return False
+
+
 def _display_math_periods(ir):
     """Only proven native display-math terminal dots, never whole paragraphs."""
     pages = {p['page_index']: p for p in ir['layout']['pages']}
     native = {(p['page_index'], line['id']): line for p in pages.values()
               for line in p.get('lines', []) if line.get('id')}
     by_page = {}
+    source_offsets = {}
     for node in ir['nodes']:
         if not node['text'] or node['kind'] not in {'Paragraph', 'Equation', 'MathExpression'}:
             continue
@@ -528,8 +570,13 @@ def _display_math_periods(ir):
             if (not text.strip() or len(text.strip().splitlines()) != 1
                     or 'bbox' not in span or span['bbox'][3] <= span['bbox'][1]):
                 continue
+            offset = text.rfind('.')
+            dot = start + offset
             by_page.setdefault(span['page_index'], []).append((span['bbox'], text.strip(), node['id'],
-                start + text.rfind('.'), span.get('line_id', '').rsplit('-l', 1)[0]))
+                dot, span.get('line_id', '').rsplit('-l', 1)[0]))
+            if offset >= 0:
+                source_offsets[node['id'], dot] = (native[span['page_index'], span['line_id']],
+                                                    span.get('text_offsets', (0,))[0] + offset)
     relation = re.compile(r'[=≡∼≈≤≥]')
     math_prefix = re.compile(r'^[\U0001d400-\U0001d7ffα-ωΑ-Ω]|^[A-Za-z]\s*[=≡∼≈≤≥]')
     operand = r'(?:[\u3400-\u9fff]{1,12}|[A-Za-zα-ωΑ-Ω\U0001d400-\U0001d7ff]{1,12})'
@@ -561,6 +608,10 @@ def _display_math_periods(ir):
             # A piecewise condition needs its numeric branch on the left and
             # an equation relation, not a neighboring column's numbered formula.
             condition = re.fullmatch(r'[\u3400-\u9fff\s]{1,12}[.]', text)
+            if condition and _native_math_terminal_glyph(
+                    *source_offsets[node_id, dot], pages[page], equation_number, relation):
+                result.add((node_id, dot))
+                continue
             if tags and condition and branch and left_relation:
                 result.add((node_id, dot))
                 continue

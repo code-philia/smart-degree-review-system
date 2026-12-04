@@ -49,6 +49,24 @@ class RealPaperRegressionTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual([item['token'] for item in result['findings']], ['2-9'])
 
+    def test_wrapped_display_equation_with_native_chinese_subscripts_counts_as_a_target(self):
+        def equation_row(text, bbox, subscript):
+            start = text.index(subscript)
+            end = start + len(subscript)
+            return Line(1, text, bbox, 600, 800,
+                        ((0, start, 12), (start, end, 8.4), (end, len(text), 12)))
+
+        lines = [line(1, '第4章 方法', 60),
+                 line(1, '依据公式(4-6)计算，另见公式(4-9)。', 120),
+                 line(1, '(4-1)', 150, 490),
+                 equation_row('Q(t) = bD组别 +', (145, 193, 512, 210), '组别'),
+                 equation_row('cD变化 × u + v（4-6）', (110, 224, 561, 241), '变化'),
+                 equation_row('Q(t) = kD组别 +', (145, 330, 512, 347), '组别'),
+                 Line(1, 'cD是正文 × u（4-9）', (110, 360, 561, 377), 600, 800)]
+        result = detect_lines(lines, [18])['18']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['token'] for item in result['findings']], ['4-9'])
+
     def test_malformed_numeric_bracket_does_not_crash_detection(self):
         lines = [line(1, '第1章 绪论', 60),
                  line(1, '范围[1-3-5]不是文献引用，已有研究[1]。', 100),

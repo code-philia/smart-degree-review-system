@@ -45,6 +45,39 @@ def findings(ir):
 
 
 class DisplayMathPeriodScopeTests(unittest.TestCase):
+    def fragmented_math_glyph(self, *, label_size=8, tag_box=(490, 198, 517, 211),
+                              relation='𝑥=𝑦−', glyph_font='CambriaMath'):
+        ir = native_ir([
+            (relation, [202, 198, 253, 212], 7),
+            ('𝑧+𝑣', [275, 198, 344, 212], 8),
+            ('上界.', [345, 195, 368, 212], 9),
+            ('       （5-2）', [369, 198, 517, 212], 9),
+            ('正文确实用了英文句号.', [78, 228, 249, 241], 10),
+        ])
+        left, middle, tail, tag, _ = ir['layout']['pages'][0]['lines']
+        for line in (left, middle):
+            x0, y0, x1, y1 = line['bbox']
+            step = (x1 - x0) / len(line['text'])
+            line['chars'] = [{'text': char, 'start': i, 'end': i + 1, 'size': 12,
+                              'font': 'CambriaMath', 'bbox': [x0 + i * step, y0, x0 + (i + 1) * step, y1]}
+                             for i, char in enumerate(line['text'])]
+        tail['chars'] = [
+            {'text': char, 'start': i, 'end': i + 1, 'size': label_size, 'font': 'SimSun',
+             'bbox': [345 + i * 8, 195, 353 + i * 8, 195 + label_size]} for i, char in enumerate('上界')
+        ] + [{'text': '.', 'start': 2, 'end': 3, 'size': 12, 'font': glyph_font, 'bbox': [362, 198, 368, 212]}]
+        tag['chars'] = [{'text': '（', 'start': 7, 'end': 8, 'size': 12, 'font': 'SimSun', 'bbox': tag_box}]
+        return ir
+
+    def test_math_font_period_mapping_with_superscript_and_native_equation_tag(self):
+        ir = self.fragmented_math_glyph()
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [228])
+
+    def test_prose_period_cannot_borrow_a_neighboring_formula(self):
+        for evidence in ({'label_size': 12}, {'tag_box': (388, 198, 415, 211)},
+                         {'relation': '仅作说明'}, {'glyph_font': 'TimesNewRoman'}):
+            with self.subTest(evidence=evidence):
+                self.assertEqual(len(findings(self.fragmented_math_glyph(**evidence))), 2)
+
     def test_centered_full_prose_without_comma_is_not_an_infix_expression(self):
         ir = native_ir([
             ('采用x−y计算本轮结果并执行下一轮更新.', [190, 200, 405, 213], 2),
