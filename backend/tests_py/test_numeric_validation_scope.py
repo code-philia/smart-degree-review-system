@@ -92,3 +92,96 @@ def test_no_gray_bound_coverage_without_verified_strict_same_claim_entailment(de
     else:
         span['text'] = declaration['text'] = claim.replace('≤', '约')
     assert not entailed_gray_bound_offsets(declaration, span)
+
+
+
+@pytest.mark.parametrize('source', [
+    '采用旋转平台经5 次正反\n向回位，平面在0°姿态下的Z向偏差和90°姿态下的X向偏差均不超过0.01 mm。',
+    '试件经过8次往复复位，机构于−15°倾角下与+45°倾角条件下的定位精度不超过0.01 mm。',
+])
+def test_repositioning_cycles_and_attitude_are_setup_but_error_still_requires_coverage(source):
+    from numeric_consistency import _uncovered_structure_candidates, abstract_spans, numeric_candidates
+    candidates, _ = numeric_candidates(source)
+
+    roles = validation_scope_tokens(source)
+    assert len(roles) == 3
+    assert {role for role in roles.values()} == {'setup'}
+    assert all(row.get('condition_kind') == 'validation_setup' for row in candidates[:-1])
+    context = {'abstract': source, 'abstract_spans': abstract_spans(source), 'numeric_candidates': candidates}
+    assert _uncovered_structure_candidates([], context) == [
+        {'abstract_span_id': 'a1', 'value': '0.01'},
+    ]
+
+
+@pytest.mark.parametrize('source', [
+    '测得转台的最大姿态角为90°，重复定位误差为0.01 mm。',
+    '试件经5次往复复位后发生失效，记录了失效循环次数。',
+    '装置发生故障前总共复位5次，最终俯仰偏差为0.01°。',
+    '角度从0°变化到90°，负载为8 N。',
+])
+def test_observed_angles_and_failure_cycle_counts_are_not_setup(source):
+    assert validation_scope_tokens(source) == {}
+
+
+
+def test_angular_measurements_and_elapsed_minutes_keep_native_units_and_coverage():
+    from numeric_consistency import _uncovered_structure_candidates, abstract_spans, numeric_candidates
+    abstract = ('承载环带的拟合倾角为0.482″，加强基座为0.337角秒。'
+                '工步串行累\n计135.104 min，单台最长24.5 min。'
+                '合并光路的累计数据采集用时约20 min。')
+    candidates, _ = numeric_candidates(abstract)
+
+    assert [(item['value'], item.get('unit'), item.get('role')) for item in candidates] == [
+        ('0.482', '″', None), ('0.337', '″', None), ('135.104', 'min', None),
+        ('24.5', 'min', None), ('20', 'min', None),
+    ]
+    context = {'abstract': abstract, 'abstract_spans': abstract_spans(abstract), 'numeric_candidates': candidates}
+    assert {(row['value'], row['unit']) for row in _uncovered_structure_candidates([], context)} == {
+        ('0.482', '″'), ('0.337', '″'), ('135.104', 'min'), ('24.5', 'min'), ('20', 'min'),
+    }
+
+
+def test_native_unit_recognition_does_not_read_minutes_inside_a_code_name():
+    from numeric_consistency import numeric_candidates
+    candidates, _ = numeric_candidates('将8 minimum作为该依赖的名称。')
+    assert candidates == []
+
+
+
+@pytest.mark.parametrize(('abstract', 'comparison', 'expected'), [
+    ('工步串行累\n计135.104 min，单台最长24.5 min。', None, 'absolute'),
+    ('数据采集用时约24.5 min。', None, 'absolute'),
+    ('相比基准的数据采集用时缩短24.5 min。', None, None),
+    ('试验数据采集用时比基准少24.5 min。', None, None),
+    ('工步单台最长24.5 min。', 'relative', 'relative'),
+    ('实验开始前静置24.5 min，随后测量误差。', None, None),
+])
+def test_missing_minutes_comparison_is_completed_only_for_a_source_bound_elapsed_duration(
+        abstract, comparison, expected):
+    from numeric_consistency import abstract_spans, numeric_candidates, resolve_structure
+    spans = abstract_spans(abstract)
+    candidates, _ = numeric_candidates(abstract)
+    declaration = {'id': 'd1', 'abstract_span_id': spans[0]['id'],
+                   'number': '24.5', 'unit': 'min', 'metric': '时间', 'condition': ''}
+    if comparison is not None:
+        declaration['comparison'] = comparison
+    context = {'abstract': abstract, 'abstract_spans': spans, 'numeric_candidates': candidates}
+    row, = resolve_structure({'declarations': [declaration]}, context, {})['declarations']
+    assert row.get('comparison') == expected
+
+
+
+@pytest.mark.parametrize('extra_measurement', ['', '实测最大姿态偏差为2°。'])
+def test_final_structure_contract_excludes_only_pose_settings_from_native_measurements(extra_measurement):
+    import numeric_consistency as numeric
+    from test_numeric_source_contract import source_structure
+
+    abstract = '本文提出融合模型。在0°姿态下及90°姿态下，准确率92.5%。' + extra_measurement
+    _, model, context, structure = source_structure(abstract)
+    resolved = numeric.resolve_structure(structure, context, model)
+
+    if extra_measurement:
+        with pytest.raises(numeric.ContractError, match='missing abstract physical quantity declarations: a3=2 °'):
+            numeric.validate_structure(resolved, context, model)
+    else:
+        assert numeric.validate_structure(resolved, context, model)

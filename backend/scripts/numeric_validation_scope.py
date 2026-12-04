@@ -18,6 +18,13 @@ _RENDER_FRAMES = re.compile(
 _BLIND_SAMPLE = re.compile(rf'(?P<count>{_COUNT})\s*例\s*双盲人工语义抽检\s*评定一致率')
 _STUDY_POPULATION = re.compile(
     rf'在\s*(?P<count>{_COUNT})\s*人次(?:\s*[（(][^（）()。；;]{{1,100}}[）)])?\s*中实施(?:了)?(?P<study>{_STUDY})')
+_REPOSITIONING_TRIAL = re.compile(
+    rf'(?:经(?:过)?|进行(?:了)?|完成(?:了)?)\s*(?P<count>{_COUNT})\s*次\s*'
+    r'(?:正\s*反\s*向|往\s*复|双\s*向|重\s*复)\s*(?:回\s*位|复\s*位|回\s*零|定\s*位)\s*[,，]\s*'
+    r'(?=[^。；;！？]{0,100}?(?:偏\s*差|误\s*差|精\s*度|位\s*移|重\s*复\s*性))')
+_ANGULAR_TEST_POSE = re.compile(
+    rf'(?:在|于|和|与|及|、)\s*[+\-−]?\s*(?P<count>{_DECIMAL})\s*°\s*'
+    r'(?:姿\s*态|方\s*位\s*角?|倾\s*角|俯\s*仰\s*角)\s*(?:条\s*件\s*)?下')
 _GRAY_METRIC = r'RGB\s*(?:均方根误差|RMSE)'
 _GRAY_BOUNDS = re.compile(
     rf'{_GRAY_METRIC}\s*(?:均)?\s*(?:低于|小于|<)\s*(?P<coarse>{_DECIMAL})\s*(?:个\s*)?灰度级'
@@ -38,7 +45,7 @@ def validation_scope_tokens(source):
         for pattern in _ARCHIVE_COUNTS:
             for match in pattern.finditer(source, *frame.span('inputs')):
                 roles[match.span('count')] = 'setup'
-    for pattern in (_RENDER_FRAMES, _BLIND_SAMPLE, _STUDY_POPULATION):
+    for pattern in (_RENDER_FRAMES, _BLIND_SAMPLE, _STUDY_POPULATION, _REPOSITIONING_TRIAL, _ANGULAR_TEST_POSE):
         for match in pattern.finditer(source):
             roles[match.span('count')] = 'setup'
     return roles

@@ -431,7 +431,7 @@ def test_native_scope_recovery_keeps_an_omitted_scientific_claim_incomplete():
     assert result['execution_status'] == 'completed' and result['outcome'] == 'inconclusive'
     assert result['params']['coverage']['complete'] is False
     assert result['params']['incomplete_coverage']['uncovered_candidates'] == [
-        {'abstract_span_id': 'a3', 'value': '1260'}]
+        {'abstract_span_id': 'a3', 'value': '1260', 'unit': 'nm'}]
     assert len(result['findings']) == 1 and result['findings'][0]['severity'] == 'warning'
 
 
