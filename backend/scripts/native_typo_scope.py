@@ -30,6 +30,11 @@ _ADMIN_TITLE = re.compile(
     re.I,
 )
 _CHAPTER_TITLE = re.compile(r"^(?:第[一二三四五六七八九十百\d]+章\s*\S|Chapter\s+\d+\b|\d+(?:\.\d+)*\s+\S)", re.I)
+_OBJECT_REFERENCE_PROSE = re.compile(
+    r"^[图表]\s*[A-Za-z]?\d+(?:\s*[.．\-–—]\s*\d+)*\s*"
+    r"(?:中(?:的|所列|可见)|所示|显示|列出|给出|表明|说明|展示)"
+    r"[^。！？\n]{8,}[。！？]"
+)
 
 
 def _rect(value):
@@ -66,6 +71,7 @@ def _body_nodes(ir):
     nodes = {node.get("id"): node for node in ir.get("nodes", []) if isinstance(node, dict)}
     bodies = [node for node in nodes.values() if node.get("kind") == "Body"]
     eligible, seen = set(), set()
+    reference_prose = set()
 
     def walk(node_id):
         if node_id in seen:
@@ -74,12 +80,15 @@ def _body_nodes(ir):
         node = nodes.get(node_id, {})
         if node.get("kind") in {"Paragraph", "Heading"}:
             eligible.add(node_id)
+        elif node.get("kind") == "Caption" and _OBJECT_REFERENCE_PROSE.match((node.get("text") or "").strip()):
+            eligible.add(node_id)
+            reference_prose.add(node_id)
         for child in node.get("children", []) or []:
             walk(child)
 
     for body in bodies:
         walk(body.get("id"))
-    return nodes, eligible
+    return nodes, eligible, reference_prose
 
 
 def _line_status(page, text, box):
@@ -182,7 +191,7 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
     Missing files/provenance fail closed. No filename/content allowlists exist.
     """
     cloned = deepcopy(ir)
-    nodes, body_ids = _body_nodes(ir)
+    nodes, body_ids, reference_prose = _body_nodes(ir)
     try:
         if not pdf:
             raise ValueError('native PDF source is unavailable')
@@ -222,6 +231,9 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
         if node.get("id") not in body_ids:
             node["text"], node["provenance"] = "", []
             continue
+        if node["id"] in reference_prose:
+            node["kind"] = "Paragraph"
+            node["_typo_reference_prose"] = True
         groups, current = [], []
         sources = node.get("provenance") or []
         if not sources:

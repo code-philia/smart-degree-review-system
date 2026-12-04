@@ -71,6 +71,42 @@ def wrapped_native_ir(tmp_path, lines):
     return _build_source_tree(path, include_citations=False)
 
 
+@pytest.mark.parametrize(('line_start', 'suggestion', 'expected'), [
+    ('作', '动', []),
+    ('做', '作', ['作']),
+])
+def test_typo_reads_a_wrapped_word_after_a_body_reference_misclassified_as_a_caption(
+        tmp_path, monkeypatch, line_start, suggestion, expected):
+    previous = '表3-2 中的监测条件同时检查采样频次和复核阈值是否符合标准。动'
+    quote = f'{line_start}序列匹配率根据采集数据与参考记录的实际重合情况分别计算并汇总。'
+    caption = '表3-3 监测数据汇总'
+    ir = wrapped_native_ir(tmp_path, [previous, quote, caption])
+    assert any(node['kind'] == 'Caption' and '监测条件' in node['text'] for node in ir['nodes'])
+    discovery = []
+
+    def respond(messages, *, response_contract):
+        usage = {'input_tokens': 1, 'output_tokens': 1}
+        reason = f'原文中的“{line_start}”应为“{suggestion}”，构成“动作序列匹配率”。'
+        if response_contract == 'typo-review':
+            return {'accepted': True, 'reason': reason}, usage
+        discovery.append(messages[0]['content'])
+        return {'errors': [{'original': line_start, 'corrected': suggestion, 'context': quote,
+                            'reason': reason}]}, usage
+
+    monkeypatch.setattr(lint, 'request_json', respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert any(previous + quote in prompt for prompt in discovery)
+    assert all(caption not in prompt for prompt in discovery)
+    assert result['execution_status'] == 'completed'
+    assert [finding['suggestion'] for finding in result['findings']] == expected
+
+
+def test_a_claimed_full_word_must_be_produced_at_the_reported_glyph():
+    reason = '“作”应为“动”，构成“动作序列”。'
+    assert not lint.typo_reason_matches_replacement(reason, '动作序列', 1, '动')
+    assert lint.typo_reason_matches_replacement(reason, '作作序列', 0, '动')
+
+
 @pytest.mark.parametrize('path', ['direct', 'timeout_recovery', 'chunk_boundary', 'field_repair'])
 def test_verifier_reads_across_native_pdf_wrap_for_short_model_quote(tmp_path, monkeypatch, path):
     previous = '先记录现有资料。然后仔细核验。完成从行动协'

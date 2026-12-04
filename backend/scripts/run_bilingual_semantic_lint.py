@@ -827,7 +827,8 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
     def is_layout_continuation(left: dict[str, Any], right: dict[str, Any]) -> bool:
         left_text = str(left.get("text") or "").strip()
         right_text = str(right.get("text") or "").strip()
-        if left.get("kind") != "Heading" or right.get("kind") != "Paragraph":
+        reference_prose = left.get("_typo_reference_prose")
+        if (left.get("kind") != "Heading" and not reference_prose) or right.get("kind") != "Paragraph":
             return False
         if len(left_text) < 20 or not left_text or not right_text:
             return False
@@ -835,20 +836,25 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
             return False
         if re.search(r"[。！？；.!?;：:]$", left_text):
             return False
-        if not re.search(r"[，、：,:]", left_text):
+        if not reference_prose and not re.search(r"[，、：,:]", left_text):
             return False
         left_source = source_box(left, False)
         right_source = source_box(right, True)
         if not left_source or not right_source or left_source[0] != right_source[0]:
             return False
         gap = right_source[1][1] - left_source[1][3]
+        if reference_prose:
+            left_box, right_box = left_source[1], right_source[1]
+            line_height = min(left_box[3] - left_box[1], right_box[3] - right_box[1])
+            return (0 <= gap <= line_height and -2.5 * line_height <= right_box[0] - left_box[0] <= .35 * line_height
+                    and abs(left_box[2] - right_box[2]) <= line_height)
         return 0 <= gap <= 12
 
     ordered: list[dict[str, Any]] = []
     index = 0
     while index < len(candidates):
         node = candidates[index]
-        if node.get("kind") == "Heading" and index + 1 < len(candidates):
+        if (node.get("kind") == "Heading" or node.get("_typo_reference_prose")) and index + 1 < len(candidates):
             following = candidates[index + 1]
             if is_layout_continuation(node, following):
                 following["_join_previous_layout_node"] = True

@@ -12,11 +12,15 @@ _HAN_PAIR = re.compile(r'(?=([\u3400-\u9fff]{2}))')
 _CLAIMED_CORRECTION_WORD = re.compile(
     r'应(?:该)?(?:改为|写为|写作|为|是)\s*[“「『"]([\u3400-\u9fff]{2,24})[”」』"]'
     r'\s*的\s*[“「『"]([\u3400-\u9fff])[”」』"]')
+_CLAIMED_RESULT_WORD = re.compile(
+    r'(?:^|[，,；;])\s*(?:(?:从而|即可|可以)\s*)?构成\s*[“「『"]([\u3400-\u9fff]{2,24})[”」』"]')
 
 
 def typo_reason_matches_replacement(reason: str, context: str, offset: int, corrected: str) -> bool:
     """Verify explicit claims that a replacement produces a specified word."""
-    for word, claimed_char in _CLAIMED_CORRECTION_WORD.findall(reason):
+    claims = _CLAIMED_CORRECTION_WORD.findall(reason)
+    claims.extend((word, corrected) for word in _CLAIMED_RESULT_WORD.findall(reason))
+    for word, claimed_char in claims:
         replacement = context[:offset] + corrected + context[offset + 1:]
         if claimed_char != corrected or not any(
             char == corrected and offset >= index and replacement.startswith(word, offset - index)
