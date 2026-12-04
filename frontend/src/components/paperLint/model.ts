@@ -2,6 +2,7 @@ import type { PaperLintFinding, PaperLintResult, PaperLintRuleRun } from '../../
 import { semanticCoverageMessage, visiblePaperLintResult } from '../../../../shared/paper-lint-presentation.mjs';
 import { numericDisplayFindings as sharedNumericDisplayFindings, displayedReportSummary, executionWarningFeedbackTargets, isGenericExecutionWarning, chapterPrerequisiteSuggestion, referenceResourcesUnavailable, referenceResourceMessage, referenceInfoFindings } from '../../../../shared/paper-lint-presentation.mjs';
 export { referenceResourcesUnavailable } from '../../../../shared/paper-lint-presentation.mjs';
+export { documentCheckTitle } from '../../../../shared/paper-lint-presentation.mjs';
 
 export type PaperLintFindingItem = {
   key: string;
@@ -37,7 +38,6 @@ export type RuleExecutionWarning = {
 };
 const numericRule = 'abstract_numeric_consistency_check';
 export const documentCheckId = 'document_type_check';
-export const documentCheckTitle = '论文编译校验';
 export function isDocumentBlocked(runs: PaperLintRuleRun[]): boolean {
   return runs.some(run => run.rule_id === documentCheckId);
 }

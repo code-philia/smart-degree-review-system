@@ -7,14 +7,14 @@ import statistics
 
 import pymupdf
 
+from . import structure as source_structure
 from .citations import attach_citations
 from .contracts import SCHEMA_VERSION, MODEL_VERSION, validate_ir
 from .llm import ModelError
 from .document_admission import assert_paper_pages
-from .structure import _contents_page
+from .structure import _contents_page, is_bibliography_heading, unnumbered_section_title
 
 FRONTEND_VERSION='pdf-source-frontend/1.7'
-BIB_HEADING=re.compile(r'^(?:参考文献|參考文獻|References|Bibliography)\s*$',re.I)
 ENTRY=re.compile(r'^\s*(?:[\[［](\d{1,4})[\]］]|(\d{1,4})[.、．])\s*')
 NUMBERED_HEADING=re.compile(r'^(?:(第[一二三四五六七八九十百\d]+章)\s*|((?:\d+\.)*\d+)\s+)(\S.{0,65})$')
 ENGLISH_CHAPTER=re.compile(r'^Chapter\s+\d+(?:\s*[:：]\s*|[.．](?!\d)\s*|\s+)\S.{0,65}$',re.I)
@@ -152,9 +152,6 @@ def _corroborates_unmapped_heading(label, page, following, page_count):
     return False
 
 
-def _is_bibliography_heading(text):
-    return bool(BIB_HEADING.fullmatch(text.strip()) or re.sub(r'\s+','',text) in {'参考文献','參考文獻'})
-
 def _bibliography_heading_parts(pages):
     """Retain exact source fragments when a PDF splits one heading horizontally."""
     headings={}
@@ -169,7 +166,7 @@ def _bibliography_heading_parts(pages):
                         following['bbox'][0]-last['bbox'][2]>line['font_size']*3):
                     break
                 parts.append(following)
-            if _is_bibliography_heading(''.join(part['text'] for part in parts)):
+            if is_bibliography_heading(''.join(part['text'] for part in parts)):
                 headings[line['id']]=[(page,part) for part in parts]
     return headings
 
@@ -225,11 +222,14 @@ def _bibliography_heading(pages,client,*,observations=None,heading_parts=None):
     candidates.sort(key=lambda c:(c['first_numeric_key']==1,c['first_numeric_key'] is not None,c['font_size'],c['page_index']),reverse=True)
     return candidates[0]['id'],'structural_candidate_unverified'
 
+def _is_back_matter_heading(text):
+    return BACK_HEADING.fullmatch(re.sub(r'\s+', '', unnumbered_section_title(text)))
+
+
 def _back_matter_headings(pages, normal):
     """Find independent source headings, including horizontally split PDF glyphs."""
     content_sizes = [line['font_size'] for page in pages for line in page['lines']
-        if not _is_bibliography_heading(line['text']) and
-        not BACK_HEADING.fullmatch(re.sub(r'\s+', '', line['text']))]
+        if not is_bibliography_heading(line['text']) and not _is_back_matter_heading(line['text'])]
     normal = min(normal, statistics.median(content_sizes)) if content_sizes else normal
     headings = {}
     for page in pages:
@@ -246,7 +246,7 @@ def _back_matter_headings(pages, normal):
                     break
                 parts.append(following)
             text = ''.join(part['text'] for part in parts)
-            if not BACK_HEADING.fullmatch(re.sub(r'\s+', '', text)):
+            if not _is_back_matter_heading(text):
                 continue
             size = min(part['font_size'] for part in parts)
             bold = all(any(char.get('flags', 0) & 16 for char in part['chars']) for part in parts)
@@ -278,13 +278,35 @@ def build_paper(pdf: Path, *, client=None, layout_cache=None, include_citations=
     pages = _observe(Path(pdf).resolve())
     admission = assert_paper_pages(pages, allow_incomplete_structure=allow_incomplete_structure,
                                    thesis_only=thesis_only)
+    abstract_sections = admission.get('structure', {}).get('abstract_sections', {})
+    recovered_abstract_headings = {(evidence['page_number'] - 1, tuple(evidence['recovered_heading_bbox']))
+                                   for evidence in abstract_sections.values() if evidence.get('recovered_heading_bbox')}
     ir = _build_source_tree(pdf, client=client, layout_cache=layout_cache,
-                            include_citations=include_citations, pages=pages)
+                            include_citations=include_citations, pages=pages,
+                            recovered_abstract_headings=recovered_abstract_headings)
     ir['metadata']['document_admission'] = admission
     return ir
 
 
-def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_citations=True, pages=None) -> dict:
+def _split_intro_title(page, position, normal):
+    """Bind an opening Chinese chapter number to its separate native title."""
+    label = page['lines'][position]
+    box, size = label['bbox'], label['font_size']
+    if size < normal * 1.2 or box[1] < page['height'] * .12:
+        return None
+    for title in page['lines'][position + 1:position + 4]:
+        other, other_size = title['bbox'], title['font_size']
+        if (.9 * size <= other_size <= 1.1 * size
+                and abs(box[1] - other[1]) <= max(3, size * .3)
+                and 0 <= other[0] - box[2] <= size * 2.2
+                and source_structure._INTRO.fullmatch(re.sub(r'\s+', '', title['text']))
+                and not _contents_page(page)):
+            return title
+    return None
+
+
+def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_citations=True, pages=None,
+                       recovered_abstract_headings=()) -> dict:
     """Internal structural parser; isolated fragment tests do not assert paper identity."""
     pdf=Path(pdf).resolve()
     digest=hashlib.sha256(pdf.read_bytes()).hexdigest()
@@ -334,7 +356,7 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
             'line_id':line['id'],'text_offsets':[0,len(line['text'])],
             'node_text_start':offset,'node_text_end':offset+len(line['text'])})
     for page in pages:
-        for line in page['lines']:
+        for position,line in enumerate(page['lines']):
             text=line['text'].strip()
             if line['id'] in consumed_heading_lines:continue
             if line['id'] in back_page_headers:
@@ -354,7 +376,7 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                 consumed_heading_lines.update(part['id'] for _,part in parts[1:])
                 mode='bibliography';paragraph=None;current_entry=None;previous_line=None;continue
             back_lines=back_headings.get(line['id'])
-            if back_lines or (mode!='bibliography' and BACK_HEADING.fullmatch(text)):
+            if back_lines or (mode!='bibliography' and _is_back_matter_heading(text)):
                 back_lines=back_lines or [(page,line)]
                 heading_text='\n'.join(part['text'] for _,part in back_lines)
                 if mode=='bibliography':
@@ -362,7 +384,8 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                         'page_index':page['page_index'],'method':'independent_source_back_matter_heading'}
                 consumed_heading_lines.update(part['id'] for _,part in back_lines[1:])
                 mode='back';paragraph=None;current_entry=None
-                kind='Appendix' if re.match(r'附录|Appendix',heading_text,re.I) else 'Acknowledgements' if re.match(r'致|Ack',heading_text,re.I) else 'Biography'
+                back_title=unnumbered_section_title(heading_text)
+                kind='Appendix' if re.match(r'附录|Appendix',back_title,re.I) else 'Acknowledgements' if re.match(r'致|Ack',back_title,re.I) else 'Biography'
                 section_stack=[(1,add(kind,None,'back'))]
                 add('Heading',heading_text,section_stack[-1][1],lines=back_lines)
                 previous_line=None;continue
@@ -402,11 +425,18 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                     append_line(current_entry,page,line)
                 previous_line=(page,line);continue
             heading=NUMBERED_HEADING.fullmatch(text)
+            intro_title = None
+            if mode == 'toc' and text.startswith('第') and source_structure._BARE_CHAPTER.fullmatch(text):
+                intro_title = _split_intro_title(page, position, normal)
+                if intro_title:
+                    heading = NUMBERED_HEADING.fullmatch(re.sub(r'\s+', '', text) + ' ' + intro_title['text'].strip())
             english_heading=ENGLISH_CHAPTER.fullmatch(text)
             named_heading=bool(len(text)<70 and line['font_size']>=normal*1.22 and not re.search(r'[。.!?]$',text))
-            if mode=='front' and not title_added and not heading and not re.fullmatch(r'Abstract|摘要|目录|Contents',text,re.I):
+            abstract_heading = (re.fullmatch(r'Abstract|摘要', text, re.I)
+                                or (page['page_index'], tuple(line['bbox'])) in recovered_abstract_headings)
+            if mode=='front' and not title_added and not heading and not abstract_heading and not re.fullmatch(r'目录|Contents',text,re.I):
                 add('Title',line['text'],'front',lines=[(page,line)]);title_added=True;previous_line=None;continue
-            if re.fullmatch(r'Abstract|摘要',text,re.I):
+            if abstract_heading:
                 section_stack=[(1,add('Abstract',None,'front'))];mode='abstract';paragraph=None
                 add('Heading',line['text'],section_stack[-1][1],lines=[(page,line)]);previous_line=None;continue
             if re.fullmatch(r'Contents|目录',text,re.I):
@@ -420,7 +450,12 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                 parent=section_stack[-1][1] if section_stack else 'body'
                 sid=add('Section',None,parent,{'number':number,'level':level})
                 section_stack.append((level,sid));mode='body';paragraph=None
-                add('Heading',line['text'],sid,{'number':number,'level':level},[(page,line)])
+                heading_lines = [(page, line)]
+                if intro_title:
+                    heading_lines.append((page, intro_title))
+                    consumed_heading_lines.add(intro_title['id'])
+                add('Heading','\n'.join(part['text'] for _, part in heading_lines),sid,
+                    {'number':number,'level':level},heading_lines)
                 previous_line=None;continue
             parent=section_stack[-1][1] if section_stack else 'body'
             caption=re.match(r'^(?:图|表|Figure\s+|Fig\.\s*|Table\s+)([A-Za-z]?\d+(?:[.．-]\d+)*)\s*',text,re.I)

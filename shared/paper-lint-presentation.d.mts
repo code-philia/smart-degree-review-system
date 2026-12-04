@@ -1,4 +1,7 @@
 import type { PaperLintResult, PaperLintRuleRun, PaperLintSummary } from '../frontend/src/api/paperLint';
+export const documentCheckTitle: string;
+export function documentCheckText(text: string): string;
+export function documentCheckText(text?: string | null): string | null | undefined;
 export function referenceInfoFindings(run: PaperLintRuleRun): import('../frontend/src/api/paperLint').PaperLintFinding[];
 export function referenceResourcesUnavailable(run: PaperLintRuleRun): boolean;
 export function isGenericExecutionWarning(run: PaperLintRuleRun): boolean;

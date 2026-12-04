@@ -16,6 +16,9 @@ from statistics import median
 
 import pymupdf
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from paper_compiler.structure import is_bibliography_heading, unnumbered_section_title
+
 RULES = (6, 18, 22, 24, 28)
 TITLES = {6: '摘要连续内容重复', 18: '公式引用目标不存在', 22: '文献引用目标不存在',
           24: '参考文献未被全文引用', 28: '目录页码与正文不一致'}
@@ -62,7 +65,6 @@ _TOC_HEADING = re.compile(
     r'|学术论文|科研成果|研究成果|攻读.{0,20}期间|发表.{0,12}论文|个人简历|作者简介|publications?|research\s+(?:outputs?|achievements?))',
     re.I)
 _REF_LABEL = re.compile(r'^\s*[\[［](\d+)[\]］]')
-_BIBLIOGRAPHY_HEADINGS = {'参考文献', 'references', 'bibliography'}
 _ACADEMIC_OUTPUT_HEADING = re.compile(
     r'^(?:学术论文和科研成果|学术论文|科研成果|研究成果|research(?:outputs?|achievements?)|攻读.{0,20}(?:期间|发表)|作者在学期间(?:取得的)?(?:学术|科研)成果|发表论文(?:和|与|及)参加科研情况说明|作者简介|个人简历)', re.I)
 _OUTPUT_LABEL = re.compile(r'^\s*(?:[•●▪◦*–—-]\s*)?[\[［]\d+[\]］]')
@@ -222,14 +224,16 @@ def _body_start(lines: list[Line], toc_pages: set[int]) -> int:
 
 
 def _bibliography_heading(page_lines: list[Line]) -> Line | None:
-    candidates = {line.bbox: line for line in page_lines
-                  if _heading(line.text) in _BIBLIOGRAPHY_HEADINGS}
-    if not candidates:
+    if not any(len(line.text) <= 80 and re.search(r'[参參]|references|bibliography', line.text, re.I)
+               for line in page_lines):
         return None
     # A body table can store its "References" column title as a separate PDF line.
     # Compare the full visual row before treating that fragment as a section title.
-    return next((candidates[row.bbox] for row in _visual_rows(page_lines)
-                 if row.bbox in candidates and _heading(row.text) in _BIBLIOGRAPHY_HEADINGS), None)
+    for row in _visual_rows(page_lines):
+        if is_bibliography_heading(row.text):
+            return next(line for line in page_lines if line.bbox[0] == row.bbox[0]
+                        and row.bbox[1] <= line.bbox[1] <= line.bbox[3] <= row.bbox[3])
+    return None
 
 
 def _reference_start(lines: list[Line], body_start: int, page_count: int) -> int | None:
@@ -418,7 +422,7 @@ def _reference_bounds(lines: list[Line], ref_start: int | None) -> tuple[int, in
              next((i for i, line in enumerate(lines) if line.page >= ref_start), len(lines)))
     end = next((i for i in range(start + 1, len(lines))
                 if re.match(r'^(?:致谢|附录|acknowledg(?:e)?ments?|appendix)',
-                            _heading(lines[i].text), re.I)
+                            _heading(unnumbered_section_title(lines[i].text)), re.I)
                 or _ACADEMIC_OUTPUT_HEADING.match(_heading(lines[i].text))), len(lines))
     # Some converted PDFs retain a "参考文献" running header on appendix pages
     # and lose the appendix label, leaving only a numbered subsection such as
@@ -464,7 +468,7 @@ def _references(lines: list[Line], ref_start: int | None) -> list[tuple[int, Lin
     def meaningful(line: Line) -> bool:
         text = _REF_LABEL.sub('', line.text, count=1).strip()
         heading = _heading(text)
-        if heading in _BIBLIOGRAPHY_HEADINGS:
+        if is_bibliography_heading(text):
             return False
         if re.fullmatch(r'[^\W\d_]{2,}大学.*学位论文', heading):
             return False  # running university header
@@ -997,7 +1001,7 @@ def reference_usage_context(lines: list[Line], reference_number: int,
     end = next((index for index in range(start + 1, ref_end)
                 if ordered[index] in following_entries), ref_end)
     entry_lines = [line.text for line in ordered[start:end]
-                   if not re.fullmatch(r'\d+|参考文献|references|bibliography', _heading(line.text))]
+                   if not re.fullmatch(r'\d+', _heading(line.text)) and not is_bibliography_heading(line.text)]
     full_entry = '\n'.join(entry_lines)
     return {**result, 'status': 'verified_uncited' if uncited else 'citation_found',
             'citation_found': not uncited, 'scope_pages': sorted({line.page for line in scope}),

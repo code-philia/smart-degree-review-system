@@ -114,3 +114,51 @@ def test_count_reads_values_positioned_to_the_right_of_keyword_label(tmp_path, c
     result = detect_ir(ir, [36])['36']
     assert result['status'] == 'completed'
     assert [finding['message'] for finding in result['findings']] == ([MESSAGE.format('英文', 2)] if count == 2 else [])
+
+
+@pytest.mark.parametrize('count', [2, 4])
+def test_native_abstract_with_a_misspelled_title_keeps_keyword_continuation(tmp_path, count):
+    from scripts.check_paper_document import check_document
+    from test_paper_structure_compilation import thesis
+    from fast_local_detector import run
+
+    path = tmp_path / 'abstract-with-misspelled-title.pdf'
+    prose = ('This study compares document analysis methods, evaluates the effect on source retrieval, '
+             'and reports the measured accuracy over independent samples. ') * 7
+    with pymupdf.open(thesis(tmp_path, missing='Abstract')) as doc:
+        first = doc.new_page(pno=2)
+        assert first.insert_textbox((70, 174, 525, 205), 'ABSTRCT',
+                                    fontsize=16, align=pymupdf.TEXT_ALIGN_CENTER) >= 0
+        assert first.insert_textbox((80, 225, 520, 747), prose, fontsize=14) >= 0
+        second = doc.new_page(pno=3)
+        assert second.insert_textbox((80, 85, 520, 160), prose[:150], fontsize=14) >= 0
+        second.insert_text((80, 195), 'KEY WORDS: Document indexing, Source matching' + (',' if count == 4 else ''),
+                           fontsize=14)
+        if count == 4:
+            second.insert_text((80, 220), 'Layout analysis, Evidence retrieval', fontsize=14)
+        doc.save(path)
+
+    admission = check_document(path)
+    assert admission['stage'] == 'complete'
+    assert admission['structure']['abstract_sections']['英文摘要']['page_number'] == 3
+    result = run(path, [36], allow_incomplete_structure=True)['rules']['36']
+    assert result['status'] == 'completed'
+    assert [finding['message'] for finding in result['findings'] if finding['message'].startswith('英文')] == (
+        [MESSAGE.format('英文', 2)] if count == 2 else [])
+
+
+def test_misspelled_abstract_heading_in_body_cannot_supply_an_abstract(tmp_path):
+    from scripts.check_paper_document import check_document
+    from test_paper_structure_compilation import thesis
+
+    path = tmp_path / 'body-section.pdf'
+    with pymupdf.open(thesis(tmp_path, missing='Abstract')) as doc:
+        page = doc.new_page(pno=6)
+        assert page.insert_textbox((70, 174, 525, 205), 'ABSTRCT',
+                                   fontsize=16, align=pymupdf.TEXT_ALIGN_CENTER) >= 0
+        prose = ('This study describes and evaluates a document analysis method against a comparable baseline. ') * 10
+        assert page.insert_textbox((80, 225, 520, 600), prose, fontsize=14) >= 0
+        page.insert_text((80, 648), 'Keywords: document indexing, source matching', fontsize=14)
+        doc.save(path)
+    admission = check_document(path)
+    assert '英文摘要' in admission['structure']['missing_sections']

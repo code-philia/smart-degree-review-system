@@ -14,6 +14,9 @@ _CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结
 _BODY = re.compile(r'^(?:相关工作|研究方法|方法|实验(?:评估|结果|分析)?|结果(?:与讨论)?|背景|related\s+work|background|methods?|methodology|experiments?(?:\s+and\s+evaluation)?|evaluation|results?(?:\s+and\s+discussion)?|discussion)$', re.I)
 _LEADER = re.compile(r'(?:\.\s*){3,}|…|·{3,}')
 _BARE_CHAPTER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+)$', re.I)
+_BIBLIOGRAPHY_TITLE = re.compile(
+    r'(?:references|bibliography|(?:参考文献|參考文獻)'
+    r'(?:[:/·—-]?(?:references?|bibliography)|\((?:references?|bibliography)\))?)$', re.I)
 
 
 def strip_duplicate_chapter_prefix(text):
@@ -22,6 +25,16 @@ def strip_duplicate_chapter_prefix(text):
     if chapter and re.match(r'第\s*[一二三四五六七八九十百\d\s]+章', text[chapter.end():]):
         return text[chapter.end():]
     return text
+
+
+def unnumbered_section_title(text):
+    title = unicodedata.normalize('NFKC', text).strip()
+    return _NUMBER.sub('', strip_duplicate_chapter_prefix(title)).strip()
+
+
+def is_bibliography_heading(text):
+    title = re.sub(r'\s+', '', unnumbered_section_title(text)).removesuffix(':')
+    return bool(_BIBLIOGRAPHY_TITLE.fullmatch(title))
 
 
 def section_display_name(name, profile):
@@ -119,8 +132,9 @@ def _grammar_rows(pages):
             key = _section_key(row['text'])
             if not ((key and key[0] == 'chapter')
                     or _INTRO.fullmatch(heading) or _BODY.fullmatch(heading) or _CONCLUSION.fullmatch(heading)
+                    or is_bibliography_heading(row['text'])
                     or text in {'摘要', '中文摘要', '英文摘要', 'abstract', '目录', '目次',
-                                'contents', 'tableofcontents', '参考文献', '參考文獻', 'references', 'bibliography'}):
+                                'contents', 'tableofcontents'}):
                 continue
             matches = groups.setdefault(text, [])
             group = next((group for group in matches
@@ -257,8 +271,12 @@ def abstract_sections(pages, profile):
                     or chapter_heading):
                 return _abstract_statuses(sections, profile)
             title = re.match(r'^(摘要|中文摘要|英文摘要|abstract)(?:(?:\s*[:：—–-]\s*|\s+)(.*))?$', text, re.I)
-            if compact in {'摘要', '中文摘要', '英文摘要', 'abstract'}:
-                title = re.match(r'(.*)', compact)
+            width, height = page.get('width', 595), page.get('height', 842)
+            misspelled = (compact == 'abstrct' and box and normal_size and size >= normal_size * 1.08
+                          and height * .1 <= box[1] <= height * .45
+                          and abs((box[0] + box[2]) / 2 - width / 2) <= width * .08)
+            if compact in {'摘要', '中文摘要', '英文摘要', 'abstract'} or misspelled:
+                title = re.match(r'(.*)', 'abstract' if misspelled else compact)
             if title:
                 label = re.sub(r'\s+', '', title[1]).lower()
                 # A smaller running header on a continuation page is not a new
@@ -270,6 +288,8 @@ def abstract_sections(pages, profile):
                 current = {'label': label, 'page_index': index, 'heading_size': size, 'scope': scope,
                            'at_top': bool(box and box[1] < page.get('height', 842) * .12),
                            'body': [], 'keywords': None, 'keyword_language': None, 'keyword_groups': []}
+                if misspelled:
+                    current['recovered_heading_bbox'] = box
                 sections.append(current)
                 if title.lastindex and title.lastindex >= 2 and title[2]:
                     current['body'].append(title[2])
@@ -333,10 +353,19 @@ def _abstract_statuses(sections, profile):
         has_keywords = any(any(char.isalnum() for char in '\n'.join(values))
                            and (label_language == expected_language or language(values) == expected_language)
                            for label_language, values in groups)
+        recovered = section.get('recovered_heading_bbox')
+        if recovered and (words < 60 or words <= han * 2 or not any(
+                label_language == 'en' and any(char.isalnum() for char in '\n'.join(values))
+                for label_language, values in groups)):
+            # The isolated misspelling needs its own English prose and labeled
+            # keywords within the same abstract scope before it supplies evidence.
+            continue
         if profile != 'research-article' and not has_keywords:
             issues.append('未识别到本摘要的非空关键词收尾，无法确认摘要完整')
         evidence = {'status': 'incomplete' if issues else 'complete',
                     'page_number': section['page_index'] + 1, 'has_keywords': has_keywords, 'issues': issues}
+        if recovered:
+            evidence['recovered_heading_bbox'] = recovered
         # Repeated labels/noisy empty headings cannot override an independently
         # complete abstract; an incomplete duplicate cannot invent completeness.
         if name not in result or result[name]['status'] != 'complete':
@@ -369,7 +398,7 @@ def assess_structure(pages, identity):
     keywords = any(re.match(r'^(?:关键词|关键字|key\s*words?|index\s+terms)(?:\s*[:：—–-]\s*|\s+)\S', text, re.I)
                    or re.match(r'^(?:关键词|关键字)[:：]\S', compact(text)) for _, _, text in source_rows)
     intro = [(order, text) for order, _, text, heading in headings if _INTRO.fullmatch(heading)]
-    references = [(order, text) for order, _, text, heading in headings if compact(heading) in {'参考文献', '參考文獻', 'references', 'bibliography'}]
+    references = [(order, text) for order, _, text, _ in headings if is_bibliography_heading(text)]
     first_body = min((order for order, _ in intro), default=-1)
     intro_key = _section_key(intro[0][1]) if intro else None
     intro_source = next(((index, text) for order, index, text in source_rows if order == first_body), None)
@@ -441,7 +470,7 @@ def assess_structure(pages, identity):
         return bool((key and key[2] == 1 and heading) or (not key and _BODY.fullmatch(heading)))
     body = any(first_body < order < body_end and not _INTRO.fullmatch(heading)
                and not _CONCLUSION.fullmatch(heading)
-               and compact(heading) not in {'参考文献', 'references', 'bibliography'}
+               and not is_bibliography_heading(text)
                and len(heading) <= 80 and body_heading(index, text, heading)
                for order, index, text, heading in headings)
     if not body and intro_source and not intro_key:

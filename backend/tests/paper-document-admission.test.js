@@ -37,7 +37,7 @@ it.each([
   const run = result.rule_runs[0];
   expect(run.message).toContain(assessment.label);
   expect(run.findings[0].message).toContain(assessment.label);
-  expect(run.message).toContain('所有论文规则均未检测');
+  expect(run.message).toContain('所有学位论文规则均未检测');
   expect(run.findings[0].suggestion).toContain(assessment.label.replace(/^缺少/, '').replace(/不完整$/, ''));
   expect(result.rule_runs).toHaveLength(1);
   expect(result.summary).toMatchObject({ error_finding_count: 1, completed_rule_count: 0, rule_count: 0 });
@@ -56,10 +56,24 @@ it('shows one severe language-gate card with a supported-language correction and
     reason_code: 'unsupported_thesis_language', reason: '该论文不是中文或英文的学位论文' }, selected);
   expect(result.rule_runs).toEqual([expect.objectContaining({
     rule_id: 'document_type_check', severity: 'error',
-    findings: [expect.objectContaining({ severity: 'error', message: '该论文不是中文或英文的学位论文' })],
+    findings: [expect.objectContaining({ severity: 'error', message: '该学位论文不是中文或英文的学位论文' })],
   })]);
   expect(result.summary).toMatchObject({ rule_count: 0, completed_rule_count: 0, error_finding_count: 1 });
   expect(result.document_validation.skipped_rule_ids).toEqual(selected);
+});
+
+it('uses degree thesis wording in a new generic document admission card', () => {
+  const reason = '未能确认论文正文及学术结构；文件可能为非论文、仅有封面或文字不可读取的扫描件。';
+  const result = documentRejectionResult({ status: 'rejected', reason_code: 'paper_identity_unconfirmed', reason }, []);
+  const [run] = result.rule_runs;
+  const summary = '无法确认上传的 PDF 是学位论文，不能被 Paper Model 解析编译。所有学位论文规则均未检测。';
+  expect(result.ruleset.name).toBe('学位论文编译校验');
+  expect(run.message).toBe(summary);
+  expect(run.findings).toEqual([expect.objectContaining({
+    message: summary + ' 未能确认学位论文正文及学术结构；文件可能为非学位论文、仅有封面或文字不可读取的扫描件。',
+    suggestion: '请上传学位论文正文 PDF；推荐表、申请材料、说明文档等不能作为学位论文检测。',
+  })]);
+  expect(result.document_validation.reason).toBe(reason);
 });
 
 it.each([
@@ -152,7 +166,7 @@ else { console.error('DETECTOR MUST NOT RUN');process.exit(9); }
       expect(checked.result.rule_runs[0].findings[0].message).toContain('Paper Model 编译失败');
     }
     if (mode === 'language') {
-      expect(checked.result.rule_runs[0].findings[0].message).toBe('该论文不是中文或英文的学位论文');
+      expect(checked.result.rule_runs[0].findings[0].message).toBe('该学位论文不是中文或英文的学位论文');
       expect(checked.result.document_validation.skipped_rule_ids).toEqual(selectedRuleIds);
       expect(snapshots.at(-1).completed_rule_ids).toEqual([]);
     }

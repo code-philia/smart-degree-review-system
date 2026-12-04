@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { runPaperLintProcess } = require('./paperLintProcess');
 const { summarizeRuleRuns } = require('./localFiveRulePaperLintService');
+const { documentCheckText, documentCheckTitle } = require('../../../shared/paper-lint-presentation.mjs');
 
 const DOCUMENT_CHECK_ID = 'document_type_check';
 const VERSION = 'paper-admission/2.0';
@@ -87,23 +88,26 @@ function documentRejectionResult(assessment, selectedRuleIds) {
     .filter(section => typeof section === 'string' && section.trim()))]
     .map(section => section === '英文摘要' || (section === '摘要' && assessment.profile === 'english-thesis')
       ? '英文摘要（Abstract）' : section === '摘要' && assessment.profile === 'chinese-thesis' ? '中文摘要' : section);
-  const message = unsupportedDocumentMessage || (unsupportedLanguage ? '该论文不是中文或英文的学位论文' : structureError
+  const message = documentCheckText(unsupportedDocumentMessage || (unsupportedLanguage ? '该论文不是中文或英文的学位论文' : structureError
     ? `${assessment.reason} Paper Model 编译失败，所有论文规则均未检测。`
     : compilationError ? 'Paper Model 编译校验未完成，所有论文规则均未检测。'
     : confirmed
     ? '上传的 PDF 不是论文，不能被 Paper Model 解析编译。所有论文规则均未检测。'
-    : '无法确认上传的 PDF 是论文，不能被 Paper Model 解析编译。所有论文规则均未检测。');
+    : '无法确认上传的 PDF 是论文，不能被 Paper Model 解析编译。所有论文规则均未检测。'));
+  const suggestion = documentCheckText(unsupportedLanguage || unsupportedDocumentMessage
+    ? '请上传正文为中文或英文的学位论文 PDF。' : structureError
+    ? `请核对并补齐${affectedSections.length ? affectedSections.join('、') : '缺失或不完整的核心章节'}，上传完整、文字可读取的论文 PDF 后重试。`
+    : compilationError ? '请确认论文 PDF 完整且文字可读取，然后重试；若仍失败，请联系管理员核查编译过程，联系邮箱：j82279240@gmail.com'
+    : '请上传论文正文 PDF；推荐表、申请材料、说明文档等不能作为论文检测。');
   const run = { rule_id: DOCUMENT_CHECK_ID, rule_run_id: 'document_admission', severity: 'error',
     execution_status: 'completed', evidence_mode: 'native', outcome: 'issues_found',
     message, findings: [{ finding_id: unsupportedLanguage ? 'unsupported_thesis_language' : 'document_not_paper',
       rule_id: DOCUMENT_CHECK_ID,
-      severity: 'error', message: unsupportedLanguage || unsupportedDocumentMessage || structureError ? message : message + ' ' + assessment.reason,
-      suggestion: unsupportedLanguage || unsupportedDocumentMessage ? '请上传正文为中文或英文的学位论文 PDF。' : structureError
-        ? `请核对并补齐${affectedSections.length ? affectedSections.join('、') : '缺失或不完整的核心章节'}，上传完整、文字可读取的论文 PDF 后重试。`
-        : compilationError ? '请确认论文 PDF 完整且文字可读取，然后重试；若仍失败，请联系管理员核查编译过程，联系邮箱：j82279240@gmail.com'
-        : '请上传论文正文 PDF；推荐表、申请材料、说明文档等不能作为论文检测。' }] };
+      severity: 'error', message: unsupportedLanguage || unsupportedDocumentMessage || structureError
+        ? message : message + ' ' + documentCheckText(assessment.reason),
+      suggestion }] };
   return { type: 'paper_lint', paper_title: '上传文档的 Paper Model 编译失败',
-    ruleset: { id: 'paper-document-admission', name: '论文编译校验', version_number: 2, version_label: VERSION },
+    ruleset: { id: 'paper-document-admission', name: documentCheckTitle, version_number: 2, version_label: VERSION },
     document_validation: { ...assessment, skipped_rule_ids: [...selectedRuleIds] },
     rule_runs: [run], summary: { ...summarizeRuleRuns([run]), rule_count: 0, completed_rule_count: 0,
       issue_rule_count: 0, derived_rule_count: 0 } };

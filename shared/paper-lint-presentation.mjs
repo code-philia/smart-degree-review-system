@@ -3,6 +3,15 @@ const numericRule = 'abstract_numeric_consistency_check';
 const referenceRules = new Set(['sjtu_rule_31', 'sjtu_rule_32', 'sjtu_rule_33']);
 const array = value => Array.isArray(value) ? value : [];
 
+export const documentCheckTitle = '学位论文编译校验';
+
+/** Use only for the document admission card. Keep explicitly named paper types. */
+export function documentCheckText(text) {
+  return typeof text === 'string'
+    ? text.replace(/((?:会议期刊|会议|期刊|学术|研究)论文)|(?:学位)*论文/g, (_, paperType) => paperType || '学位论文')
+    : text;
+}
+
 function referenceResourceBlocked(diagnostic) {
   return array(diagnostic.reasons).some(reason =>
     /reference_lookup_unavailable|QUOTA_EXHAUSTED|API_KEY.*configured|HTTP_[45]\d\d|TimeoutError/i.test(String(reason)));

@@ -16,6 +16,7 @@ import { ReferenceVerificationDetails, ReferenceVerificationOverview, referenceV
 import { displayFindingPages, type PdfPageLabels } from './pageLabels';
 import type { RuleExecutionWarning } from './model';
 import { isRuleVisible, RuleFilter, type RuleFilterLevel, type RuleFilterOption, type RuleSeverityCounts } from './RuleFilter';
+import { documentCheckText } from '../../../../shared/paper-lint-presentation.mjs';
 
 type Props = {
   executionWarnings?: RuleExecutionWarning[];
@@ -290,13 +291,16 @@ export function FindingsPane({
             const numeric = item.ruleRun.rule_id === 'abstract_numeric_consistency_check';
             const reference = item.ruleRun.rule_id === 'sjtu_rule_32';
             const referenceVerification = item.ruleRun.rule_id === 'reference_verification_check';
+            const documentCheck = item.ruleRun.rule_id === documentCheckId;
+            const displayedMessage = documentCheck ? documentCheckText(item.finding.message) : item.finding.message;
+            const displayedSuggestion = documentCheck ? documentCheckText(item.finding.suggestion) : item.finding.suggestion;
             const sourceCorrection = item.finding.rule_id === 'typo_detection_check' || item.ruleRun.rule_id === 'typo_detection_check';
             const sourceLiterals = [
               item.finding.location?.text_excerpt,
               ...(item.finding.anchors || []).map(anchor => anchor.location?.text_excerpt),
               ...(item.finding.evidence || []).map(evidence => evidence.quote),
             ].filter((value): value is string => typeof value === 'string' && Boolean(value.trim()));
-            const suggestionText = sourceCorrection ? preserveText(item.finding.suggestion) : <ReportProse text={item.finding.suggestion} sourceLiterals={sourceLiterals} />;
+            const suggestionText = sourceCorrection ? preserveText(displayedSuggestion) : <ReportProse text={displayedSuggestion} sourceLiterals={sourceLiterals} />;
             const referenceExcerpt = reference ? item.finding.evidence?.filter(e => e.kind === 'source_span' && e.quote).at(-1)?.quote || item.finding.location?.text_excerpt : null;
             const repairEnabled = !documentBlocked && !numeric && !reference && !referenceVerification && supportsRepairSuggestion(item);
             const findingFeedback = findingFeedbackByKey[item.key];
@@ -361,7 +365,7 @@ export function FindingsPane({
                 </div>
                 {referenceVerification && item.finding.reference_check ? <ReferenceVerificationDetails check={item.finding.reference_check}/>
                   : numeric ? <NumericFindingContent item={item} sourceLiterals={sourceLiterals} pageLabels={pageLabels} onAnchorClick={onAnchorClick} />
-                  : <p className="mt-2 break-words text-sm leading-6 text-slate-700"><ReportProse text={item.finding.message} sourceLiterals={sourceLiterals} /></p>}
+                  : <p className="mt-2 break-words text-sm leading-6 text-slate-700"><ReportProse text={displayedMessage} sourceLiterals={sourceLiterals} /></p>}
                 {referenceExcerpt ? <blockquote className="mt-3 rounded-lg bg-slate-50 p-3 text-xs leading-6 text-slate-700"><p className="font-semibold">参考文献原文</p><p className="mt-1 whitespace-pre-wrap break-words">{preserveText(referenceExcerpt)}</p></blockquote> : null}
                 {reference ? <p className="mt-2 text-xs leading-6 text-blue-700"><ReportProse text={item.finding.suggestion || '请人工复核该条引用及其原始来源。'} sourceLiterals={sourceLiterals} /></p> : null}
                 {onFindingFeedback ? <FeedbackControls
