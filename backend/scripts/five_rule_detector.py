@@ -24,6 +24,8 @@ TITLES = {6: '摘要连续内容重复', 18: '公式引用目标不存在', 22: 
           24: '参考文献未被全文引用', 28: '目录页码与正文不一致'}
 _BRACKET_TRANSLATION = str.maketrans('［］', '[]')
 _CITATION = re.compile(r'[\[［](\d+(?:(?:\s*[-–—－,，、;；]\s*|\s+)\d+)*)[\]］]')
+_VECTOR_COMPONENTS = re.compile(r'\d+(?:\s*[,，]\s*\d+)+')
+_TRANSPOSE = re.compile(r'\s*(?P<symbol>\^?T(?!\w)|ᵀ|⊤)')
 _ARRAY_DECLARATOR = r'[*&\s]*[A-Za-z_]\w*(?:\s*\[\s*\d+\s*\])+'
 _ARRAY_DECLARATION = re.compile(
     r'\b(?:(?:const|volatile|static|signed|unsigned)\s+)*'
@@ -77,6 +79,7 @@ _REF_PUBLICATION_DETAIL = re.compile(
     r'(?<!\d)(?:1[5-9]\d{2}|20\d{2})(?!\d)|出版社|\bISBN\b|\bDOI\b|\bUniversity Press\b|\(n\.d\.\)', re.I)
 _ACADEMIC_OUTPUT_HEADING = re.compile(
     r'^(?:学术论文和科研成果|学术论文|科研成果|研究成果|research(?:outputs?|achievements?)|攻读.{0,20}(?:期间|发表)|作者在学期间(?:取得的)?(?:学术|科研)成果|发表论文(?:和|与|及)参加科研情况说明|作者简介|个人简历)', re.I)
+_POST_BIBLIOGRAPHY_HEADING = re.compile(r'^(?:致谢|附录|acknowledg(?:e)?ments?|appendix)', re.I)
 _OUTPUT_LABEL = re.compile(r'^\s*(?:[•●▪◦*–—-]\s*)?[\[［]\d+[\]］]')
 _CHAPTER = re.compile(r'^(?:第\s*(?:\d+|[一二三四五六七八九十]+)\s*章|chapter\s+[1-9]\d*|1[\s.．]+[^0-9]|introduction|引言|绪论)', re.I)
 
@@ -90,6 +93,7 @@ class Line:
     page_height: float
     span_sizes: tuple[tuple[int, int, float], ...] = ()
     citation_links: tuple[tuple[int, int], ...] = ()
+    superscript_ranges: tuple[tuple[int, int], ...] = ()
 
 
 def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
@@ -116,11 +120,14 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                         left_trim = len(untrimmed) - len(untrimmed.lstrip())
                         cursor = 0
                         span_sizes = []
+                        superscript_ranges = []
                         for span in raw['spans']:
                             start = max(0, cursor - left_trim)
                             end = min(len(content), cursor + len(span['text']) - left_trim)
                             if end > start:
                                 span_sizes.append((start, end, float(span['size'])))
+                                if span.get('flags', 0) & pymupdf.TEXT_FONT_SUPERSCRIPT:
+                                    superscript_ranges.append((start, end))
                             cursor += len(span['text'])
                         citation_links = []
                         if citation_rects:
@@ -136,7 +143,7 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                                     citation_links.append((match.start(), match.end()))
                         lines.append(Line(page_number, content, tuple(raw['bbox']),
                                           page.rect.width, page.rect.height, tuple(span_sizes),
-                                          tuple(citation_links)))
+                                          tuple(citation_links), tuple(superscript_ranges)))
         return lines, len(pdf)
 
 
@@ -436,10 +443,26 @@ def _reference_bounds(lines: list[Line], ref_start: int | None, *, heading: Line
         heading = _bibliography_heading([line for line in lines if line.page == ref_start])
     start = (lines.index(heading) if heading is not None else
              next((i for i, line in enumerate(lines) if line.page >= ref_start), len(lines)))
-    end = next((i for i in range(start + 1, len(lines))
-                if re.match(r'^(?:致谢|附录|acknowledg(?:e)?ments?|appendix)',
-                            _heading(unnumbered_section_title(lines[i].text)), re.I)
-                or _ACADEMIC_OUTPUT_HEADING.match(_heading(lines[i].text))), len(lines))
+    # Some templates leak the next section title into running headers. A line
+    # already in the top margin above the bibliography title is a prototype for
+    # later copies. Compare the box as well as the text so the real section title
+    # still ends the bibliography, even when it has exactly the same wording.
+    opening_headers = defaultdict(list)
+    if heading is not None:
+        for line in lines[:start]:
+            if (line.page == ref_start and line.bbox[3] < heading.bbox[1]
+                    and line.bbox[3] <= line.page_height * .125):
+                opening_headers[_heading(line.text)].append(line.bbox)
+
+    def section_boundary(line: Line) -> bool:
+        title = _heading(line.text)
+        if not (_POST_BIBLIOGRAPHY_HEADING.match(_heading(unnumbered_section_title(line.text)))
+                or _ACADEMIC_OUTPUT_HEADING.match(title)):
+            return False
+        return not any(all(abs(left - right) <= 3 for left, right in zip(line.bbox, header_box))
+                       for header_box in opening_headers.get(title, ()))
+
+    end = next((i for i in range(start + 1, len(lines)) if section_boundary(lines[i])), len(lines))
     # Some converted PDFs retain a "参考文献" running header on appendix pages
     # and lose the appendix label, leaving only a numbered subsection such as
     # ".1 核函数". The first new subsection after the final numbered reference
@@ -699,11 +722,28 @@ def _miller_direction(line: Line, match: re.Match[str]) -> bool:
                     and re.search(r'[\u0304\u0305]', plane['indices'])))
 
 
+def _transposed_vector(line: Line, match: re.Match[str]) -> bool:
+    """Recognize a numeric vector operand with a native or explicit transpose."""
+    if not _VECTOR_COMPONENTS.fullmatch(match[1]):
+        return False
+    if not re.search(r'[=×⋅⊗⊙]\s*$', line.text[:match.start()]):
+        return False
+    transpose = _TRANSPOSE.match(line.text, match.end())
+    if not transpose:
+        return False
+    # Preserve linked or raised bracket citations adjacent to the operand.
+    if any(start < match.end() and end > match.start()
+           for start, end in (*line.citation_links, *line.superscript_ranges)):
+        return False
+    return transpose['symbol'] != 'T' or any(
+        start <= transpose.start('symbol') < end for start, end in line.superscript_ranges)
+
+
 def _citation_numbers(line: Line, max_ref: int, citation_style: float | None) -> list[tuple[int, str, list[int]]]:
     text = line.text
     found = []
     for match in _CITATION.finditer(text):
-        if _is_array_index(text, match) or _miller_direction(line, match):
+        if _is_array_index(text, match) or _miller_direction(line, match) or _transposed_vector(line, match):
             continue
         numbers = []
         raw_numbers = match.group(1)

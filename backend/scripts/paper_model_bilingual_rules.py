@@ -401,6 +401,19 @@ def extract_bilingual_facts(ir):
                     if not matched_keywords or not language_matches:
                         continue
                 candidates.append((matched_keywords, text, first_body))
+        if label == "abstract" and not any(item[0] for item in candidates):
+            # The source structure check provides the prose and keyword
+            # boundaries for an image-backed English abstract.
+            evidence = (ir.get("metadata", {}).get("document_admission", {}).get("structure", {})
+                        .get("abstract_sections", {}).get("英文摘要", {}))
+            if evidence.get("image_heading_bbox"):
+                start = evidence["page_number"] - 1, evidence["first_prose_bbox"][1]
+                end = evidence["keyword_page_number"] - 1, evidence["keyword_bbox"][1]
+                body = [index for index, (page, line) in enumerate(flat)
+                        if line.get("bbox") and start <= (page["page_index"], line["bbox"][1]) < end
+                        and not noise(index)]
+                if body:
+                    candidates.append((True, "\n".join(text_at(index) for index in body), location(body[0])))
         if candidates:
             # A matching keyword terminator corroborates the actual abstract,
             # rather than a title mentioned elsewhere in the front matter.

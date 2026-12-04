@@ -5,12 +5,13 @@ from statistics import median
 
 _NUMBER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+[章篇节]|chapter\s*\d+(?:[.．](?!\d))?|[ivxlcdm]+\.\s*|\d+(?:[.．]\d+)*[.．、]?)[\s:：-]*', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:contextualization|thesis\s+overview))?)$', re.I)
-CONCLUSION_COMPOSITE_TITLES = (
+_CONCLUSION_COMPOSITE_TITLES = (
     r'(?:讨论[与和及]总结|(?:研究)?结论[与和及]相关建议|'
     r'(?:全文)?讨论[与和及]结论|'
+    r'(?:主要|研究)?结论[与和及](?:(?:政策|管理|实践|理论)?启示)|'
     r'(?:主要|研究)?结论[、及与和](?:主要)?创新点[与和及](?:未来)?展望)'
 )
-_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|研究展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
+_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究(?:成果)?|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|研究展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{_CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _BODY = re.compile(r'^(?:相关工作|研究方法|方法|实验(?:评估|结果|分析)?|结果(?:与讨论)?|背景|related\s+work|background|methods?|methodology|experiments?(?:\s+and\s+evaluation)?|evaluation|results?(?:\s+and\s+discussion)?|discussion)$', re.I)
 _LEADER = re.compile(r'(?:\.\s*){3,}|…|·{3,}')
 _BARE_CHAPTER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+)$', re.I)
@@ -30,6 +31,13 @@ def strip_duplicate_chapter_prefix(text):
 def unnumbered_section_title(text):
     title = unicodedata.normalize('NFKC', text).strip()
     return _NUMBER.sub('', strip_duplicate_chapter_prefix(title)).strip()
+
+
+def is_conclusion_heading(text):
+    title = unnumbered_section_title(text)
+    if re.search(r'[\u3400-\u9fff]', title):
+        title = re.sub(r'\s+', '', title)
+    return bool(_CONCLUSION.fullmatch(title))
 
 
 def is_bibliography_heading(text):
@@ -148,7 +156,7 @@ def _grammar_rows(pages):
             heading = _NUMBER.sub('', row['text']).strip()
             key = _section_key(row['text'])
             if not ((key and key[0] == 'chapter')
-                    or _INTRO.fullmatch(heading) or _BODY.fullmatch(heading) or _CONCLUSION.fullmatch(heading)
+                    or _INTRO.fullmatch(heading) or _BODY.fullmatch(heading) or is_conclusion_heading(row['text'])
                     or is_bibliography_heading(row['text'])
                     or text in {'摘要', '中文摘要', '英文摘要', 'abstract', '目录', '目次',
                                 'contents', 'tableofcontents'}):
@@ -246,6 +254,54 @@ def has_bilingual_abstract_bodies(pages):
     return any(chinese != english for chinese in found['zh'] for english in found['en'])
 
 
+def _image_abstract_section(pages, grammar_rows, start):
+    '''Corroborate an English abstract after its completed Chinese counterpart.'''
+    page = pages[start]
+    width, height = page.get('width', 595), page.get('height', 842)
+    first = next((row for row in grammar_rows[start] if (box := row.get('bbox'))
+                  and height * .12 <= box[1] <= height * .35), None)
+    if not first or not first.get('font_size') or len(re.findall(r'\b[A-Za-z]{2,}\b', first['text'])) < 5:
+        return None
+    size, first_box = first['font_size'], first['bbox']
+    pictures = [box for box in page.get('images', [])
+                if .10 * height <= box[1] < first_box[1]
+                and .6 * size <= box[3] - box[1] <= 2.8 * size
+                and 2.5 * size <= box[2] - box[0] <= 12 * size
+                and (box[2] - box[0]) >= 2.2 * (box[3] - box[1])
+                and 0 <= first_box[1] - box[3] <= 4 * size
+                and abs((box[0] + box[2]) / 2 - width / 2) <= width * .08]
+    if len(pictures) != 1:
+        return None
+    body = []
+    for index in range(start, min(len(pages), start + 3)):
+        if _contents_page(pages[index]):
+            return None
+        height = pages[index].get('height', 842)
+        for row in grammar_rows[index]:
+            text, box = row['text'], row.get('bbox')
+            minimum_y = first_box[1] if index == start else height * .12
+            if (not box or not minimum_y <= box[1] < height * .94
+                    or re.fullmatch(r'[\d\sivxlcdm\-—–]+', text, re.I)):
+                continue
+            if keyword := re.fullmatch(r'(?:key\s*words?|index\s+terms)\s*[:：—–-]\s*(.+)', text, re.I):
+                prose = '\n'.join(body)
+                words = len(re.findall(r'\b[A-Za-z]{2,}\b', prose))
+                han = len(re.findall(r'[\u3400-\u9fff]', prose))
+                if words >= 60 and words > han * 2 and re.search(r'[.!?](?:\s|$)', prose) and re.search(r'[A-Za-z]', keyword[1]):
+                    return {'status': 'complete', 'page_number': start + 1, 'has_keywords': True, 'issues': [],
+                            'image_heading_bbox': pictures[0], 'first_prose_bbox': first_box,
+                            'keyword_page_number': index + 1, 'keyword_bbox': box}
+                return None
+            if (re.match(r'^(?:abstract|摘要|英文摘要|中文摘要|关键词|关键字)\b', text, re.I)
+                    or _INTRO.fullmatch(unnumbered_section_title(text))
+                    or _section_key(text) and row.get('font_size', 0) > size * 1.15
+                    or (row.get('is_heading') or row.get('font_size', 0) > size * 1.2) and len(text) < 70
+                    or len(re.findall(r'[\u3400-\u9fff]', text)) > len(re.findall(r'\b[A-Za-z]{2,}\b', text)) * 2):
+                return None
+            body.append(text)
+    return None
+
+
 def abstract_sections(pages, profile):
     """Bound native abstract evidence before building any typed Paper nodes.
 
@@ -254,8 +310,10 @@ def abstract_sections(pages, profile):
     """
     sections = []
     current = None
+    recovered_image_abstract = None
     scope = 0
-    for index, (page, rows) in enumerate(zip(pages, _grammar_rows(pages))):
+    grammar_rows = _grammar_rows(pages)
+    for index, (page, rows) in enumerate(zip(pages, grammar_rows)):
         texts = []
         for source in rows:
             if (texts and texts[-1]['text'].lower() in {'key', 'index'}
@@ -270,6 +328,11 @@ def abstract_sections(pages, profile):
             current = None
             scope += 1
             continue
+        if (profile == 'chinese-thesis' and current and page.get('images')
+                and current.get('keyword_page_index') == index - 1
+                and current['keyword_language'] == 'zh'
+                and _abstract_statuses([current], profile).get('摘要', {}).get('status') == 'complete'):
+            recovered_image_abstract = _image_abstract_section(pages, grammar_rows, index)
         sizes = [row['font_size'] for row in texts if row.get('font_size', 0) > 0]
         normal_size = median(sizes) if sizes else 0
         for source in texts:
@@ -279,7 +342,7 @@ def abstract_sections(pages, profile):
             heading = _NUMBER.sub('', text).strip()
             chapter = re.match(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+\b)(?:\s|[:：]|$)', text, re.I)
             chapter_heading = (chapter and len(text) <= 100 and not re.search(r'[，。；;!?！？]', text)
-                               and (_BODY.fullmatch(heading) or _CONCLUSION.fullmatch(heading)
+                               and (_BODY.fullmatch(heading) or is_conclusion_heading(text)
                                     or source.get('is_heading') or source.get('is_bold')
                                     or (normal_size and size > normal_size * 1.15)))
             if (compact in {'目录', '目次', 'contents', 'tableofcontents', '致谢', 'acknowledgements'}
@@ -287,7 +350,7 @@ def abstract_sections(pages, profile):
                         and _standalone_reference_heading(source, texts))
                     or _INTRO.fullmatch(heading)
                     or chapter_heading):
-                return _abstract_statuses(sections, profile)
+                return _abstract_statuses(sections, profile, recovered_image_abstract)
             title = re.match(r'^(摘要|中文摘要|英文摘要|abstract)(?:(?:\s*[:：—–-]\s*|\s+)(.*))?$', text, re.I)
             width, height = page.get('width', 595), page.get('height', 842)
             misspelled = (compact == 'abstrct' and box and normal_size and size >= normal_size * 1.08
@@ -328,14 +391,15 @@ def abstract_sections(pages, profile):
                     current['keyword_groups'].append((current['keyword_language'], current['keywords']))
                 current['keywords'] = [keyword[1]]
                 current['keyword_language'] = 'zh' if re.match(r'^关', text) else 'en'
+                current['keyword_page_index'] = index
             elif current['keywords'] is not None:
                 current['keywords'].append(text)
             else:
                 current['body'].append(text)
-    return _abstract_statuses(sections, profile)
+    return _abstract_statuses(sections, profile, recovered_image_abstract)
 
 
-def _abstract_statuses(sections, profile):
+def _abstract_statuses(sections, profile, recovered_image_abstract=None):
     def language(body):
         text = '\n'.join(body)
         han = len(re.findall(r'[\u3400-\u9fff]', text))
@@ -388,6 +452,8 @@ def _abstract_statuses(sections, profile):
         # complete abstract; an incomplete duplicate cannot invent completeness.
         if name not in result or result[name]['status'] != 'complete':
             result[name] = evidence
+    if recovered_image_abstract and result.get('英文摘要', {}).get('status') != 'complete':
+        result['英文摘要'] = recovered_image_abstract
     return result
 
 
@@ -440,7 +506,7 @@ def assess_structure(pages, identity):
                         and row.get('font_size', 0) > normal_sizes[index] * 1.15
                         for row in page_rows[index]))
     conclusion = [(order, text) for order, index, text, heading in headings
-                  if order > first_body and _CONCLUSION.fullmatch(heading) and core_conclusion(index, text)]
+                  if order > first_body and is_conclusion_heading(text) and core_conclusion(index, text)]
     # A stale Contents running label must not hide an independently prominent
     # final chapter. Keep the original contents classification (and all other
     # section scopes) intact; recover only proven top-level conclusion evidence.
@@ -466,7 +532,7 @@ def assess_structure(pages, identity):
             text = row['text']
             key = _section_key(text)
             size, _ = styles.get((index, text), (0, False))
-            if (not key or key[2] != 1 or not _CONCLUSION.fullmatch(heading_text(text))
+            if (not key or key[2] != 1 or not is_conclusion_heading(text)
                     or not normal_sizes[index] or size <= normal_sizes[index] * 1.15
                     or not core_conclusion(index, text) or has_right_page_reference(index, row)):
                 continue
@@ -497,7 +563,7 @@ def assess_structure(pages, identity):
                         and key[1] != intro_key[1] and heading)
         return bool((key and key[2] == 1 and heading) or (not key and _BODY.fullmatch(heading)))
     body = any(first_body < order < body_end and not _INTRO.fullmatch(heading)
-               and not _CONCLUSION.fullmatch(heading)
+               and not is_conclusion_heading(text)
                and not is_bibliography_heading(text)
                and len(heading) <= 80 and body_heading(index, text, heading)
                for order, index, text, heading in headings)
@@ -532,7 +598,7 @@ def assess_structure(pages, identity):
         if opening:
             end = next((opening_chapter(*rows[order]) for order, _ in conclusion if order == body_end), None)
             body = any(first_body < order < body_end and index > intro_source[0]
-                       and not _INTRO.fullmatch(heading) and not _CONCLUSION.fullmatch(heading)
+                       and not _INTRO.fullmatch(heading) and not is_conclusion_heading(text)
                        and len(heading) <= 80 and (peer := opening_chapter(index, text))
                        and opening[0] < peer[0] and (not end or peer[0] < end[0])
                        and abs(peer[1] - opening[1]) <= intro_style[0]

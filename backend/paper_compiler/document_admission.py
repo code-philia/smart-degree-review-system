@@ -208,7 +208,9 @@ def assess_pdf(pdf):
                           'is_bold': any(span.get('flags', 0) & 16 for span in line.get('spans', []))}
                          for block in data['blocks'] if block.get('type') == 0
                          for line in block.get('lines', [])]
-                pages.append({'page_index': index, 'height': page.rect.height, 'lines': lines})
+                images = [list(image['bbox']) for image in page.get_image_info()]
+                pages.append({'page_index': index, 'width': page.rect.width, 'height': page.rect.height,
+                              'lines': lines, 'images': images})
         assessment = assess_document_pages(pages)
     except Exception:
         assessment = {'version': VERSION, 'status': 'rejected', 'reason_code': 'pdf_unreadable',

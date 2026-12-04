@@ -342,6 +342,27 @@ class ChapterNewPageRuleTests(unittest.TestCase):
         self._add('prior-text', 'Paragraph', '上一章末段的延续文字。', 5, 120)
         self.assertEqual(self._tokens(), ['第2章方法'])
 
+    def test_native_heading_font_scale_is_independent_of_ink_height(self):
+        for prior_text, kind, expected in [(True, 'Heading', ['第2章方法']),
+                                            (False, 'Heading', []),
+                                            (True, 'Paragraph', [])]:
+            with self.subTest(prior_text=prior_text, kind=kind):
+                self.ir = sample_ir()
+                title = next(n for n in self.ir['nodes'] if n['id'] == 'main-heading')
+                title['kind'] = kind
+                title_box = [230, 266, 388, 281.96] if prior_text else [230, 124, 388, 139.96]
+                title['provenance'][0]['bbox'] = title_box
+                lines = [{'id': 'native-title', 'text': title['text'], 'bbox': title_box, 'font_size': 15.96}]
+                for i in range(8):
+                    text = f'这是第{i}行上一章的连续正文，用于确认真实标题前面仍排有正文。'
+                    y = (120 if prior_text else 320) + i * 17
+                    self._add(f'body-{i}', 'Paragraph', text, 5, y, height=13.28)
+                    lines.append({'id': f'native-body-{i}', 'text': text,
+                                  'bbox': self.ir['nodes'][-1]['provenance'][0]['bbox'],
+                                  'font_size': 12})
+                self.ir['layout']['pages'][5]['lines'] = lines
+                self.assertEqual(self._tokens(), expected)
+
     def test_same_baseline_title_fragment_is_not_prior_content(self):
         # Real theses centre 第4 章 and the title on one baseline; the title glyph
         # group can start a few points higher and must not count as prior content.

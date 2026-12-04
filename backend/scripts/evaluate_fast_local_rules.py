@@ -12,7 +12,8 @@ from concurrent.futures import ProcessPoolExecutor
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fast_local_detector import load_ir, native_coverage
-from paper_compiler.local_checks import detect_ir, core_parts, compact, rows, prose_nodes, chapter_labels, _source, _TYPE, _PUNCT, _INTRO, _CONCLUSION, _CHAPTER, _KEYWORD_LABEL, _body_start_page, _node_page_index, _abstract_nodes, _OBJECT_NUMBERS, _ABSTRACT_HEADING
+from paper_compiler.local_checks import detect_ir, core_parts, compact, rows, prose_nodes, chapter_labels, _source, _TYPE, _PUNCT, _INTRO, _CHAPTER, _KEYWORD_LABEL, _body_start_page, _node_page_index, _abstract_nodes, _OBJECT_NUMBERS, _ABSTRACT_HEADING
+from paper_compiler.structure import is_conclusion_heading
 from paper_compiler.contracts import validate_ir
 
 
@@ -74,9 +75,12 @@ def core_roots(ir):
     abstract_nodes=[node['id'] for node in ir['nodes'] if any(span.get('page_index') in abstract_pages for span in node['provenance'])]
     if abstract_nodes:options['Abstract']=list(dict.fromkeys(options.get('Abstract',[])+abstract_nodes))
     by_id = {node['id']: node for node in ir['nodes']}
-    for name, pattern in [('Introduction', _INTRO), ('Conclusion', _CONCLUSION)]:
+    def is_intro(text):
+        return _INTRO.fullmatch(_CHAPTER.sub('', compact(text)))
+
+    for name, matches in [('Introduction', is_intro), ('Conclusion', is_conclusion_heading)]:
         roots = [node['id'] for node in ir['nodes'] if node['kind'] == 'Section' and
-                 any(by_id[child]['kind'] == 'Heading' and pattern.fullmatch(_CHAPTER.sub('', compact(by_id[child]['text'])))
+                 any(by_id[child]['kind'] == 'Heading' and matches(by_id[child]['text'])
                      for child in node['children'])]
         if roots: options[name] = roots
     visual=rows(ir)

@@ -1,13 +1,12 @@
 """Six native-text checks over the shared Paper Model / Paper IR. No network."""
 import re
 from statistics import median
-from .structure import (CONCLUSION_COMPOSITE_TITLES, abstract_sections, section_display_name,
+from .structure import (abstract_sections, is_conclusion_heading, section_display_name,
                         strip_duplicate_chapter_prefix, _contents_page)
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
 _CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+(?:[.．](?!\d))?|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:and(?:contextualization|thesisoverview))?)$', re.I)
-_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究|工作|论文)?(?:总结|结论)(?:[与和及](?:未来)?(?:展望|工作|建议|讨论))?|总结|结论|总结[与和及](?:未来)?展望|结论[与和及](?:未来)?展望|总结[与和及]未来工作|研究结论|全文总结|研究总结|研究成果总结|总结展望|结论及建议|结语|结束语|thesisconclusions?|conclusions?(?:andfuture(?:work|research))?|summary(?:and(?:futurework|outlook))?|{CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'
@@ -316,7 +315,9 @@ def title_page_evidence(ir, visual_rows):
 def current_abstract_sections(ir, visual_rows=None):
     # Use current IR text so deleted/edited nodes cannot be restored from the
     # immutable original PDF observations retained in layout.
-    visible_pages = {page['page_index']: {'height': page['height'], 'lines': []} for page in ir['layout']['pages']}
+    visible_pages = {page['page_index']: {'width': page['width'], 'height': page['height'],
+                                        'images': page.get('images', []), 'lines': []}
+                     for page in ir['layout']['pages']}
     for page, box, text, node in (visual_rows if visual_rows is not None else rows(ir)):
         visible_pages[page]['lines'].append({'text': text, 'bbox': box, 'font_size': box[3] - box[1],
                                             'is_heading': node['kind'] == 'Heading'})
@@ -404,11 +405,13 @@ def core_parts(ir, *, abstracts=None):
     body_start = max(max(toc_pages, default=-1) + 1, intro_page)
     # An organization diagram can contain a numbered label identical to the
     # final chapter title. Its smaller lettering cannot close the body scope.
-    body_end = min((page for page, box, text, node in visual_rows
-                    if page >= body_start and node['kind'] == 'Heading' and
-                    (compact(text) in {'参考文献', 'references', 'bibliography'} or
-                     (_CONCLUSION.fullmatch(chapter_title(text)) and box[3] - box[1] >= intro_height * .88))),
-                   default=len(ir['layout']['pages']))
+    conclusions = [page for page, box, text, node in visual_rows
+                   if page >= body_start and node['kind'] == 'Heading'
+                   and node['attrs'].get('level', 1) == 1
+                   and is_conclusion_heading(text) and box[3] - box[1] >= intro_height * .88]
+    bibliography = [page for page, _, text, node in visual_rows if page >= body_start
+                    and node['kind'] == 'Heading' and compact(text) in {'参考文献', 'references', 'bibliography'}]
+    body_end = min(conclusions + bibliography, default=len(ir['layout']['pages']))
     headings = [chapter_title(text) for text in texts]
     kinds = {node['kind'] for node in ir['nodes']}
     declarations = set().union(*_declaration_titles(ir, visual_rows).values())
@@ -424,9 +427,9 @@ def core_parts(ir, *, abstracts=None):
         '引言': any(_INTRO.fullmatch(text) for text in headings),
         '主体': any(node['kind'] == 'Section' and node['attrs'].get('level', 1) == 1 and
                     any(child['kind'] == 'Heading' and any(body_start <= (_source(span) or {}).get('page_index', -1) < body_end for span in child['provenance']) and not _INTRO.fullmatch(chapter_title(child['text'])) and
-                        not _CONCLUSION.fullmatch(chapter_title(child['text']))
+                        not is_conclusion_heading(child['text'])
                         for child in (by_id[nid] for nid in node['children'])) for node in ir['nodes']),
-        '结论': any(_CONCLUSION.fullmatch(text) for text in headings),
+        '结论': bool(conclusions),
         '参考文献': 'Bibliography' in kinds,
         '学术论文和科研成果目录': profile == 'research-article' or _achievement_directory(ir, visual_rows),
     }
@@ -760,6 +763,15 @@ def chapter_labels(ir):
                   and 0 < box[3] - box[1] < 40
                   and (size := native_sizes.get((page, tuple(box), compact(text))))]
     body_font = median(body_fonts) if body_fonts else 0
+
+    def prominent(page, box, text, node):
+        # Native font sizes remain comparable when CJK and Latin font metrics
+        # give otherwise similarly typeset rows different ink heights.
+        if (node['kind'] == 'Heading' and body_font
+                and (font := native_sizes.get((page, tuple(box), compact(text))))):
+            return font >= body_font * _HEADING_SCALE
+        return bool(body and box[3] - box[1] >= body * _HEADING_SCALE)
+
     # The retained top band can contain both real carry-over prose and headers.
     # Use native font size for exact rows: CJK font boxes can be as tall as body text.
     header_candidates = {}
@@ -787,9 +799,8 @@ def chapter_labels(ir):
     # Some templates use body-size running text. Size alone cannot distinguish
     # that furniture from genuine carry-over prose: require two separated,
     # recurring fields, one matching a prominent chapter title in the live IR.
-    prominent_titles = {compact(text) for _, box, text, node in visual
-                        if node['kind'] == 'Heading' and body
-                        and box[3] - box[1] >= body * _HEADING_SCALE
+    prominent_titles = {compact(text) for page, box, text, node in visual
+                        if node['kind'] == 'Heading' and prominent(page, box, text, node)
                         and (_CHAPTER_LABEL.fullmatch(text.strip())
                              or _NUMBERED_CHAPTER_LABEL.fullmatch(text.strip()))
                         and not _LEADER_LINE.search(text)}
@@ -859,7 +870,7 @@ def chapter_labels(ir):
                      if profile == 'research-article' and page not in contents_pages
                      and _NUMBERED_CHAPTER_LABEL.fullmatch(text.strip())
                      and (_INTRO.fullmatch(_CHAPTER.sub('', compact(text)))
-                          or _CONCLUSION.fullmatch(_CHAPTER.sub('', compact(text))))
+                          or is_conclusion_heading(text))
                      and body and box[3] - box[1] >= body * 1.15 and centered(page, box)]
 
     def article_heading(page, box):
@@ -893,8 +904,8 @@ def chapter_labels(ir):
                   and row[2]['kind'] not in {'TableCell', 'Caption'}
                   and horizontal(row[2], row[0])
                   and row[0][3] > margin
-                  and (not body or row[0][3] - row[0][1] >= body * _HEADING_SCALE
-                       or numbered_heading(page, row[0], row[1]))]
+                  and (page, row[2]['id'], tuple(row[0])) not in running_headers
+                  and (not body or prominent(page, *row) or numbered_heading(page, row[0], row[1]))]
         if len(labels) >= 3 and all(_CHAPTER_LABEL.match(row[1].strip()) for row in labels):
             continue
         for box, text, node in labels:
@@ -943,7 +954,12 @@ def _abstract_nodes(ir):
     starts = sorted(position(page, box) for page, box, text, _ in visual
                     if compact(text) in _ABSTRACT_HEADING and page not in contents_pages
                     and position(page, box) < body_boundary)
-    if starts:
+    recovered = current_abstract_sections(ir).get('英文摘要', {})
+    image_range = None
+    if recovered.get('image_heading_bbox'):
+        image_range = (position(recovered['page_number'] - 1, recovered['first_prose_bbox']),
+                       boundary_position(recovered['keyword_page_number'] - 1, recovered['keyword_bbox']))
+    if starts or image_range:
         # Abstract/body boundaries may share a page in different columns.
         # Keywords and publisher metadata end prose at their actual source row.
         shared_page = any(start[0] == body_boundary[0] for start in starts)
@@ -953,8 +969,12 @@ def _abstract_nodes(ir):
         endings += [boundary_position(page, box) for page, box, text, _ in visual
                     if compact(text).rstrip(':：') in _ABSTRACT_END_HEADING]
         endings += starts + [body_boundary]
+        if image_range:
+            endings.append(image_range[0])
         ranges = [(start, min((end for end in endings if end > start), default=(10**9, 0, 0)))
                   for start in starts]
+        if image_range:
+            ranges.append(image_range)
         found = []
         for node in ir['nodes']:
             if not node['text'] or node['kind'] not in {'Paragraph', 'Abstract'}:

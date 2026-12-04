@@ -293,9 +293,12 @@ def build_paper(pdf: Path, *, client=None, layout_cache=None, include_citations=
     abstract_sections = admission.get('structure', {}).get('abstract_sections', {})
     recovered_abstract_headings = {(evidence['page_number'] - 1, tuple(evidence['recovered_heading_bbox']))
                                    for evidence in abstract_sections.values() if evidence.get('recovered_heading_bbox')}
+    image_abstract_starts = {(evidence['page_number'] - 1, tuple(evidence['first_prose_bbox']))
+                            for evidence in abstract_sections.values() if evidence.get('image_heading_bbox')}
     ir = _build_source_tree(pdf, client=client, layout_cache=layout_cache,
                             include_citations=include_citations, pages=pages,
-                            recovered_abstract_headings=recovered_abstract_headings)
+                            recovered_abstract_headings=recovered_abstract_headings,
+                            image_abstract_starts=image_abstract_starts)
     ir['metadata']['document_admission'] = admission
     return ir
 
@@ -318,7 +321,7 @@ def _split_intro_title(page, position, normal):
 
 
 def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_citations=True, pages=None,
-                       recovered_abstract_headings=()) -> dict:
+                       recovered_abstract_headings=(), image_abstract_starts=()) -> dict:
     """Internal structural parser; isolated fragment tests do not assert paper identity."""
     pdf=Path(pdf).resolve()
     digest=hashlib.sha256(pdf.read_bytes()).hexdigest()
@@ -441,8 +444,12 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                     heading = NUMBERED_HEADING.fullmatch(re.sub(r'\s+', '', text) + ' ' + intro_title['text'].strip())
             english_heading=ENGLISH_CHAPTER.fullmatch(text)
             named_heading=bool(len(text)<70 and line['font_size']>=normal*1.22 and not re.search(r'[。.!?]$',text))
+            source_position = page['page_index'], tuple(line['bbox'])
             abstract_heading = (re.fullmatch(r'Abstract|摘要', text, re.I)
-                                or (page['page_index'], tuple(line['bbox'])) in recovered_abstract_headings)
+                                or source_position in recovered_abstract_headings)
+            if source_position in image_abstract_starts:
+                section_stack=[(1,add('Abstract',None,'front'))];mode='abstract';paragraph=None
+                previous_line=None
             if mode=='front' and not title_added and not heading and not abstract_heading and not re.fullmatch(r'目录|Contents',text,re.I):
                 add('Title',line['text'],'front',lines=[(page,line)]);title_added=True;previous_line=None;continue
             if abstract_heading:

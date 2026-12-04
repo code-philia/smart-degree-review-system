@@ -126,3 +126,26 @@ def test_wrong_sample_cannot_borrow_a_witness_for_other_samples():
 
     assert [d['id'] for d in resolved['declarations']] == ['d4']
     assert [item['declaration_id'] for item in pending] == ['d3']
+
+@pytest.mark.parametrize('observed, native, expected', [
+    ('通过显微镜的表征结果表明，所得颗粒平均尺寸约为200 nm。', True, True),
+    ('预计表征结果显示所得颗粒平均尺寸约为200 nm。', True, False),
+    ('前人研究的表征结果表明，所得颗粒平均尺寸约为200 nm。', True, False),
+    ('通过显微镜的表征结果表明，所得颗粒平均尺寸约为200 nm。', False, False),
+    ('该方法的设备型号为200 nm。', True, False),
+])
+def test_native_characterization_requires_direct_measurement(observed, native, expected):
+    model, _, _, measured, _ = _case(observed)
+    section = model['sections']['measurement']
+    section['title'] = '3.2.2 搅拌法调控样本尺寸'
+    section['parent_id'] = 'ch'
+    for line in model['pages'][section['page']]['lines']:
+        if line['id'] in section['heading_line_ids']:
+            line['text'] = section['title']
+    if not native:
+        measured['provenance'] = []
+
+    support = numeric.experimental_support(model, 'measurement')
+    assert bool(support) is expected
+    if expected:
+        assert support[0]['source_node_id'] == measured['source_node_id']

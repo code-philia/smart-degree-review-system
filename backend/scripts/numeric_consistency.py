@@ -365,6 +365,8 @@ _OBSERVED_GROUP_PROPORTION = re.compile(
     r'(?:\d+\s*(?:人|名|份|例|个)\s*[，,]?\s*占|(?:所占)?比\s*例\s*(?:从|为|达到|由))\s*\d+(?:\.\d+)?\s*[%％]'
     r'(?:\s*(?:提升|提高|下降|降低|减少|增加|升|降)?\s*(?:至|到)\s*\d+(?:\.\d+)?\s*[%％])?'
 )
+_NATIVE_CHARACTERIZATION = re.compile(r'(?:表\s*征|测\s*量|观\s*测|检\s*测)\s*结\s*果\s*(?:表\s*明|显\s*示|证\s*实)')
+_BACKGROUND_ATTRIBUTION = re.compile(r'已有研究|前人研究|文献.{0,10}(?:报道|报告|发现)|\b(?:previous|prior) studies\b', re.I)
 _OBSERVED_MEASUREMENT = re.compile(r'实\s*测|测\s*得|观\s*测\s*到')
 _OBSERVATION_TIMEPOINTS = re.compile(r'\d+\s*个?\s*观\s*测\s*时\s*点\s*中')
 _QUANTITATIVE_RESULT = re.compile(r'分别为|约为|达到|高于|低于|增加|降低|提高|下降|最[高低大小]|相比|平均|差异|显著')
@@ -477,13 +479,22 @@ def experimental_support(model, section_id):
             for source in block.get('provenance') or [])
         for index, sentence in enumerate(sentences):
             if (local_native and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())
-                    and not re.search(r'已有研究|前人研究|文献.{0,10}(?:报道|报告|发现)|\b(?:previous|prior) studies\b', sentence, re.I)
+                    and not _BACKGROUND_ATTRIBUTION.search(sentence)
                     and (comparison := baseline.search(re.sub(r'\s+', '', sentence)))):
                 return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
                          'page': block['page'], 'matched_signal': comparison[0]}]
             match = _STATISTICAL_COMPARISON.search(sentence)
             if _HYPOTHETICAL_RESULT.match(sentence.lstrip()):
                 continue
+            characterization = _NATIVE_CHARACTERIZATION.search(sentence) if local_native else None
+            if characterization and not _BACKGROUND_ATTRIBUTION.search(sentence):
+                result = sentence[characterization.end():]
+                if _QUANTITATIVE_RESULT.search(result) and any(
+                        _SCIENTIFIC_UNIT.match(result, token.end()) or _COMPOUND_MEASURE_UNIT.match(result, token.end())
+                        for token in _NUMBER.finditer(result)):
+                    support.append({'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                                    'page': block['page'], 'matched_signal': characterization[0]})
+                    break
             if not (match and _TREATMENT_COMPARISON.search(sentence) and _P_VALUE.search(sentence)):
                 match = _OBSERVED_MEASUREMENT.search(sentence)
                 observed_timepoints = (native_heading and block.get('section_id') == section_id and any(
@@ -664,7 +675,22 @@ def _comparison_condition(before, after):
     reserve = re.search(r'预留\s*$', before) and re.match(r'\s*[%％]\s*(?:的\s*)?(?:余量|裕量)', after)
     baseline = (re.search(r'(?:较|相较于)\s*(?:现行|原有|基准)\s*$', before)
                 and re.match(r'\s*(?:个|台|套|件)\s*(?:减少|增加|降低|提高)', after))
-    return reserve or baseline
+    prefix = re.split(r'[，,。；;！？]', before)[-1]
+    formulation_input = (
+        re.search(r'(?:添加量|掺量|投料量|浓度|配比|配料比例|混合比例|质量分数|体积分数)'
+                  r'\s*(?:设置|设定|调整)?\s*(?:为|等于|取|占)\s*[^。！？；;]{0,24}$', prefix)
+        and not re.search(r'实测|测得|结果表明', prefix)
+        and (unit := _PERCENT_UNIT.match(after) or _COMPOUND_MEASURE_UNIT.match(after))
+        and re.match(r'\s*(?:时|条件下|情况下)(?:\s*[，,]|(?=[\u3400-\u9fff]))', after[unit.end():])
+    )
+    operating_input = (
+        re.search(r'(?:^|[^\u3400-\u9fff]|结果显示)\s*(?:在|于)\s*[\u3400-\u9fff\s]{0,16}$', prefix)
+        and (unit := _COMPOUND_MEASURE_UNIT.match(after))
+        and re.match(r'\s*[\u3400-\u9fff]{2,10}?下(?!降|调|移|跌|划)', after[unit.end():])
+    )
+    humidity_input = re.match(
+        r'\s*[%％]\s*(?:相\s*对\s*湿\s*度|R\s*H)\s*(?:(?:环境|条件|工况)\s*)?下', after, re.I)
+    return reserve or baseline or formulation_input or operating_input or humidity_input
 
 
 def _signed_coefficient(value, sign):
@@ -686,8 +712,18 @@ def grounded_condition_counts(condition, source):
             yield number_value(token)
 
 
+_PERCENT_UNIT = re.compile(r'\s*(?:(?:wt|vol)\.?\s*)?[%％]', re.I)
+_SI_COMPONENT = r'(?:[fpnumcdhkMGTµμ]?[gmLsWAVJKN]|°C|Pa|Hz|Ω|mol)'
+_SI_POWER = r'(?:\s*(?:\^\s*)?[+\-−]\s*\d{1,2}|\s*[⁺⁻]?[¹²³⁴⁵⁶⁷⁸⁹⁰]{1,2})'
+_COMPOUND_MEASURE_UNIT = re.compile(
+    rf'\s*{_SI_COMPONENT}(?:(?:{_SI_POWER})?(?:\s*[·⋅]\s*{_SI_COMPONENT}{_SI_POWER})+'
+    rf'|(?:\s*[/／]\s*{_SI_COMPONENT}(?:{_SI_POWER})?)+)'
+    r'(?![A-Za-z0-9_µμ²³]|\s*[·⋅/／])'
+)
+
+
 def percentage_values(text):
-    return {number_value(m) for m in _NUMBER.finditer(text) if re.match(r'\s*[%％]', text[m.end():])}
+    return {number_value(m) for m in _NUMBER.finditer(text) if _PERCENT_UNIT.match(text, m.end())}
 
 
 _METRIC_EXTENSION = re.compile(r'偏差|速度|加快|(?<![A-Za-z0-9_])(?:RMSD|R\s*(?:\^\s*)?2)(?![A-Za-z0-9_.])', re.I)
@@ -925,9 +961,10 @@ def _contextual_measurements(source):
         if (not _HYPOTHETICAL_RESULT.match(source.lstrip())
                 and not re.search(r'(?:若|假设|预计|拟|计划|目标)[^，。！？；;]*$', source[:match.start()])):
             units[match.span('count')] = '项'
-    for unit in _THERMAL_RATE_UNIT.finditer(source):
-        for exponent in _NUMBER.finditer(source, unit.start(), unit.end()):
-            exclusions[exponent.span()] = 'identifier_or_metric_index'
+    for pattern in (_THERMAL_RATE_UNIT, _COMPOUND_MEASURE_UNIT):
+        for unit in pattern.finditer(source):
+            for exponent in _NUMBER.finditer(source, unit.start(), unit.end()):
+                exclusions[exponent.span()] = 'identifier_or_metric_index'
     for identifier in _ORTHOGONAL_DESIGN.finditer(source):
         for token in _NUMBER.finditer(source, identifier.start(), identifier.end()):
             exclusions[token.span()] = 'identifier_or_metric_index'
@@ -1000,7 +1037,8 @@ def numeric_candidates(text):
         re.compile(rf'(?P<values>{temperatures})\s*{temperature}\s*{process}\s*(?:后|前|试样|条件|工艺)'),
         re.compile(rf'{process}\s*温\s*度\s*(?P<values>(?:由|从)\s*{_NUMBER.pattern}\s*{temperature}\s*(?:升至|降至|增至|提高到)\s*{_NUMBER.pattern}\s*{temperature})\s*时'),
         re.compile(rf'在\s*(?P<values>{temperatures})\s*{temperature}\s*后(?:均|仍|时|，)'),
-        re.compile(rf'(?:在|于)\s*(?P<values>{_NUMBER.pattern})\s*{temperature}\s*(?:液态|低温|避光)?\s*(?:保存|贮藏|储藏)'),
+        re.compile(rf'(?:在|于)\s*(?P<values>{_NUMBER.pattern})\s*{temperature}'
+                   rf'\s*(?:液态|低温|避光)?\s*(?:进行\s*)?(?:保存|贮藏|储藏|冷藏)'),
         re.compile(rf'(?:在|于)\s*(?P<values>{_NUMBER.pattern})\s*{temperature}\s*'
                    r'(?:的\s*)?[\u3400-\u9fff]{1,12}油\s*中\s*(?:加热|浸泡|恒温)'),
     )
@@ -1056,6 +1094,7 @@ def numeric_candidates(text):
             if thermal_unit:
                 contextual_unit = 'kg/(m²·s)' if thermal_unit.lastgroup == 'flux' else 'W/m³'
             data_unit = _DATA_SIZE_UNIT.match(after)
+            compound_unit = _COMPOUND_MEASURE_UNIT.match(after)
             scientific_unit = _SCIENTIFIC_UNIT.match(after)
             native_unit = _NATIVE_RESULT_UNIT.match(after)
             if not native_unit:
@@ -1083,7 +1122,7 @@ def numeric_candidates(text):
                                       and Decimal(match.group().replace(',', '')) <= 1)
             measured_workdays = bool(re.match(r'\s*工\s*作\s*日', after)
                                        and re.search(r'周\s*期|工\s*期|耗\s*时|时\s*长|交\s*付', source))
-            observation_day = re.search(r'第\s*$', before) and re.match(r'\s*(?:天|日|周|小时)', after)
+            observation_day = re.search(r'第\s*$', before) and re.match(r'\s*(?:天|日|周|小时|次|轮|回合)', after)
             analysis_cutoff = re.match(r'\s*倍\s*四\s*分\s*位\s*距[^。！？;；，,]{0,14}(?:筛除|剔除|排除|去除|离群)', after)
             fixed_condition = bool(
                 re.search(r'(?:在|以)固定[^，,。；;]{0,15}$', before)
@@ -1091,6 +1130,7 @@ def numeric_candidates(text):
                 or clock_unit.match(after) and re.match(r'\s*(?:秒|分钟)\s*(?:滚动\s*时域\s*机制|级\s*节拍)', after)
             )
             measured_unit = (_MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after)
+                             or _PERCENT_UNIT.match(after) or compound_unit
                              or data_unit or scientific_unit or native_unit or contextual_unit)
             # A measured interval's right endpoint is not an identifier suffix.
             # Require a source-admitted left endpoint, an explicit unit, and no
@@ -1124,6 +1164,7 @@ def numeric_candidates(text):
                 reason = 'citation_or_list_index'
             elif (match.span() in vickers_loads or match.span() in unit_exponents or match.span() in position_ranges
                   or validation_roles.get(match.span()) == 'identifier'
+                  or (match.group() in {'2', '3', '4'} and re.match(r'D(?![A-Za-z0-9_])', after))
                   or (match.group() == '16' and _RNA_IDENTIFIER_TAIL.match(after))):
                 reason = 'identifier_or_metric_index'
             elif (re.search(r'[（(]\s*[A-Za-z]\s*[-−]\s*$', before)
@@ -1754,10 +1795,12 @@ def structure_failure_diagnostics(data, context, model):
             result['omitted_candidates'] = len(candidates) - len(chosen)
         return result
 
-    covered, percentage_covered = {}, set()
+    covered = {}
     legacy_wrong_value_spans, source_repair_context = set(), False
     declarations = data.get('declarations')
-    for declaration in declarations if isinstance(declarations, list) else []:
+    if not isinstance(declarations, list):
+        declarations = []
+    for declaration in declarations:
         if not isinstance(declaration, dict):
             continue
         value = declaration.get('number')
@@ -1779,9 +1822,6 @@ def structure_failure_diagnostics(data, context, model):
         if not span or not number_valid:
             continue
         represented = numeric_values(str(value))
-        text = declaration.get('text')
-        if isinstance(text, str):
-            percentage_covered.update(percentage_values(text) & represented if declaration.get('abstract_span_id') else percentage_values(text))
         local = by_span.get(sid, [])
         local_values = {c['value'] for c in local}
         if represented and (not represented <= numeric_values(span['text']) or
@@ -1817,10 +1857,11 @@ def structure_failure_diagnostics(data, context, model):
     conditions = data.get('preconditions')
     if (isinstance(conditions, list) and len(conditions) == 3 and
             all(isinstance(c, dict) and c.get('passed') is True for c in conditions)):
+        missing_percentages = {row['start'] for row in _missing_percentage_occurrences(declarations, context)}
         for sid, candidates in by_span.items():
             missing = [c for c in candidates if c.get('role') != 'comparison_condition'
                 and sid not in legacy_wrong_value_spans and
-                ((c['value'] not in percentage_covered and re.match(r'\s*[%％]', context['abstract'][c['end']:]))
+                (c['start'] in missing_percentages
                  or (source_repair_context and c['value'] not in covered.get(sid, set())))]
             if missing and sid in spans:
                 diagnostics.append({'kind': 'uncovered_numeric_candidates', **source_entry(sid, missing),
@@ -1916,6 +1957,60 @@ def structure_failure_diagnostics(data, context, model):
             break
         bounded.append(item)
     return bounded
+
+
+def _source_quote_locations(quote, span):
+    # Mirror grounded_quote's whitespace normalization and token boundaries
+    # while retaining native source offsets for duplicate numeric literals.
+    needle = normalized(quote)
+    if not needle:
+        return []
+    text = span['text']
+    spaces = {m.start() for m in re.finditer(r'(?<=[A-Za-z0-9.])\s+(?=[A-Za-z0-9.])', text)}
+    positions = [i for i, char in enumerate(text) if not char.isspace() or i in spaces]
+    text = ''.join(' ' if i in spaces else text[i] for i in positions)
+    result = []
+    for match in re.finditer(re.escape(needle), text):
+        before, after = text[max(0, match.start()-1):match.start()], text[match.end():match.end()+1]
+        if needle[0].isdigit() and re.fullmatch(r'[\d.eE+\-]', before):
+            continue
+        if needle[-1].isdigit() and re.fullmatch(r'[\d.eE]', after):
+            continue
+        result.append((span['start'] + positions[match.start()], span['start'] + positions[match.end()-1] + 1))
+    return result
+
+
+def _percentage_obligations(context):
+    return [row for row in context.get('numeric_candidates', [])
+            if row.get('role') != 'comparison_condition' and _PERCENT_UNIT.match(context['abstract'], row['end'])]
+
+
+def _missing_percentage_occurrences(declarations, context):
+    by_span = {}
+    for token in _percentage_obligations(context):
+        by_span.setdefault(token['abstract_span_id'], []).append(token)
+    spans = {span['id']: span for span in context.get('abstract_spans', []) if span['id'] in by_span}
+    covered = set()
+    for row in declarations:
+        if not isinstance(row, dict) or not isinstance(row.get('text'), str):
+            continue
+        source_id = row.get('abstract_span_id')
+        values = percentage_values(row['text'])
+        if source_id:
+            values &= numeric_values(str(row.get('number', '')))
+        if not values:
+            continue
+        locations = [(sid, start, end) for sid, span in spans.items() if not source_id or sid == source_id
+                     for start, end in _source_quote_locations(row['text'], span)]
+        if len(locations) != 1:
+            continue
+        sid, start, end = locations[0]
+        for value in values:
+            local = [token['start'] for token in by_span[sid] if token['value'] == value
+                     and start <= token['start'] and token['end'] <= end]
+            if len(local) == 1:
+                covered.add(local[0])
+    return [token for tokens in by_span.values() for token in tokens if token['start'] not in covered]
 
 
 def _native_measurements_covered(declarations, spans):
@@ -2049,18 +2144,11 @@ def validate_structure(data, context, model, *, check_coverage=True):
         require(set(mappings) == set(declarations), 'missing declaration mapping')
         if not check_coverage:
             return True
-        covered = set()
-        for d in declarations.values():
-            if d.get('abstract_span_id'):
-                represented = numeric_values(str(d['number']))
-                covered.update(percentage_values(d['text']) & represented)
-            else:
-                covered.update(percentage_values(d['text']))
-        # Only source-classified result percentages belong to the coverage contract.
-        candidate_percentages = {c['value'] for c in context.get('numeric_candidates', [])
-            if c.get('role') != 'comparison_condition' and re.match(r'\s*[%％]', context['abstract'][c['end']:])}
-        missing = (candidate_percentages if 'numeric_candidates' in context
-                   else percentage_values(context['abstract'])) - covered
+        if 'numeric_candidates' in context:
+            missing = {token['value'] for token in _missing_percentage_occurrences(declarations.values(), context)}
+        else:
+            covered = {value for row in declarations.values() for value in percentage_values(row['text'])}
+            missing = percentage_values(context['abstract']) - covered
         require(not missing, 'missing abstract percentage declarations: ' + ', '.join(sorted(missing)))
         # Keep the existing span-based coverage for source-explicit Chinese multipliers.
         multiplier_missing = []
@@ -2224,6 +2312,87 @@ def _ratio_context_anchors(text):
     return anchors
 
 
+_FORMULATION_PAIR = r'[A-Za-z][A-Za-z0-9_-]{0,20}\s*[/／]\s*[A-Za-z][A-Za-z0-9_-]{0,20}'
+_FORMULATION_RATIO = r'(?:添加比例|质量比(?:例)?|体积比(?:例)?|混合比例|配比|比值|比例)'
+_SELECTION_CLAUSE = re.compile(
+    r'(?:选取|选定|选择|确定)\s*(?P<choice>[^，,。；;！？]{4,80}?)(?:作为|用作|用于|为(?=最佳|最优))')
+_SELECTION_VALUE = rf'(?P<value>{_NUMBER.pattern})\s*[%％]'
+_RATIO_SELECTION_FORMS = (
+    re.compile(rf'(?P<pair>{_FORMULATION_PAIR})\s*(?:的?\s*{_FORMULATION_RATIO})?\s*(?:为|取)\s*'
+               rf'{_SELECTION_VALUE}\s*(?:的\s*)?(?:{_FORMULATION_RATIO})?'),
+    re.compile(rf'{_SELECTION_VALUE}\s*(?:的\s*)?(?P<pair>{_FORMULATION_PAIR})\s*(?:的\s*)?{_FORMULATION_RATIO}'),
+)
+
+
+def _explicit_selected_ratios(text):
+    choices = set()
+    for clause in re.split(r'[。；;！？]', text):
+        if _HYPOTHETICAL_RESULT.match(clause.lstrip()) or _BACKGROUND_ATTRIBUTION.search(clause):
+            continue
+        for match in _SELECTION_CLAUSE.finditer(clause):
+            if re.search(r'(?:拟|预计|计划|假设|建议)\s*$', clause[:match.start()]):
+                continue
+            phrase = match['choice'].strip()
+            decision = next((selected for form in _RATIO_SELECTION_FORMS if (selected := form.fullmatch(phrase))), None)
+            if decision:
+                identity = lexical(unicodedata.normalize('NFKC', decision['pair']))
+                choices.add((identity, number_value(_NUMBER.fullmatch(decision['value']))))
+    return choices
+
+
+_NAMED_PERCENT_SUBJECT = r'(?<![A-Za-z0-9_@.-])([A-Za-z][A-Za-z0-9_@.-]{2,31})(?![A-Za-z0-9_@.-])'
+_NAMED_PERCENT_OWNER = re.compile(rf'{_NAMED_PERCENT_SUBJECT}(?:的|具有|取得|兼具|实现)?$')
+_NAMED_PERCENT_ANTECEDENT = re.compile(rf'{_NAMED_PERCENT_SUBJECT}的(?=[\u3400-\u9fff])')
+_PERCENT_REPORTING_VERB = r'(?:高达|达到|达|约为|为|等于)'
+
+
+def _named_percent_target(declaration):
+    if declaration.get('comparison', 'absolute') not in {'', 'absolute'}:
+        return None
+    metric = normalized(declaration.get('metric') or '')
+    quote = normalized(declaration.get('text') or '')
+    if len(metric) < 3:
+        return None
+    subject = re.search(rf'{_NAMED_PERCENT_SUBJECT}(?:的)?{re.escape(metric)}{_PERCENT_REPORTING_VERB}', quote)
+    value = _NUMBER.fullmatch(str(declaration.get('number') or '').strip())
+    if subject and value:
+        return subject[1].casefold(), metric, Decimal(number_value(value))
+    return None
+
+
+def _native_named_percent_values(source, subject, metric):
+    metric = re.escape(metric)
+    number = rf'(?P<value>{_NUMBER.pattern})(?P<percent>[%％])?'
+    readings = (
+        re.compile(rf'{metric}{_PERCENT_REPORTING_VERB}{number}(?=$|[，,。；;！？）)（(])'),
+        re.compile(rf'{_PERCENT_REPORTING_VERB}{number}的{metric}(?=$|[，,。；;！？）)（(])'),
+    )
+    values = set()
+    for sentence in re.split(r'[。；;！？]', source):
+        if _HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence):
+            continue
+        sentence = normalized(sentence)
+        for reading in readings:
+            for result in reading.finditer(sentence):
+                prefix = sentence[max(0, result.start() - 112):result.start()]
+                owner = _NAMED_PERCENT_OWNER.search(prefix)
+                if owner:
+                    name = owner[1]
+                elif prefix.endswith('其'):
+                    antecedents = _NAMED_PERCENT_ANTECEDENT.findall(prefix)
+                    name = antecedents[-1] if antecedents else ''
+                else:
+                    continue
+                if name.casefold() != subject:
+                    continue
+                value = Decimal(result['value'].replace(',', ''))
+                if result['percent']:
+                    values.add(value)
+                elif '.' in result['value'] and 0 <= value <= 1:
+                    values.add(value * 100)
+    return values
+
+
 def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars=8000):
     """Bound sibling results by native experiment scope and method/dataset anchors.
 
@@ -2266,7 +2435,17 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
                      if native_navigation and unit in {'', '比例', 'ratio'} and not declaration.get('condition')
                      and re.search(r'比(?:例|值|率)|速率比|ratio', metric, re.I)
                      and re.fullmatch(_REPORT_RATIO, str(declaration.get('number') or '').strip()) else set())
-    if not any((terms, physical_recall, capacity_recall, thermal_cohort, gray_parent_sections, ratio_anchors)):
+    chosen_ratio = None
+    if native_navigation and unit in {'%', 'percent'}:
+        selections = _explicit_selected_ratios(declaration.get('text') or '')
+        expected = numeric_values(str(declaration.get('number') or ''))
+        if len(selections) == 1 and len(expected) == 1:
+            decision = next(iter(selections))
+            if decision[1] in expected:
+                chosen_ratio = decision
+    named_percent = _named_percent_target(declaration) if native_navigation and unit in {'%', 'percent'} else None
+    if not any((terms, physical_recall, capacity_recall, thermal_cohort, gray_parent_sections, ratio_anchors,
+                chosen_ratio, named_percent)):
         return [], audit
     dataset = declaration.get('dataset')
     dataset = normalized(dataset) if isinstance(dataset, str) else ''
@@ -2318,7 +2497,17 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
                         and any(p.get('kind') == 'source' and p.get('source_id') == 'pdf' and p.get('bbox')
                                 for p in block.get('provenance') or [])
                         and ratio_anchors & _ratio_context_anchors(source))
+        native_measurement_block = ((chosen_ratio or named_percent) and measurement_scope
+            and _has_native_heading(model, sections[sid])
+            and any(p.get('kind') == 'source' and p.get('source_id') == 'pdf' and p.get('bbox')
+                    and p.get('page_index') == block['page'] - 1 for p in block.get('provenance') or []))
+        chosen_ratio_result = (native_measurement_block and chosen_ratio
+                               and chosen_ratio in _explicit_selected_ratios(source))
+        named_percent_values = (_native_named_percent_values(source, *named_percent[:2])
+                                if native_measurement_block and named_percent else set())
         native_signals = [kind for matched, kind in (
+            (chosen_ratio_result, 'native_selected_formulation_ratio'),
+            (named_percent_values, 'native_named_percentage'),
             (measured_comparison, 'measured_comparison'),
             (capacity_result, 'capacity_comparison'),
             (thermal_result, 'validation_cohort_mean'),
@@ -2338,8 +2527,11 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
         if not native_signals and not method_match and not dataset_match:
             continue
         if native_signals:
-            score += 6
-            signals.append({'kind': native_signals[0], 'weight': 6})
+            # Keep alternate values for the same measured subject and metric so
+            # the verifier can assess conflicting readings under their conditions.
+            weight = 9 if named_percent_values and named_percent[2] in named_percent_values else 6
+            score += weight
+            signals.append({'kind': native_signals[0], 'weight': weight})
         native_paths[sid] = [{'section_id': chapter, 'title': sections[chapter].get('title', '')}] + list(reversed(source_path))
         ranked.append((score, index, signals))
     ranked.sort(key=lambda item: (-item[0], item[1]))
@@ -3599,11 +3791,19 @@ def _uncovered_structure_candidates(declarations, context):
                 covered.setdefault(sid, set()).update(represented)
                 covered[sid].update(grounded_condition_counts(declaration['condition'], text))
     native_measurements = _native_measurements_covered(declarations, spans)
+    percentage_tokens = _percentage_obligations(context)
+    percent_counts = Counter((token['abstract_span_id'], token['value']) for token in percentage_tokens)
+    percentage_offsets = {token['start'] for token in percentage_tokens}
     uncovered = []
+    for token in _missing_percentage_occurrences(declarations, context):
+        item = {'abstract_span_id': token['abstract_span_id'], 'value': token['value']}
+        if percent_counts[(token['abstract_span_id'], token['value'])] > 1:
+            item['start'] = token['start']
+        uncovered.append(item)
     for sid, value, unit in dict.fromkeys(
         (row['abstract_span_id'], row['value'], row.get('unit') if row.get('unit') in _NATIVE_RESULT_UNITS else None)
         for row in context['numeric_candidates'] if row.get('role') != 'comparison_condition'
-        and (row['start'], row['end']) not in entailed_offsets
+        and row['start'] not in percentage_offsets and (row['start'], row['end']) not in entailed_offsets
     ):
         if unit:
             if (sid, value, unit) not in native_measurements:
@@ -3773,6 +3973,12 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered, *, sco
                 proven = False
                 break
             required = numeric_values(str(row.get('number', ''))) & required_by_span[sid]
+            if reason == 'invalid numeric value' and not str(row.get('number', '')).strip():
+                quote = row.get('text')
+                if (row.get('unit') != '' or not isinstance(quote, str) or not grounded_quote(quote, spans[sid])
+                        or required_by_span[sid] & numeric_values(quote)):
+                    proven = False
+                    break
             allow_metric_match = mapping_error or not scope_error
             if ((not allow_metric_match and not required)
                     or (required and not covered_by_replacement(
@@ -3911,7 +4117,9 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
             key = (row['abstract_span_id'], row['value'],
                    row.get('unit') if row.get('unit') in _NATIVE_RESULT_UNITS else None)
             by_value.setdefault(key, row)
-    targets = [(f'r{index}', by_value[(item['abstract_span_id'], item['value'], item.get('unit'))])
+    by_offset = {row['start']: row for row in context['numeric_candidates']}
+    targets = [(f'r{index}', by_offset[item['start']] if 'start' in item
+                else by_value[(item['abstract_span_id'], item['value'], item.get('unit'))])
                for index, item in enumerate(uncovered, 1)]
     existing_ids = {row['id'] for row in completed['declarations'] + completed['contributions']}
     chapter_context = structure_input(context)
@@ -4006,7 +4214,8 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
                     contribution = {'id': cid, 'abstract_span_id': contribution_span}
                 else:
                     contribution = next(item for item in completed['contributions'] if item['id'] == cid)
-                source_unit = target.get('unit') or ('%' if re.match(r'\s*[%％]', context['abstract'][target['end']:]) else None)
+                unit = _PERCENT_UNIT.match(context['abstract'], target['end'])
+                source_unit = target.get('unit') or (re.sub(r'\s+', '', unit[0]).replace('％', '%') if unit else None)
                 declaration = {'metric': row.get('metric'), 'unit': source_unit or row.get('unit')}
                 for field in ('comparison', 'condition', 'dataset', 'method', 'baseline'):
                     value = row.get(field)

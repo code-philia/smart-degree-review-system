@@ -6,7 +6,7 @@ import pymupdf
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from five_rule_detector import Line, detect_lines, detect_pdf
+from five_rule_detector import Line, detect_lines, detect_pdf, extract_lines, reference_usage_context
 
 
 def line(page, text, y=100):
@@ -172,3 +172,66 @@ def test_genuine_missing_citation_preserves_marker_and_original_offsets(left, ri
     assert finding['text_range'] == [text.index(marker), text.index(marker) + len(marker)]
     assert marker in finding['message']
     assert [f['token'] for f in result['24']['findings']] == ['2']
+
+
+def test_repeated_appendix_running_header_does_not_end_the_bibliography(tmp_path):
+    path = tmp_path / 'appendix-running-header.pdf'
+    appendix = 'Appendix A Research Methods'
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((70, 90), 'Introduction', fontsize=16)
+        page.insert_text((70, 130), 'Prior studies [1,2,3] and missing work [98].', fontsize=12)
+        page = pdf.new_page()
+        page.insert_text((402, 80), appendix, fontsize=9)
+        page.insert_text((270, 140), 'References', fontsize=16)
+        page.insert_text((70, 180), '[1] Author. First work.', fontsize=12)
+        page.insert_text((70, 204), '[2] Author. Second work.', fontsize=12)
+        page = pdf.new_page()
+        page.insert_text((402, 80), appendix, fontsize=9)
+        page.insert_text((70, 140), '[3] Author. Third work.', fontsize=12)
+        page.insert_text((70, 164), '[4] Author. Fourth work.', fontsize=12)
+        page.insert_text((70, 188), '[5] Author. Unused work.', fontsize=12)
+        page = pdf.new_page()
+        page.insert_text((402, 80), appendix, fontsize=9)
+        page.insert_text((200, 117), appendix, fontsize=16)
+        page.insert_text((70, 160), '[99] is cited alongside work [4].', fontsize=12)
+        pdf.save(path)
+
+    rules = detect_pdf(path, [22, 24])['rules']
+    assert [(f['page'], f['token']) for f in rules['22']['findings']] == [(1, '98'), (4, '99')]
+    assert [f['token'] for f in rules['24']['findings']] == ['5']
+    lines, page_count = extract_lines(path)
+    usage = reference_usage_context(lines, 4, page_count)
+    assert usage['status'] == 'citation_found'
+    assert usage['entry_page'] == 3
+
+
+@pytest.mark.parametrize('equation, rhs', [('V=', ''), ('=[0.2,0.8] ×', '=74')])
+def test_native_transposed_vector_is_not_a_citation(tmp_path, equation, rhs):
+    path = tmp_path / 'transposed-vector.pdf'
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((70, 90), 'Introduction', fontsize=16)
+        expression = f'{equation}[10,90]'
+        page.insert_text((140, 130), expression, fontsize=12)
+        end = 140 + pymupdf.get_text_length(expression, fontsize=12)
+        page.insert_text((end, 126), 'T', fontsize=8)
+        page.insert_text((end + pymupdf.get_text_length('T', fontsize=8), 130),
+                         f'{rhs}; see source [2,92].', fontsize=12)
+        page.insert_text((70, 170), 'Other observations refer to [2,90].', fontsize=12)
+        page.insert_text((70, 210), 'The previous works [1,83] validate the formula.', fontsize=12)
+        page.insert_text((70, 250), 'Source list = [2,91] T is discussed here.', fontsize=12)
+        page = pdf.new_page()
+        page.insert_text((70, 90), 'References', fontsize=16)
+        page.insert_text((70, 130), '[1] Author. First work.', fontsize=12)
+        page.insert_text((70, 154), '[2] Author. Second work.', fontsize=12)
+        page.insert_text((70, 178), '[10] Author. Unused work.', fontsize=12)
+        page.insert_text((70, 202), '[83] Author. Validation method.', fontsize=12)
+        pdf.save(path)
+
+    rules = detect_pdf(path, [22, 24])['rules']
+    assert [(f['token'], f['text_excerpt']) for f in rules['22']['findings']] == [
+        ('92', f'{expression}T{rhs}; see source [2,92].'),
+        ('90', 'Other observations refer to [2,90].'),
+        ('91', 'Source list = [2,91] T is discussed here.')]
+    assert [f['token'] for f in rules['24']['findings']] == ['10']

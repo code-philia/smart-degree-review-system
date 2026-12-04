@@ -829,3 +829,93 @@ def native_acquisition_block(text, name, page):
             'source_node_id': name, 'block_id': f'{name}:p{page}', 'text': text,
             'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': page - 1,
                             'bbox': [10, 20, 30, 40]}]}
+
+@pytest.mark.parametrize('separator', ['，', '。'])
+def test_same_percentage_in_independent_claims_requires_both_source_occurrences(separator):
+    first = '准确率92.5%'
+    second = '召回率92.5%'
+    _, model, context, proposal = source_structure('本文提出融合模型。' + first + separator + second + '。')
+    declaration = proposal['declarations'][0]
+    declaration['text'] = first
+    resolved = n.resolve_structure(proposal, context, model)
+
+    with pytest.raises(n.ContractError, match='missing abstract percentage declarations'):
+        n.validate_structure(resolved, context, model)
+    tokens = [row for row in context['numeric_candidates'] if row['value'] == '92.5']
+    missing = n._uncovered_structure_candidates(resolved['declarations'], context)
+    assert len(missing) == 1 and missing[0]['abstract_span_id'] == tokens[1]['abstract_span_id']
+    diagnostics = n.structure_failure_diagnostics(resolved, context, model)
+    assert any(row['kind'] == 'uncovered_numeric_candidates' and
+               [token['start'] for token in row['candidates']] == [tokens[1]['start']]
+               for row in diagnostics)
+
+    second_declaration = {**declaration, 'id': 'd2', 'text': second, 'metric': '召回率',
+                          'abstract_span_id': tokens[1]['abstract_span_id']}
+    resolved['declarations'].append(second_declaration)
+    resolved['mappings'].append({**resolved['mappings'][0], 'declaration_id': 'd2'})
+    assert n.validate_structure(resolved, context, model)
+
+
+def test_only_reported_formulation_and_measurements_are_required():
+    text = ('添加量为基料质量的30 %时，粘度降低了12%。选取30 %的配比作为后续添加比例。'
+            '将反应物浓度为0.4 mg/mL 条件下制备的试剂加入后，第2 次触变循环恢复率降低了8%。'
+            '测得反应物浓度为0.4 mg/mL，恢复率为13%。重复试验的成功次数为2次。')
+    accepted, _ = n.numeric_candidates(text)
+    assert [(row['value'], row.get('role')) for row in accepted] == [
+        ('30', 'comparison_condition'), ('12', None), ('30', None),
+        ('0.4', 'comparison_condition'), ('2', 'comparison_condition'), ('8', None),
+        ('0.4', None), ('13', None), ('2', None),
+    ]
+
+
+def test_qualified_percentages_and_compound_units_keep_the_literal_measurement():
+    text = ('所得样品的负载量达到75\nwt%，饱和吸附量为0.614 g·g−1。'
+            '最大功率密度达到436 W·m-2，单位面积集水量最高达2.7 kg·m⁻²。'
+            '面外热导率为15.4 W·m-1·K-1。')
+    accepted, _ = n.numeric_candidates(text)
+
+    assert [row['value'] for row in accepted] == ['75', '0.614', '436', '2.7', '15.4']
+    assert n.percentage_values(text) == {'75'}
+
+
+def test_recovery_retires_grounded_qualitative_proposal_without_a_required_token():
+    _, _, context, structure = source_structure('本文提出融合模型。准确率92.5%。排序速度明显提升。')
+    qualitative, required = [span['text'] for span in context['abstract_spans'][1:]][::-1]
+    extra = {**structure['declarations'][0], 'id': 'extra', 'abstract_span_id': 'a3',
+             'number': '', 'unit': '', 'text': qualitative}
+    recovered = {**structure['declarations'][0], 'abstract_span_id': 'a2', 'number': '92.5', 'text': required}
+    rejected = [{'declaration_id': 'extra', 'reason': 'invalid numeric value'}]
+
+    assert n._reject_ungrounded_proposals(rejected, [{'declarations': [extra]}], context, [recovered]) == ['extra']
+    assert not n._reject_ungrounded_proposals(rejected, [{'declarations': [extra]}], context, [], scope_only=True)
+    wrong = {**extra, 'abstract_span_id': 'a2', 'text': required}
+    assert not n._reject_ungrounded_proposals(rejected, [{'declarations': [wrong]}], context, [recovered])
+
+
+def test_load_condition_and_dimension_label_leave_measured_outcomes_in_scope():
+    abstract = ('在户外400 W·m-2 热负荷下，3D 打印材料的热源温度平均低18.8 ℃。'
+                '测得热流密度为400 W·m-2。于4 °C 进行冷藏期间，实测损失率为15%。')
+    accepted, excluded = n.numeric_candidates(abstract)
+    assert [(row['value'], row.get('role')) for row in accepted] == [
+        ('400', 'comparison_condition'), ('18.8', None), ('400', None),
+        ('4', 'comparison_condition'), ('15', None),
+    ]
+    assert ('3', 'identifier_or_metric_index') in {(row['value'], row['reason']) for row in excluded}
+
+
+def test_structure_repair_reports_uncovered_percentage_when_declarations_are_scalar():
+    abstract = '模型准确率为92.5%。'
+    candidates, excluded = n.numeric_candidates(abstract)
+    context = {
+        'abstract': abstract, 'abstract_spans': n.abstract_spans(abstract),
+        'numeric_candidates': candidates, 'excluded_numeric_tokens': excluded,
+        'section_aliases': {},
+    }
+    model = {'sections': {}, 'blocks': []}
+    invalid = {'declarations': 37, 'preconditions': [
+        {'id': key, 'passed': True, 'reason': '原文可核验', 'suggestion': ''} for key in sorted(n.CONDITIONS)
+    ]}
+
+    diagnostics = n.structure_failure_diagnostics(invalid, context, model)
+    missing = [item for item in diagnostics if item['kind'] == 'uncovered_numeric_candidates']
+    assert [row['value'] for item in missing for row in item['candidates']] == ['92.5']
