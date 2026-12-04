@@ -11,7 +11,7 @@ import unicodedata
 from pathlib import Path
 
 import pymupdf
-from .structure import assess_structure, section_display_name
+from .structure import _contents_page, assess_structure, is_bibliography_heading, section_display_name
 from .document_language import assess_body_language
 
 VERSION = 'paper-admission/2.0'
@@ -38,6 +38,13 @@ _PROPOSAL_BODY_START = re.compile(
     r'^(?:中文摘要|英文摘要|摘要|目录|abstract|contents|introduction)(?:\s|[:：—–-]|$)', re.I)
 _PROPOSAL_FIELD = re.compile(
     r'^(?:开题答辩|开题)(?P<field>日期|时间|地点)(?:$|:|date\b|time\b|venue\b)', re.I)
+_THESIS_TEMPLATE_TITLE = '上海交通大学学位论文格式模板'
+_THESIS_TEMPLATE_INSTRUCTIONS = re.compile(
+    r'为\s*规范\s*研究生\s*学位\s*论文\s*的\s*撰写|'
+    r'特\s*(?:制作|制定|制订|编制)\s*(?:本|此)\s*模板|'
+    r'\bthis\s+(?:dissertation\s+)?template\s+(?:is|was|has\s+been)\b', re.I)
+_BIBLIOGRAPHY_ENTRY = re.compile(r'^\s*[\[［](\d{1,4})[\]］]\s*', re.M)
+_PAPER_IDENTITY_CONFIRMED = '已识别论文正文及相互印证的学术结构。'
 
 
 def _has_proposal_cover(opening):
@@ -57,6 +64,67 @@ def _has_proposal_cover(opening):
     fields = {match['field'] for text in opening
               if (match := _PROPOSAL_FIELD.match(_SPACE.sub('', text)))}
     return '地点' in fields and bool(fields & {'日期', '时间'})
+
+
+def _is_non_paper_opening_line(text):
+    return (len(text) <= 130 and
+            _NON_PAPER.search(_SPACE.sub('', text) if re.search(r'[\u4e00-\u9fff]', text) else text))
+
+
+def _has_only_template_title_on_thesis_cover(pages):
+    for page in pages:
+        opening = [unicodedata.normalize('NFKC', line['text']).strip()
+                   for line in page['lines'] if line['text'].strip()][:16]
+        if opening:
+            break
+    else:
+        return False
+    matched = {_SPACE.sub('', text) for text in opening if _is_non_paper_opening_line(text)}
+    return (matched == {_THESIS_TEMPLATE_TITLE}
+            and any(_COVER.fullmatch(text) or _COVER.fullmatch(_SPACE.sub('', text))
+                    for text in opening))
+
+
+def _has_filled_thesis_template(pages, structure):
+    """Corroborate a retained cover title with the manuscript's sections and content."""
+    if (structure['profile'] != 'chinese-thesis'
+            or not all(structure['observed_sections'].get(name)
+                       for name in ('目录', '引言', '主体', '参考文献'))):
+        return False
+    abstract_pages = []
+    for name, pattern, minimum in [('摘要', r'[\u3400-\u9fff]', 80),
+                                   ('英文摘要', r'\b[A-Za-z]{2,}\b', 60)]:
+        section = structure['abstract_sections'].get(name, {})
+        if section.get('status') != 'complete':
+            return False
+        index = section['page_number'] - 1
+        text = '\n'.join(line['text'] for line in pages[index]['lines'])
+        if len(re.findall(pattern, text)) < minimum or _THESIS_TEMPLATE_INSTRUCTIONS.search(text):
+            return False
+        abstract_pages.append(index)
+    if len(set(abstract_pages)) != 2:
+        return False
+    # A contents entry or running title alone does not establish a bibliography.
+    for index in range(max(abstract_pages) + 1, len(pages)):
+        page = pages[index]
+        if _contents_page(page):
+            continue
+        texts = [line['text'] for line in page['lines']]
+        for offset, title in enumerate(texts):
+            if not is_bibliography_heading(title):
+                continue
+            following = texts[offset + 1:]
+            if index + 1 < len(pages):
+                following += [line['text'] for line in pages[index + 1]['lines']]
+            source = '\n'.join(following[:40])
+            entries = list(_BIBLIOGRAPHY_ENTRY.finditer(source))
+            if [int(entry[1]) for entry in entries[:2]] != [1, 2]:
+                continue
+            if all(re.search(r'\b(?:18|19|20)\d{2}\b', source[start.end():end])
+                   for start, end in [(entries[0], entries[1].start()),
+                                      (entries[1], entries[2].start() if len(entries) > 2 else len(source))]):
+                return True
+    return False
 
 
 class DocumentAdmissionError(ValueError):
@@ -81,8 +149,7 @@ def assess_pages(pages):
     first_page = normalized[0][0] if normalized else 0
     opening = [text for index, text in normalized if index == first_page][:16]
     proposal = _has_proposal_cover(opening)
-    non_paper = any(_NON_PAPER.search(_SPACE.sub('', text) if re.search(r'[\u4e00-\u9fff]', text) else text)
-                    for text in opening if len(text) <= 130)
+    non_paper = any(_is_non_paper_opening_line(text) for text in opening)
     cover = any(index < 8 and len(text) <= 80 and _COVER.fullmatch(text)
                 for index, text in normalized) or any(index < 8 and _COVER.fullmatch(text) for index, text in compact)
     abstract = any(re.match(r'^(?:摘要|中文摘要|英文摘要|abstract)(?:[:：—–\s-]|$)', text, re.I) for _, text in normalized)
@@ -115,7 +182,7 @@ def assess_pages(pages):
                                or (references and len(research) >= 2 and (publisher or keywords)))
     accepted = bool(not non_paper and (thesis or article))
     reason_code = 'paper_structure_confirmed' if accepted else 'non_paper_identity' if non_paper else 'paper_identity_unconfirmed'
-    reason = ('已识别论文正文及相互印证的学术结构。' if accepted else
+    reason = (_PAPER_IDENTITY_CONFIRMED if accepted else
               '文档首页表明这是表单、说明材料或其他非论文文档。' if non_paper else
               '未能确认论文正文及学术结构；文件可能为非论文、仅有封面或文字不可读取的扫描件。')
     return {'version': VERSION, 'status': 'accepted' if accepted else 'rejected',
@@ -163,9 +230,17 @@ def assert_paper_pages(pages, *, allow_incomplete_structure=False, thesis_only=F
 
 def assess_document_pages(pages, *, thesis_only=False):
     assessment = assess_pages(pages)
-    if assessment['status'] != 'accepted':
+    template_cover = (assessment['reason_code'] == 'non_paper_identity'
+                      and assessment['signals']['academic_cover']
+                      and _has_only_template_title_on_thesis_cover(pages))
+    if assessment['status'] != 'accepted' and not template_cover:
         return {**assessment, 'stage': 'identity'}
     structure = assess_structure(pages, assessment)
+    if template_cover:
+        if not _has_filled_thesis_template(pages, structure):
+            return {**assessment, 'stage': 'identity'}
+        assessment = {**assessment, 'status': 'accepted', 'reason_code': 'paper_structure_confirmed',
+                      'reason': _PAPER_IDENTITY_CONFIRMED}
     if thesis_only and structure['profile'] == 'research-article':
         return {**assessment, 'status': 'rejected', 'stage': 'identity',
                 'reason_code': 'research_article_not_thesis',

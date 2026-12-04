@@ -108,6 +108,36 @@ def test_native_citation_destination_recovers_bare_number_only(tmp_path):
     assert result['22']['findings'] == []
     assert [f['token'] for f in result['24']['findings']] == ['127']
 
+
+def test_miller_plane_direction_pairs_are_not_reference_numbers():
+    text = '计算跨层滑移 (1\u030502)[211] 路径上的能量，并参见文献[211]。'
+    lines = [line(1, '第1章 绪论', 50), line(1, text, 100), line(1, '(1\u030502) [211]', 140),
+             line(1, '（1\u030505）［501］', 180), line(1, 'The (001)[110] slip direction was used.', 220)]
+    expected = text.rindex('[211]')
+    rule = detect_lines(lines + bibliography(), [22])['22']
+    assert [(f['token'], f['text_range']) for f in rule['findings']] == [('211', [expected, expected + 5])]
+
+
+def test_miller_direction_does_not_count_as_use_of_an_existing_reference():
+    lines = [line(1, '第1章 绪论', 50), line(1, '采用已有模型[1]。', 100),
+             line(1, '(1\u030502) [211]', 140),
+             line(2, '参考文献', 50), line(2, '[1] First work.', 100), line(2, '[211] Unused work.', 130)]
+    rule = detect_lines(lines, [24])['24']
+    assert [f['token'] for f in rule['findings']] == ['211']
+
+
+@pytest.mark.parametrize('citation_proof', ['superscript', 'linked'])
+def test_genuine_native_citation_after_a_miller_plane_is_still_reported(citation_proof):
+    text = '(1\u030502) [211]'
+    start = text.index('[')
+    marker_size = 8 if citation_proof == 'superscript' else 12
+    links = ((start + 1, len(text) - 1),) if citation_proof == 'linked' else ()
+    styled = Line(1, text, (70, 100, 200, 112), 600, 800,
+                  ((0, start, 12), (start, len(text), marker_size)), links)
+    result = detect_lines([line(1, '第1章 绪论', 50), styled] + bibliography(), [22])['22']
+    assert [f['token'] for f in result['findings']] == ['211']
+
+
 @pytest.mark.parametrize('left,right', [('[', ']'), ('［', '］')])
 @pytest.mark.parametrize('data', ['X{left}999{right}', 'F1-score 0.56{left}99{right}',
                                   '{left}2,2{right}', 'THIS{left}0{right}, THIS{left}1{right}'])

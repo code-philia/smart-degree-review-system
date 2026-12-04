@@ -136,3 +136,26 @@ def test_body_prose_and_a_later_caption_do_not_supply_an_unnumbered_main_chapter
     earlier_prose = line("这段解释没有独立的章标题，仍属于前一章。", x=90, y=86, size=12, bold=False)
     pages[5]["lines"].insert(1, earlier_prose)
     assert assess_document_pages(pages)["missing_sections"] == ["主体"]
+
+
+@pytest.mark.parametrize('real_body', [True, False])
+def test_reference_column_heading_does_not_end_the_core_body_scope(real_body):
+    pages = native_thesis()
+    for text, left, right in [('参考文献', 95, 138), ('方法', 264, 286), ('报告结果', 444, 488)]:
+        item = line(text, y=620, size=10.5, x=left)
+        item['bbox'][2] = right
+        pages[4]['lines'].append(item)
+    if not real_body:
+        del pages[5]
+
+    assessment = assess_document_pages(pages)
+    assert assessment['structure']['observed_sections']['主体'] is real_body
+
+
+def test_split_bilingual_bibliography_title_still_supplies_reference_evidence():
+    pages = native_thesis()
+    left = line('参考文献', x=160)
+    left['bbox'][2] = 225
+    pages[-1]['lines'][:1] = [left, line('References', x=243)]
+
+    assert assess_document_pages(pages)['structure']['observed_sections']['参考文献'] is True

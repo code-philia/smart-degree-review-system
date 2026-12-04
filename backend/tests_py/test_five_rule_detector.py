@@ -157,6 +157,30 @@ class FiveRuleDetectorTests(unittest.TestCase):
         self.assertEqual(result['status'], 'unsupported')
         self.assertEqual(result['findings'], [])
 
+    def test_rule_28_resolves_duplicate_subsections_within_their_numbered_parent(self):
+        headings = [('2.7 前章小结', 1), ('3.1 研究背景', 2), ('3.5 机理分析', 4),
+                    ('3.5.1 电压异常分析', 4), ('3.5.2 自放电分析', 5),
+                    ('3.5.3 漏液失效分析', 6), ('3.6 本章小结', 7)]
+        body = [line(page + 4, str(page), 728, 295) for page in range(1, 8)]
+        for index, (title, page) in enumerate(headings):
+            y = 90 + (index % 2) * 30
+            body.append(Line(page + 4, title, (85, y, 240, y + 15), 600, 800))
+            if title.startswith('3.5.'):
+                y = 400 + index * 20
+                body.extend([line(5, '表格内的同一方法', y, 100),
+                             line(5, title, y, 320)])
+
+        for wrong_page in (False, True):
+            with self.subTest(wrong_page=wrong_page):
+                contents = [line(2, '目录', 40)]
+                for index, (title, page) in enumerate(headings):
+                    shown = 1 if wrong_page and title.startswith('3.5.2 ') else page
+                    contents.append(line(2, f'{title}........{shown}', 80 + index * 20))
+                result = detect_lines(contents + body, [28])['28']
+                self.assertEqual(result['status'], 'completed')
+                self.assertEqual([(f['token'], f['actual_page']) for f in result['findings']],
+                                 [('1', 5)] if wrong_page else [])
+
     def test_missing_bibliography_is_unsupported_not_clean(self):
         result = detect_lines([line(1, '第1章 绪论'), line(1, '已有研究[1]')], [22, 24])
         self.assertEqual(result['22']['status'], 'unsupported')

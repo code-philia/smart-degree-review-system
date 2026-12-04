@@ -14,6 +14,7 @@ _ACHIEVEMENTS = re.compile(
     r'(?:作者简介及)?(?:攻读(?:硕士|博士)?(?:学位)?期间|作者在学期间)'
     r'(?:(?:已|所)?发表(?:的|或录用的)?(?:学术)?论文(?:目录|清单)?|'
     r'(?:学术)?论文[和与及]科研成果(?:目录|清单)?|(?:取得的|的)?(?:研究|科研|学术)成果(?:目录|清单)?)|'
+    r'listofpapers|'
     r'(?:listof)?(?:(?:academic|research)?publications(?:and(?:research)?achievements)?|(?:research)?achievements))$', re.I)
 _TYPE = re.compile(r'[\[［]\s*([A-Za-z]{1,3})(?:\s*/\s*([A-Za-z]{1,2}))?\s*[\]］]')
 _WRAPPED_TYPE = re.compile(r'[\[［][A-Za-z/ \t]*\r?\n[A-Za-z/ \t]*[\]］]')

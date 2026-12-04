@@ -71,6 +71,27 @@ def test_english_keywords_and_continuation_pages_compile(label):
     assert result['status'] == 'accepted'
 
 
+@pytest.mark.parametrize('keyword_tail', ['Keywords: software; analysis', 'Keywords:'])
+def test_references_word_split_off_a_prose_line_does_not_end_english_abstract(keyword_tail):
+    first = page('Abstract', EN)
+    continuation = page('references', 'for the method aid interpretation.', keyword_tail)
+    for line, box in zip(continuation['lines'], ([90, 415, 141, 432], [153, 415, 370, 432], [90, 475, 420, 492])):
+        line.update(bbox=box, font_size=12)
+
+    assessment = assess_document_pages(paper(en=[first, continuation]))
+    evidence = assessment['structure']['abstract_sections']['英文摘要']
+    assert evidence['has_keywords'] is (keyword_tail != 'Keywords:')
+
+
+def test_standalone_references_heading_still_closes_abstract_before_loose_keywords():
+    closing = page('References', 'Keywords: software; analysis')
+    closing['lines'][0].update(bbox=[90, 110, 152, 126], font_size=12)
+    closing['lines'][1].update(bbox=[90, 160, 330, 176], font_size=12)
+
+    assessment = assess_document_pages(paper(en=[page('Abstract', EN), closing]))
+    assert '英文摘要' in assessment['incomplete_sections']
+
+
 def test_other_abstract_body_and_appendix_cannot_supply_a_keyword_closing():
     pages = paper(zh=[page('摘要', ZH)])
     pages.extend([page('附录', '关键词：软件')])

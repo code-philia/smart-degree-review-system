@@ -13,20 +13,20 @@ PART = '学术论文和科研成果目录'
 TITLE = 'List of Publications'
 
 def native_ir(tmp_path, *, size=14.04, bold=True, centered=True, y=110, prior=False,
-              following='As first author:', header_only=False):
+              following='As first author:', header_only=False, title=TITLE):
     pdf = tmp_path / 'understated-publications.pdf'
     with pymupdf.open() as doc:
         page = doc.new_page(width=612, height=792)
         page.insert_text((72, 120), 'References', fontsize=18, fontname='tibo')
         page.insert_text((72, 180), '393. Author. A real journal article[J]. Journal of Tests, 2026.', fontsize=12, fontname='tiro')
         page = doc.new_page(width=612, height=792)
-        page.insert_text((260, 60), TITLE, fontsize=12, fontname='tiro')
+        page.insert_text((260, 60), title, fontsize=12, fontname='tiro')
         if prior:
             page.insert_text((72, 155), 'This preceding reference continues as ordinary body text.', fontsize=12, fontname='tiro')
         if not header_only:
             font = 'tibo' if bold else 'tiro'
-            width = pymupdf.get_text_length(TITLE, fontname=font, fontsize=size)
-            page.insert_text(((612-width)/2 if centered else 72, y), TITLE, fontsize=size, fontname=font)
+            width = pymupdf.get_text_length(title, fontname=font, fontsize=size)
+            page.insert_text(((612-width)/2 if centered else 72, y), title, fontsize=size, fontname=font)
             page.insert_text((72, y+35), following, fontsize=12, fontname='tibo')
             page.insert_text((72, y+65), '1) Author. Published research article. Journal of Tests, 2026.', fontsize=12, fontname='tiro')
         doc.save(pdf)
@@ -42,6 +42,12 @@ def test_centered_bold_english_publication_heading_is_recovered(tmp_path, size):
     assert not any(n['kind']=='Heading' and n.get('text','').strip()==TITLE for n in ir['nodes'])
     assert missing(ir) == []
     assert ir == before
+
+
+@pytest.mark.parametrize('header_only', [False, True])
+def test_list_of_papers_requires_actual_section_heading(tmp_path, header_only):
+    ir = native_ir(tmp_path, title='LIST OF PAPERS', size=15.96, header_only=header_only)
+    assert len(missing(ir)) == int(header_only)
 
 @pytest.mark.parametrize('following', ['As co-author:', '1) Author. A published paper[J]. Journal, 2026.', '[1] Author. A published paper[J]. Journal, 2026.'])
 def test_publication_list_context_is_accepted(tmp_path, following):

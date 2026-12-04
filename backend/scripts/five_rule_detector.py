@@ -33,6 +33,9 @@ _TENSOR_SHAPE = re.compile(
     r'(?:张量|矩阵|向量|数组|权重|偏置|\b(?:tensors?|matri(?:x|ces)|vectors?|arrays?|weights?|bias(?:es)?))'
     r'\s*(?:为|是|记为|表示为)?\s*[A-Za-z\u0370-\u03ff\U0001d400-\U0001d7cb](?:_?\d{1,3})?'
     r'(?:\s*\[\s*\d+\s*\])+', re.I)
+_MILLER_PLANE = re.compile(r'[（(]\s*(?P<indices>(?:\d[\u0304\u0305]?\s*){3})[)）]\s*$')
+_MILLER_DIRECTION_CONTEXT = re.compile(
+    r'^\s*(?:滑移方向|滑移路径|晶向|方向|路径|(?:slip\s+)?(?:directions?|paths?)\b)', re.I)
 _DIMENSION_ROW = re.compile(r'^\s*\[\s*\d+(?:\s*[,，]\s*\d+)*\s*\]\s*$')
 _STORED_VARIABLE = re.compile(r'^[A-Za-z_]\w{0,12}\s*[(（](?:HBM|DRAM|SRAM|BRAM|DDR\d?|memory)[)）]$', re.I)
 # A bare 式 can introduce an equation, but 方式/模式/形式/范式： often introduce numbered lists.
@@ -60,7 +63,7 @@ _TOC_SECTION_LEVELS = r'(?:[.．]\d+)*'
 _TOC_PAGE_CHAPTER = re.compile(
     rf'^(?:第\s*(?:\d+|[一二三四五六七八九十]+)\s*章|\d+{_TOC_SECTION_LEVELS}(?:[.．](?=\s|[\u4e00-\u9fff])|\s))')
 _TOC_HEADING = re.compile(
-    rf'^(?:第\s*[一二三四五六七八九十\d]+\s*章|[1-9]\d*{_TOC_SECTION_LEVELS}[.．]?(?=\s|[\u4e00-\u9fff])'
+    rf'^(?:第\s*[一二三四五六七八九十\d]+\s*章|(?P<section>[1-9]\d*{_TOC_SECTION_LEVELS})[.．]?(?=\s|[\u4e00-\u9fff])'
     r'|chapter\s+[1-9]\d*|致谢|参考文献|附录|acknowledg(?:e)?ments?|references|bibliography'
     r'|学术论文|科研成果|研究成果|攻读.{0,20}期间|发表.{0,12}论文|个人简历|作者简介|publications?|research\s+(?:outputs?|achievements?))',
     re.I)
@@ -630,11 +633,29 @@ def _body_citation_style(body: list[Line], labels: set[int]) -> float | None:
     return median(ratios) if len(ratios) >= 5 else None
 
 
+def _miller_direction(line: Line, match: re.Match[str]) -> bool:
+    if not re.fullmatch(r'\d{3}', match[1]):
+        return False
+    plane = _MILLER_PLANE.search(line.text, 0, match.start())
+    if not plane:
+        return False
+    ratio = _marker_size_ratio(line, match)
+    if (ratio is not None and ratio < .82) or any(
+            start <= match.start(1) and end >= match.end(1) for start, end in line.citation_links):
+        return False
+    # A named direction/path or an isolated plane-and-direction label with an
+    # explicit overbar distinguishes these indices from adjoining citations.
+    after = line.text[match.end():]
+    return bool(_MILLER_DIRECTION_CONTEXT.match(after)
+                or (not line.text[:plane.start()].strip() and not after.strip()
+                    and re.search(r'[\u0304\u0305]', plane['indices'])))
+
+
 def _citation_numbers(line: Line, max_ref: int, citation_style: float | None) -> list[tuple[int, str, list[int]]]:
     text = line.text
     found = []
     for match in _CITATION.finditer(text):
-        if _is_array_index(text, match):
+        if _is_array_index(text, match) or _miller_direction(line, match):
             continue
         numbers = []
         raw_numbers = match.group(1)
@@ -895,23 +916,36 @@ def _printed_page_numbers(body: list[Line]) -> dict[int, int]:
 
 def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
     entries = []
+    titles_by_section = defaultdict(set)
     for line in _visual_rows([item for item in lines if item.page in toc_pages]):
         match = _TOC_ENTRY.match(line.text)
-        if match and _TOC_HEADING.match(match.group(1).strip()):
+        if match and (title := _TOC_HEADING.match(match.group(1).strip())):
             heading = _compact(match.group(1))
             if len(heading) >= 2:
-                entries.append((heading, int(match.group(2)), line))
+                number = title['section']
+                section = tuple(re.split(r'[.．]', number)) if number else ()
+                if section:
+                    titles_by_section[section].add(heading)
+                entries.append((heading, int(match.group(2)), line, section))
     if len(entries) < 5:
         return _result(reason='未可靠识别至少五条目录页码')
     headings = _heading_candidates(body)
     matches = []
-    for heading, shown, line in entries:
+    for heading, shown, line, section in entries:
         pages = dict(headings.get(heading, {}))
         if not pages:
             for key, choices in headings.items():
                 if len(heading) >= 4 and key.startswith(heading) and len(key) - len(heading) <= 12:
                     for page, score in choices.items():
                         pages[page] = max(pages.get(page, 0), score)
+        parent_titles = titles_by_section.get(section[:-1], ())
+        if len(pages) > 1 and len(parent_titles) == 1:
+            parent_pages = headings.get(next(iter(parent_titles)), {})
+            if len(parent_pages) == 1:
+                # A uniquely located parent bounds its subsections. Earlier copies
+                # in tables and prose cannot be their actual heading positions.
+                parent_page = next(iter(parent_pages))
+                pages = {page: score for page, score in pages.items() if page >= parent_page}
         if pages:
             best_score = max(pages.values())
             # A true chapter heading is normally its first strong occurrence;

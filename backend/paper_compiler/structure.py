@@ -37,6 +37,23 @@ def is_bibliography_heading(text):
     return bool(_BIBLIOGRAPHY_TITLE.fullmatch(title))
 
 
+def _standalone_reference_heading(row, rows):
+    """Keep whole native heading lines, including split bilingual titles."""
+    box = row.get('bbox')
+    if not box:
+        return True
+    fragments = [row]
+    for other in rows:
+        if other is row or not (peer := other.get('bbox')):
+            continue
+        tolerance = max(2, min(box[3] - box[1], peer[3] - peer[1]) * .22)
+        if (min(abs(box[1] - peer[1]), abs(box[3] - peer[3])) <= tolerance
+                and max(box[0], peer[0]) >= min(box[2], peer[2]) - 1):
+            fragments.append(other)
+    return len(fragments) == 1 or is_bibliography_heading(' '.join(
+        fragment['text'] for fragment in sorted(fragments, key=lambda item: item['bbox'][0])))
+
+
 def section_display_name(name, profile):
     """Keep internal grammar keys stable while naming abstract languages clearly."""
     if name == '英文摘要' or (name == '摘要' and profile == 'english-thesis'):
@@ -265,8 +282,9 @@ def abstract_sections(pages, profile):
                                and (_BODY.fullmatch(heading) or _CONCLUSION.fullmatch(heading)
                                     or source.get('is_heading') or source.get('is_bold')
                                     or (normal_size and size > normal_size * 1.15)))
-            if (compact in {'目录', '目次', 'contents', 'tableofcontents', '参考文献',
-                            'references', 'bibliography', '致谢', 'acknowledgements'}
+            if (compact in {'目录', '目次', 'contents', 'tableofcontents', '致谢', 'acknowledgements'}
+                    or (compact in {'参考文献', 'references', 'bibliography'}
+                        and _standalone_reference_heading(source, texts))
                     or _INTRO.fullmatch(heading)
                     or chapter_heading):
                 return _abstract_statuses(sections, profile)
@@ -375,7 +393,8 @@ def _abstract_statuses(sections, profile):
 
 def assess_structure(pages, identity):
     page_rows = _grammar_rows(pages)
-    rows = [(index, row['text']) for index, values in enumerate(page_rows) for row in values]
+    positioned_rows = [(index, row) for index, values in enumerate(page_rows) for row in values]
+    rows = [(index, row['text']) for index, row in positioned_rows]
     normal_sizes = {index: median([row['font_size'] for row in values if row.get('font_size', 0) > 0] or [0])
                     for index, values in enumerate(page_rows)}
     styles = {(index, unicodedata.normalize('NFKC', line['text']).strip()):
@@ -398,7 +417,8 @@ def assess_structure(pages, identity):
     keywords = any(re.match(r'^(?:关键词|关键字|key\s*words?|index\s+terms)(?:\s*[:：—–-]\s*|\s+)\S', text, re.I)
                    or re.match(r'^(?:关键词|关键字)[:：]\S', compact(text)) for _, _, text in source_rows)
     intro = [(order, text) for order, _, text, heading in headings if _INTRO.fullmatch(heading)]
-    references = [(order, text) for order, _, text, _ in headings if is_bibliography_heading(text)]
+    references = [(order, text) for order, index, text, _ in headings if is_bibliography_heading(text)
+                  and _standalone_reference_heading(positioned_rows[order][1], page_rows[index])]
     first_body = min((order for order, _ in intro), default=-1)
     intro_key = _section_key(intro[0][1]) if intro else None
     intro_source = next(((index, text) for order, index, text in source_rows if order == first_body), None)
@@ -410,7 +430,15 @@ def assess_structure(pages, identity):
         if size and intro_style[0] and size < intro_style[0] * .88:
             return False
         key = _section_key(text)
-        return not (key and intro_key and (key[0] != intro_key[0] or key[2] != intro_key[2]))
+        if not (key and intro_key and (key[0] != intro_key[0] or key[2] != intro_key[2])):
+            return True
+        # A chapter's introduction may be a subsection even when the final
+        # conclusion is an independently prominent main chapter.
+        return (intro_key[2] > 1 and key[2] == 1 and bool(normal_sizes[index])
+                and any(row['text'] == text and (box := row.get('bbox'))
+                        and box[1] < pages[index].get('height', 842) * .25
+                        and row.get('font_size', 0) > normal_sizes[index] * 1.15
+                        for row in page_rows[index]))
     conclusion = [(order, text) for order, index, text, heading in headings
                   if order > first_body and _CONCLUSION.fullmatch(heading) and core_conclusion(index, text)]
     # A stale Contents running label must not hide an independently prominent
