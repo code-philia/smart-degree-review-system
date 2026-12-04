@@ -919,3 +919,54 @@ def test_structure_repair_reports_uncovered_percentage_when_declarations_are_sca
     diagnostics = n.structure_failure_diagnostics(invalid, context, model)
     missing = [item for item in diagnostics if item['kind'] == 'uncovered_numeric_candidates']
     assert [row['value'] for item in missing for row in item['candidates']] == ['92.5']
+
+@pytest.mark.parametrize('criterion', ['（CR＜0.10）', '( C R < 0.08 )', '（CR≤0.12）'])
+def test_judgment_matrix_consistency_criterion_is_not_a_reported_numeric_result(criterion):
+    abstract = ('采用层次分析法对比例指标加权，通过判断矩阵一致性检验'
+                + criterion + '，最后报告模型准确率94.4%。')
+    _, _, context, _ = source_structure(abstract)
+    rows = context['numeric_candidates']
+    assert len(rows) == 2
+    assert rows[0].get('role') == 'comparison_condition'
+    assert rows[1]['value'] == '94.4' and 'role' not in rows[1]
+    assert n._uncovered_structure_candidates([], context) == [{'abstract_span_id': 'a1', 'value': '94.4'}]
+
+
+@pytest.mark.parametrize('source', [
+    '通过判断矩阵一致性检验（RI＜0.10），模型准确率94.4%。',
+    '判断矩阵一致性检验结果表明，实测CR＜0.10，模型准确率94.4%。',
+    '三组样本均通过判断矩阵一致性检验（CR＜0.10），模型准确率94.4%。',
+    '通过判断矩阵一致性检验（CR＝0.10），模型准确率94.4%。',
+])
+def test_reported_consistency_or_other_matrix_quantities_still_require_coverage(source):
+    candidates, _ = n.numeric_candidates(source)
+    assert len(candidates) == 2
+    assert candidates[0]['value'] == '0.1' and 'role' not in candidates[0]
+
+def test_reported_plan_values_remain_required_without_admitting_setup_values():
+    abstract = ('求解结果表明，在预算区间3000～5500万元、用工上限900人时，获得28套非支配方案。'
+                '按权重（0.33、0.34、0.33）进行TOPSIS排序，由17项任务组成均衡推荐方案，'
+                '预算3410万元、用工889人、综合效益70.66、协调水平69.59、'
+                '综合风险33.44、相对贴近度0.7147。')
+    _, _, context, _ = source_structure(abstract)
+    assert {row['value'] for row in n._uncovered_structure_candidates([], context)} == {
+        '28', '17', '3410', '889', '70.66', '69.59', '33.44', '0.7147',
+    }
+
+
+@pytest.mark.parametrize('source', [
+    '预计形成28套方案，预算上限5500万元，用工不超过900人。',
+    '若筛选出28套方案，推荐方案预算3410万元、用工889人仅为拟定的参考值。',
+    '按约束设置17项预算门槛，备选方案预算3410万元、最高允许用工889人。',
+])
+def test_planning_assumptions_do_not_become_reported_plan_results(source):
+    _, _, context, _ = source_structure(source)
+    assert n._uncovered_structure_candidates([], context) == []
+
+def test_recommended_plan_fields_preserve_grouped_numerals_in_parentheses():
+    abstract = ('根据综合排序选出由17项任务组成的推荐方案（预算：3,410万元、人力需求889 人·月、'
+                '效益70.66、协调水平69.59、风险33.44、贴近度0.7147），另有权重0.3。')
+    _, _, context, _ = source_structure(abstract)
+    assert {row['value'] for row in n._uncovered_structure_candidates([], context)} == {
+        '17', '3410', '889', '70.66', '69.59', '33.44', '0.7147',
+    }

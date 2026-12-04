@@ -690,7 +690,14 @@ def _comparison_condition(before, after):
     )
     humidity_input = re.match(
         r'\s*[%％]\s*(?:相\s*对\s*湿\s*度|R\s*H)\s*(?:(?:环境|条件|工况)\s*)?下', after, re.I)
-    return reserve or baseline or formulation_input or operating_input or humidity_input
+    consistency_criterion = (
+        re.search(r'判\s*断\s*矩\s*阵\s*(?:的\s*)?一\s*致\s*性\s*'
+                  r'(?:检\s*验|校\s*验|检\s*查)(?:\s*(?:条件|标准|阈值))?\s*'
+                  r'[（(]\s*C\s*R\s*[<＜≤]\s*$', prefix, re.I)
+        and re.match(r'\s*[)）]', after)
+        and not re.search(r'实测|测得|计算(?:得|结果)|(?:均|已|全部)\s*(?:已\s*)?通过', prefix)
+    )
+    return reserve or baseline or formulation_input or operating_input or humidity_input or consistency_criterion
 
 
 def _signed_coefficient(value, sign):
@@ -933,9 +940,55 @@ def _specific_capacity_result(before, after, unit):
                      _CAPACITY_METRIC.match(re.sub(r'^\s*(?:的)?\s*', '', after[unit.end():]))))
 
 
+_GENERATED_PLAN_COUNT = re.compile(
+    rf'(?:筛选(?:出)?|生成|求得|得到|获得|形成|输出)\s*(?:了\s*)?(?:共\s*)?'
+    rf'(?P<value>{_NUMBER.pattern})\s*(?P<unit>套|组)\s*[A-Za-z\u3400-\u9fff\s-]{{0,24}}?'
+    r'(?:方案|最优解|非支配解)'
+)
+_RECOMMENDED_PLAN = re.compile(r'(?:推荐|优选|均衡|折衷|折中|最优|选定)\s*(?:组合|配置|投资)?\s*方案')
+_RECOMMENDED_ITEM_COUNT = re.compile(rf'(?P<value>{_NUMBER.pattern})\s*项[\u3400-\u9fff\s]{{0,22}}$')
+_RECOMMENDED_PLAN_FIELD = re.compile(
+    rf'\s*(?P<label>[\u3400-\u9fff\s]{{2,20}}?)\s*[:：=＝]?\s*(?P<value>{_NUMBER.pattern})'
+    r'\s*(?P<unit>万元|亿元|元|人\s*(?:[·⋅∙×/\-／]\s*)?(?:年|月|日|天|时)|人次|人|项|套|个|组|天|小时|[%％])?\s*'
+)
+_PLAN_INPUT_LABEL = re.compile(r'区间|约束|上限|限额|不超过|门槛|目标|预计|拟(?:定|设)|设定|应当|最高允许')
+
+
+def _reported_plan_quantities(source):
+    values = {}
+    for plan_count in _GENERATED_PLAN_COUNT.finditer(source):
+        clause = re.split(r'[，,。；;！？]', source[:plan_count.start()])[-1]
+        if not _PROJECTED_COUNT.search(clause):
+            values[plan_count.span('value')] = plan_count['unit']
+    for selected in _RECOMMENDED_PLAN.finditer(source):
+        if _PROJECTED_COUNT.search(source[:selected.start()]):
+            continue
+        # A reported recommendation can state its item count before naming
+        # the selected plan, then report its budget and computed objectives.
+        item_count = _RECOMMENDED_ITEM_COUNT.search(source[:selected.start()])
+        if item_count:
+            values[item_count.span('value')] = '项'
+        start_fields = selected.end()
+        tail = re.split(r'[。；;！？]', source[start_fields:], maxsplit=1)[0]
+        parenthetical = re.match(r'\s*[（(](?P<fields>[^()（）]+)[)）]', tail)
+        if parenthetical:
+            start_fields += parenthetical.start('fields')
+            tail = parenthetical['fields']
+        for field in re.finditer(r'(?:[^，、,]|(?<=\d),(?=\d))+', tail):
+            quantity = _RECOMMENDED_PLAN_FIELD.fullmatch(field[0])
+            if not quantity or _PLAN_INPUT_LABEL.search(quantity['label']):
+                if not field[0].strip():
+                    continue
+                break
+            start = start_fields + field.start()
+            low, high = quantity.span('value')
+            values[(start + low, start + high)] = quantity['unit']
+    return values
+
+
 def _contextual_measurements(source):
     """Bind literal units to reported results, preserving exact source offsets."""
-    units, exclusions = {}, {}
+    units, exclusions = _reported_plan_quantities(source), {}
     for date in _CALENDAR_DATE.finditer(source):
         for number in _NUMBER.finditer(source, date.start(), date.end()):
             exclusions[number.span()] = 'calendar_date'
@@ -1185,7 +1238,7 @@ def numeric_candidates(text):
             elif not (match.span() in coefficients or match.span() in thermal_settings
                       or protocol_duration or fixed_condition or measured_statistic or measured_workdays
                       or match.span() in process_settings
-                      or measured_unit or metric.search(source) or additional_metric
+                      or measured_unit or match.span() in contextual_units or metric.search(source) or additional_metric
                       or (classification and re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?)', match.group())
                           and not re.match(r'[A-Za-z0-9_]', after))
                       or (dataset and _SAMPLE_UNIT.match(after))):
@@ -2393,6 +2446,23 @@ def _native_named_percent_values(source, subject, metric):
     return values
 
 
+def _reported_portfolio_peers(declaration):
+    expected = numeric_values(str(declaration.get('number') or ''))
+    for span in abstract_spans(declaration.get('source_context') or declaration.get('text') or ''):
+        text = span['text']
+        values = {number_value(_NUMBER.fullmatch(text[start:end])) for start, end in _reported_plan_quantities(text)}
+        if expected and expected <= values and len(values - expected) >= 3:
+            return expected, values - expected
+    return set(), set()
+
+
+def _native_result_paragraph(block):
+    # The numeric witness needs an actual source region on the stated page.
+    return block['block_type'] == 'Paragraph' and any(
+        span.get('kind') == 'source' and span.get('source_id') == 'pdf' and span.get('bbox')
+        and span.get('page_index') == block['page'] - 1 for span in block.get('provenance') or [])
+
+
 def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars=8000):
     """Bound sibling results by native experiment scope and method/dataset anchors.
 
@@ -2444,9 +2514,20 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
             if decision[1] in expected:
                 chosen_ratio = decision
     named_percent = _named_percent_target(declaration) if native_navigation and unit in {'%', 'percent'} else None
+    plan_target, plan_peers = _reported_portfolio_peers(declaration) if native_navigation else (set(), set())
     if not any((terms, physical_recall, capacity_recall, thermal_cohort, gray_parent_sections, ratio_anchors,
-                chosen_ratio, named_percent)):
+                chosen_ratio, named_percent, plan_peers)):
         return [], audit
+    peers_by_section = {}
+    if plan_peers:
+        for block in blocks:
+            sid = block['section_id']
+            text = block['text']
+            if (descendant(model, sid, chapter) and _native_result_paragraph(block)
+                    and not _HYPOTHETICAL_RESULT.match(text.lstrip()) and not _BACKGROUND_ATTRIBUTION.search(text)):
+                values = plan_peers & numeric_values(text)
+                if values:
+                    peers_by_section.setdefault(sid, set()).update(values)
     dataset = declaration.get('dataset')
     dataset = normalized(dataset) if isinstance(dataset, str) else ''
     if len(lexical(dataset)) < 3 or lexical(dataset) in {'dataset', 'benchmark', '数据集', '真实世界数据集', 'realworlddataset', 'real-worlddataset'}:
@@ -2497,17 +2578,25 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
                         and any(p.get('kind') == 'source' and p.get('source_id') == 'pdf' and p.get('bbox')
                                 for p in block.get('provenance') or [])
                         and ratio_anchors & _ratio_context_anchors(source))
-        native_measurement_block = ((chosen_ratio or named_percent) and measurement_scope
-            and _has_native_heading(model, sections[sid])
-            and any(p.get('kind') == 'source' and p.get('source_id') == 'pdf' and p.get('bbox')
-                    and p.get('page_index') == block['page'] - 1 for p in block.get('provenance') or []))
+        plan_scope = plan_peers and (measurement_scope or (
+            not any(background.search(title) for title in path)
+            and any(re.search(r'方案|组合|配置', title)
+                    and re.search(r'求解|优化|结果|排序|对比|分析|评价', title) for title in path)))
+        native_result = ((chosen_ratio or named_percent or plan_scope)
+                         and _has_native_heading(model, sections[sid]) and _native_result_paragraph(block))
+        native_measurement_block = native_result and measurement_scope
         chosen_ratio_result = (native_measurement_block and chosen_ratio
                                and chosen_ratio in _explicit_selected_ratios(source))
         named_percent_values = (_native_named_percent_values(source, *named_percent[:2])
                                 if native_measurement_block and named_percent else set())
+        plan_result = (
+            native_result and plan_scope and len(peers_by_section.get(sid, set())) >= 2
+            and not (_HYPOTHETICAL_RESULT.match(source.lstrip()) or _BACKGROUND_ATTRIBUTION.search(source))
+            and (plan_target <= numeric_values(source) or metric and lexical(metric) in lexical(source)))
         native_signals = [kind for matched, kind in (
             (chosen_ratio_result, 'native_selected_formulation_ratio'),
             (named_percent_values, 'native_named_percentage'),
+            (plan_result, 'native_optimized_plan_fields'),
             (measured_comparison, 'measured_comparison'),
             (capacity_result, 'capacity_comparison'),
             (thermal_result, 'validation_cohort_mean'),
@@ -2529,7 +2618,7 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
         if native_signals:
             # Keep alternate values for the same measured subject and metric so
             # the verifier can assess conflicting readings under their conditions.
-            weight = 9 if named_percent_values and named_percent[2] in named_percent_values else 6
+            weight = 9 if plan_result or (named_percent_values and named_percent[2] in named_percent_values) else 6
             score += weight
             signals.append({'kind': native_signals[0], 'weight': weight})
         native_paths[sid] = [{'section_id': chapter, 'title': sections[chapter].get('title', '')}] + list(reversed(source_path))

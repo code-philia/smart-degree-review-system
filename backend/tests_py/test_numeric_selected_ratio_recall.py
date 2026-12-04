@@ -97,3 +97,30 @@ def test_named_percentage_recall_rejects_unowned_or_unmeasured_values(prose, opt
     d, m, model = reflection_case(prose, **options)
     recalled, _ = n.chapter_recall_blocks(d, m, model, ['exp'])
     assert not any(row['is_primary'] for row in recalled)
+
+def recommended_portfolio_case(paragraph, title='3.4 本章小结'):
+    declaration, mapping, model = selection_case(paragraph, title=title)
+    declaration.update(number='70.66', unit='', metric='替代效益', method='', text='替代效益70.66')
+    declaration['source_context'] = ('综合排序后，选出由17项任务组成的推荐方案，预算3410万元、'
+                                     '人员889人、替代效益70.66、协调水平69.59、贴近度0.7147。')
+    mapped = next(block for block in model['blocks'] if block['source_node_id'] == 'comparison')
+    mapped['text'] = '另一个方案的替代效益为71.5。'
+    return declaration, mapping, model
+
+
+@pytest.mark.parametrize('title', ['3.4 本章小结', '3.4 多目标求解方案对比'])
+def test_recall_uses_multiple_matching_fields_to_find_the_recommended_portfolio(title):
+    d, m, model = recommended_portfolio_case(
+        '入选组合的预算是3410万元，人员投入889人。替代效益为70.66，贴近度为0.7147。', title)
+    candidates, _ = n.retrieve_candidates([d], [m], model)
+    assert {row['source_node_id'] for row in candidates if row['is_primary']} == {'decisive', 'comparison'}
+
+
+@pytest.mark.parametrize('paragraph', [
+    '另一项目有替代效益70.66，但其他预算和用工不同。',
+    '预计选用预算3410万元、人员投入889人的规划方案，替代效益达到70.66。',
+])
+def test_recall_requires_a_reported_portfolio_and_same_source_fields(paragraph):
+    d, m, model = recommended_portfolio_case(paragraph)
+    recalled, _ = n.chapter_recall_blocks(d, m, model, ['exp'])
+    assert not any(row['is_primary'] for row in recalled)

@@ -268,8 +268,14 @@ def test_grounded_fact_conflict_survives_omissions_and_invalid_checks(monkeypatc
     replies = iter([alignment, {'reviews': reviews}])
     conflict = dict(source=source, targets=[en], target_id=1,
                     reason='中文称该方法只使用循环变换，英文称其只使用分支预测（branch prediction）。')
-    monkeypatch.setattr(lint, 'request_json', replay_with_omissions(
-        replies, ['研究背景甲。','研究背景乙。','研究背景丙。'], conflict=conflict))
+    replay = replay_with_omissions(replies, ['研究背景甲。','研究背景乙。','研究背景丙。'], conflict=conflict)
+
+    def request(messages, **options):
+        if '本请求只核验下面这一条实际源句' in messages[0]['content']:
+            return {'verdict': 'uncertain'}, {'input_tokens': 1, 'output_tokens': 1}
+        return replay(messages, **options)
+
+    monkeypatch.setattr(lint, 'request_json', request)
     result = lint._run_semantic_rule({}, dict(chinese_abstract=zh, english_abstract=en),
                                      'bilingual_abstract_consistency_check')
     assert len(result['findings']) == 3
