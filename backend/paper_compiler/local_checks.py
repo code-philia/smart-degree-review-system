@@ -992,9 +992,14 @@ def _technical_bracket(text, start, end):
     after = re.sub(r'\s+', '', text[end:end+12])
     if re.match(r'[-–—]?(?:困难|hard|complete|完备)', after, re.I):
         return True
-    return bool(re.search(r'[,，]', text[start:end]) and (
-        re.match(r'(?:区间|范围|interval|range)', after, re.I)
-        or re.search(r'(?:区间|范围|\binterval|\brange)\s*$', text[max(0, start-24):start], re.I)))
+    if not re.search(r'[,，]', text[start:end]):
+        return False
+    before = text[max(0, start-24):start]
+    return bool(
+        before.rstrip().endswith(('∈', '∉', '∊'))
+        or re.match(r'(?:区间|范围|interval|range)', after, re.I)
+        or re.search(r'(?:区间|范围|\binterval|\brange)\s*$', before, re.I)
+    )
 
 
 def _valid_reference_type(marker):

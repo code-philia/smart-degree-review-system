@@ -95,6 +95,17 @@ class NewLocalRulePdfRegressions(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.findings(self.paper(abstract=text), 37), [])
 
+    def test_membership_intervals_are_not_bibliography_citations(self):
+        cases = [
+            ('策略系数v ∈[0, 1]的全区间内结果保持稳定。', []),
+            ('The coefficient v∈[0, 1] is stable [2, 3].', ['[2, 3]']),
+            ('当参数v ∈ ［2，4］时，参见文献[5-7]的处理方式。', ['[5-7]']),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                found = self.findings(self.paper(abstract=text), 37)
+                self.assertEqual([item['token'] for item in found], expected)
+
     def test_actual_citation_lists_remain_detected(self):
         found = self.findings(self.paper(abstract='已有研究[1,2]表明该方法有效。'), 37)
         self.assertEqual([item['token'] for item in found], ['[1,2]'])
