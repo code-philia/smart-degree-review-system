@@ -530,6 +530,10 @@ def _display_math_periods(ir):
     operand = r'(?:[\u3400-\u9fff]{1,12}|[A-Za-zα-ωΑ-Ω\U0001d400-\U0001d7ff]{1,12})'
     infix_expression = re.compile(operand + r'(?:\s*[≡−]\s*' + operand + r')+[.]')
     equation_number = re.compile(r'^[（(]\s*\d{1,3}(?:[.．-]\d{1,3}){0,3}\s*[)）]$')
+    math_variable = r'[A-Za-zα-ωΑ-Ω\U0001d400-\U0001d7ff][A-Za-zα-ωΑ-Ω\U0001d400-\U0001d7ff_0-9]*'
+    annotation = re.compile(
+        math_variable + r'\s*[+−-]\s*' + math_variable + r'\s*[\u3400-\u9fff]{1,16}[.]')
+    math_operator = re.compile(r'[∈∉∑∫≡∼≈≤≥=]')
     result = set()
     for page, lines in by_page.items():
         width = pages[page]['width']
@@ -553,6 +557,14 @@ def _display_math_periods(ir):
             # an equation relation, not a neighboring column's numbered formula.
             condition = re.fullmatch(r'[\u3400-\u9fff\s]{1,12}[.]', text)
             if tags and condition and branch and left_relation:
+                result.add((node_id, dot))
+                continue
+            # A numbered optimization can split the objective and a short
+            # variable condition into separate native rows on the same baseline.
+            if (annotation.fullmatch(text)
+                    and any(row[4] == block for row in tags)
+                    and any(row[4] == block and math_operator.search(row[1])
+                            and not re.search(r'[\u3400-\u9fff]', row[1]) for row in left)):
                 result.add((node_id, dot))
                 continue
             # Standalone equivalences / fraction denominators have a short

@@ -681,3 +681,38 @@ def test_overbroad_grid_classification_requires_resolved_prose_outside_closed_ta
     if change=='inside_closed_table':extra['bbox']=[80,180,510,195];source['tables'][1]['rows'][0]['cells'][0]['native_spans'][-1]['bbox']=extra['bbox'];source['blocks'][0]['provenance'][0]['bbox']=extra['bbox']
     n.conservative_evidence_guard([row],model=source,mappings=[MAPPING])
     assert row['status']=='inconclusive'
+
+
+@pytest.mark.parametrize('variant, expected', [
+    ('same_series', 'consistent'), ('wrong_lag', 'inconclusive'),
+    ('wrong_stage', 'inconclusive'), ('unrelated_series', 'inconclusive'),
+    ('wrong_value', 'inconclusive'), ('unbounded_global', 'inconclusive'),
+    ('arbitrary_point', 'inconclusive'),
+])
+def test_explicit_lag_peak_grounds_only_the_declared_weight_and_scope(variant, expected):
+    source_text = ('Mobile渠道的几何核与最终核权重在各自有限窗口内分布。'
+                   'Mobile渠道校准结束时权重峰位位于滞后4周，对应权重为91.30%；'
+                   '采用最终核后，峰位移至滞后6周，对应权重为62.51%。')
+    declaration = {**average_row()['declaration'], 'number': '62.51', 'unit': '%',
+                   'metric': 'Mobile核最大权重', 'method': '最终核',
+                   'condition': '滞后6周', 'text': '最终核的最大权重为滞后6周的62.51%。'}
+    if variant == 'wrong_lag':
+        declaration['condition'] = '滞后4周'
+    if variant == 'wrong_stage':
+        declaration['method'] = '固定形式起点'
+    if variant == 'unrelated_series':
+        declaration['metric'] = 'Video核最大权重'
+    if variant == 'wrong_value':
+        declaration['number'] = '61.51'
+    if variant == 'unbounded_global':
+        declaration['condition'] = '所有渠道'
+    if variant == 'arbitrary_point':
+        source_text = source_text.replace('峰位移至滞后6周', '考察滞后6周')
+    experiment = MAPPING['experiment_section_ids'][0]
+    source = model(block('peak', experiment, source_text))
+    source['blocks'][-1]['provenance'] = [{'kind': 'source', 'source_id': 'pdf', 'bbox': [10, 20, 30, 40]}]
+    row = {'declaration_id': 'd1', 'declaration': declaration, 'status': 'consistent',
+           'reason': 'same numeric weight', 'suggestion': '',
+           'evidence': [{'quote': source_text, 'block_id': 'peak', 'page': source['blocks'][-1]['page']}]}
+    n.conservative_evidence_guard([row], model=source, mappings=[MAPPING])
+    assert row['status'] == expected

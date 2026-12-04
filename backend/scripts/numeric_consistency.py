@@ -463,11 +463,24 @@ def experimental_support(model, section_id):
     native_heading = _has_native_heading(model, model['sections'][section_id])
     cost_comparison = (native_heading and re.search(r'库存成本变化分析', title)
                        and _within_native_results(model, section_id, _NATIVE_COST_COMPARISON_HEADING))
+    baseline = re.compile(
+        r'分别为\s*\d+(?:\.\d+)?(?:\s*[、和与及，,]\s*\d+(?:\.\d+)?)+[^。；;！？]{0,80}'
+        r'(?:相比|相较|相对|较)(?:于)?[^。；;！？]{1,35}?\d+(?:\.\d+)?\s*'
+        r'分别(?:增加|提高|降低|下降|减少|上升)\s*\d+(?:\.\d+)?\s*[%％]')
     for block in blocks:
         if block['block_type'] != 'Paragraph':
             continue
         sentences = re.split(r'[。；;！？]', block['text'])
+        local_native = native_heading and block['section_id'] == section_id and any(
+            source.get('kind') == 'source' and source.get('source_id') == 'pdf'
+            and source.get('page_index') == block['page'] - 1 and source.get('bbox')
+            for source in block.get('provenance') or [])
         for index, sentence in enumerate(sentences):
+            if (local_native and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())
+                    and not re.search(r'已有研究|前人研究|文献.{0,10}(?:报道|报告|发现)|\b(?:previous|prior) studies\b', sentence, re.I)
+                    and (comparison := baseline.search(re.sub(r'\s+', '', sentence)))):
+                return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                         'page': block['page'], 'matched_signal': comparison[0]}]
             match = _STATISTICAL_COMPARISON.search(sentence)
             if _HYPOTHETICAL_RESULT.match(sentence.lstrip()):
                 continue
@@ -3600,16 +3613,90 @@ def _uncovered_structure_candidates(declarations, context):
     return uncovered
 
 
+_ACQUISITION_METRIC = re.compile(
+    r'数据.{0,6}(?:采集|采样|同步刷新|同步更新)|同步刷新|采[样集](?:间隔|周期)'
+    r'|\b(?:data acquisition|data refresh|sampling interval)\b', re.I)
+_ACQUISITION_DURATION = re.compile(r'(?<![\d.])(?P<number>\d+(?:\.\d+)?)\s*'
+                                   r'(?P<unit>ms|毫秒|s|秒)(?![A-Za-z0-9])', re.I)
+_DESIGN_SCOPE = re.compile(r'架构|设计|\b(?:architecture|design)\b', re.I)
+_DESIGN_LIMIT = re.compile(r'确保|保证|设计(?:目标|要求|为)|配置为|限定为'
+                           r'|\b(?:designed to|design target|configured to)\b', re.I)
+_ACQUISITION_OBSERVATION = re.compile(r'实测|测得|实际(?:观测|测试)|在(?:现场)?测试中|统计结果'
+                                      r'|\b(?:measured|observed|benchmarked)\b', re.I)
+
+
+def _acquisition_duration_key(match):
+    scale = 1000 if match['unit'].lower() in {'s', '秒'} else 1
+    return Decimal(match['number']) * scale
+
+
+def _assess_uncovered_design_evidence(uncovered, context, model):
+    """A native design target can establish evidence limits, never a measured result."""
+    if not uncovered:
+        return []
+    blocks = []
+    for block in model.get('blocks', []):
+        if block['block_type'] not in {'Paragraph', 'Table', 'Caption'} or not any(
+            span.get('kind') == 'source' and span.get('source_id') == 'pdf'
+            and span.get('page_index') == block['page'] - 1 and span.get('bbox')
+            for span in block.get('provenance') or []
+        ):
+            continue
+        text = normalized(block['text'])
+        if not _ACQUISITION_METRIC.search(text) or not _ACQUISITION_DURATION.search(text):
+            continue
+        if (_ACQUISITION_OBSERVATION.search(text)
+                or (block['block_type'] in {'Caption', 'Table'} and not _DESIGN_LIMIT.search(text))):
+            return []
+        section = model['sections'].get(block['section_id'])
+        if block['block_type'] == 'Paragraph' and section and _DESIGN_SCOPE.search(section['title']) and _has_native_heading(model, section):
+            blocks.append(block)
+    assessments = []
+    spans = {span['id']: span['text'] for span in context['abstract_spans']}
+    for target in uncovered:
+        sid = target['abstract_span_id']
+        claims = [(clause.strip(), value) for clause in re.split(r'[，,。！？；;]', spans[sid])
+                  if _ACQUISITION_METRIC.search(normalized(clause))
+                  for value in _ACQUISITION_DURATION.finditer(clause)
+                  if Decimal(value['number']) == Decimal(target['value'])]
+        if len(claims) != 1:
+            continue
+        claim, duration = claims[0]
+        for block in blocks:
+            quotes = [sentence.strip() for sentence in re.split(r'[。！？；;]', block['text'])
+                      if _ACQUISITION_METRIC.search(normalized(sentence))
+                      and (limit := _DESIGN_LIMIT.search(normalized(sentence)))
+                      and any(_acquisition_duration_key(value) == _acquisition_duration_key(duration)
+                              for value in _ACQUISITION_DURATION.finditer(normalized(sentence), limit.end()))]
+            if not quotes:
+                continue
+            did = f"design-evidence-{sid}-{duration['number'].replace('.', '-')}"
+            quote = quotes[0]
+            evidence = {'candidate_id': did + ':design', 'quote': quote, 'page': block['page'],
+                        'section_id': block['section_id'], 'source_node_id': block['source_node_id'],
+                        'block_id': block['block_id'], 'provenance': block['provenance']}
+            declaration = {'id': did, 'abstract_span_id': sid, 'number': duration['number'],
+                           'unit': duration['unit'], 'metric': '数据采集时间', 'condition': '',
+                           'comparison': 'absolute', 'text': claim}
+            assessments.append({'declaration_id': did, 'declaration': declaration, 'status': 'inconclusive',
+                                'reason': '正文相关原文说明了数据采集的设计要求，缺少可用于确认摘要所述采集时间的实测记录。',
+                                'suggestion': '请核对指标、实验条件及对应的实测记录。',
+                                'evidence': [evidence], 'evidence_quote': quote, 'evidence_page': block['page']})
+            break
+    return assessments
+
+
 def _incomplete_structure_coverage(declarations, unresolved, context, error):
+    uncovered = _uncovered_structure_candidates(declarations, context)
     return {'stage': 'structure_locator',
             'recovered_declarations': len(declarations),
             'unresolved_declarations': len(unresolved),
-            'uncovered_candidates': _uncovered_structure_candidates(declarations, context),
+            'uncovered_candidates': uncovered,
             'unresolved': unresolved or [{'reason': str(error)}]}
 
 
 
-def _reject_ungrounded_proposals(unresolved, outputs, context, recovered):
+def _reject_ungrounded_proposals(unresolved, outputs, context, recovered, *, scope_only=False):
     """Retire rejected proposals independently proven ungrounded or replaced."""
     errors = {
         'invalid numeric value', 'numeric value not grounded in declaration source',
@@ -3636,7 +3723,19 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered):
             value = re.sub(r'(?<![A-Za-z0-9])' + abbreviation + r'(?![A-Za-z0-9])', name, value)
         return re.sub(r'(?:数量|数目|项数|个数)$', '数', lexical(value))
 
-    def covered_by_replacement(proposal, sid, required):
+    spans = {span['id']: span['text'] for span in context['abstract_spans']}
+
+    def same_source_measurement(proposal, row, sid, required):
+        # An independent locator can ground the same clause with different
+        # model-generated method or metric labels.
+        first, second = proposal.get('text'), row.get('text')
+        if not all(isinstance(text, str) and text and grounded_quote(text, spans[sid])
+                   and required <= numeric_values(text) for text in (first, second)):
+            return False
+        first, second = normalized(first), normalized(second)
+        return first in second or second in first
+
+    def covered_by_replacement(proposal, sid, required, *, scope_error=False, allow_metric_match=True):
         metric = metric_key(str(proposal.get('metric', '')))
         unit = unit_key(proposal.get('unit', ''))
         if not metric or any(occurrences[sid, value] != 1 for value in required):
@@ -3645,7 +3744,9 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered):
             value
             for row in recovered
             if row.get('abstract_span_id') == sid and unit_key(row.get('unit', '')) == unit
-            and (other := metric_key(row['metric'])) and (metric in other or other in metric)
+            and ((scope_error and same_source_measurement(proposal, row, sid, required))
+                 or (allow_metric_match and (other := metric_key(row['metric']))
+                     and (metric in other or other in metric)))
             for value in numeric_values(str(row['number']))
         }
         return required <= matched
@@ -3659,7 +3760,11 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered):
         reason = error.get('reason', '')
         mapping_error = reason.startswith(('mapped experiment classification lacks supporting source text',
                                            'experiment is not a descendant of chapter'))
-        if (reason not in errors and not mapping_error) or not declarations.get(identifier):
+        scope_error = (mapping_error or reason in {
+            'chapter is not a real main Section', 'missing or duplicate experiment mapping',
+            'mapping evidence required', 'mapping evidence not in supplied chapter source',
+        } or (reason.startswith('named method ') and ' not found in mapped chapter;' in reason))
+        if ((not scope_error and (scope_only or reason not in errors)) or not declarations.get(identifier)):
             continue
         proven = True
         for row in declarations[identifier]:
@@ -3668,7 +3773,10 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered):
                 proven = False
                 break
             required = numeric_values(str(row.get('number', ''))) & required_by_span[sid]
-            if required and not covered_by_replacement(row, sid, required):
+            allow_metric_match = mapping_error or not scope_error
+            if ((not allow_metric_match and not required)
+                    or (required and not covered_by_replacement(
+                        row, sid, required, scope_error=scope_error, allow_metric_match=allow_metric_match))):
                 proven = False
                 break
         if proven:
@@ -4110,6 +4218,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
         structure = resolve_locator(structure, 'structure_output')
         fallback_used = False
         incomplete = None
+        design_assessments = []
         try:
             passed = validate_structure(structure, context, model)
         except ContractError as initial_error:
@@ -4187,17 +4296,29 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         coverage = _incomplete_structure_coverage(
                             recovered['declarations'], unresolved, context, coverage_error)
                 usable = bool(recovered['declarations'])
-                if usable and not coverage['uncovered_candidates']:
+                if usable:
+                    design_assessments = _assess_uncovered_design_evidence(
+                        coverage['uncovered_candidates'], context, recovered_model)
+                    assessed = recovered['declarations'] + [row['declaration'] for row in design_assessments]
+                    still_uncovered = _uncovered_structure_candidates(assessed, context)
                     proposals = [original, structure] if structure is not original else [original]
-                    rejected = _reject_ungrounded_proposals(unresolved, proposals, context, recovered['declarations'])
+                    rejected = _reject_ungrounded_proposals(
+                        unresolved, proposals, context, assessed, scope_only=bool(still_uncovered))
                     remaining = [item for item in unresolved if item.get('declaration_id') not in rejected]
-                    if not remaining:
+                    if not remaining and not still_uncovered:
                         try:
-                            complete = validate_structure(recovered, context, recovered_model)
-                        except ContractError:
-                            pass
-                    if complete and rejected:
+                            complete = validate_structure(recovered, context, recovered_model,
+                                                          check_coverage=not design_assessments)
+                        except ContractError as error:
+                            coverage_error = error
+                    if rejected:
                         params['rejected_ungrounded_declarations'] = rejected
+                    if rejected or design_assessments:
+                        coverage = _incomplete_structure_coverage(assessed, remaining, context, coverage_error)
+                        if coverage['uncovered_candidates']:
+                            coverage['unresolved'] = remaining
+                    if design_assessments and trace:
+                        trace('source_design_evidence_assessments', {'results': design_assessments})
                 if not complete:
                     incomplete = coverage
                     params['incomplete_coverage'] = incomplete
@@ -4282,9 +4403,12 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
         if trace:
             trace('verifier_validated_output', {'results': results, 'errors': errors})
         errors.extend(audit_source_conflicts(results, structure, candidates, model, call, trace, repair))
+        if design_assessments:
+            params['declarations'] = structure['declarations'] + [row['declaration'] for row in design_assessments]
+            results.extend(design_assessments)
         params['evidence_limitations'] = conservative_evidence_guard(results, model=model, mappings=structure['mappings'])
         params['numeric_results'], params['validation_errors'] = results, errors
-        params['coverage'] = {'expected': len(structure['declarations']), 'returned_valid': sum(not any(x.get('declaration_id') == r['declaration_id'] for x in errors) for r in results), 'complete': not errors and incomplete is None}
+        params['coverage'] = {'expected': len(params['declarations']), 'returned_valid': sum(not any(x.get('declaration_id') == r['declaration_id'] for x in errors) for r in results), 'complete': not errors and incomplete is None}
         for row in results:
             row['abstract_anchors'] = abstract_anchors(ir, row['declaration']['text'], 'abstract-' + row['declaration_id'])
             row['evidence_anchors'] = [{'anchor_id': e['candidate_id'], 'role': 'source_span', 'label': '实验结果证据', 'location': location(e, model)} for e in row['evidence']]

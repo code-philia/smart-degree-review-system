@@ -61,6 +61,16 @@ class FiveRuleDetectorTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual([f['token'] for f in result['findings']], ['99'])
 
+    def test_rule_18_third_person_source_does_not_hide_local_reference(self):
+        lines = [line(1, '第1章 绪论', 50),
+                 line(1, '已有研究[2]在', 120),
+                 line(1, '其加性模型（该文式(7)）中分解响应，本文式(9)用于验证。', 140),
+                 line(1, '其他研究[3]采用相同方案，按式(11)计算。', 180),
+                 line(1, '(1.1)', 220, 480)]
+        result = detect_lines(lines, [18])['18']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([f['token'] for f in result['findings']], ['9', '11'])
+
     def test_rule_18_does_not_treat_unrelated_wrapped_number_as_reference(self):
         lines = [line(1, '第2章 方法', 50),
                  line(1, '实验分组及样本数量如下', 120),

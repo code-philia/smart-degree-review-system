@@ -754,3 +754,78 @@ def test_located_result_scope_uses_only_the_nearest_supported_native_subsection(
     assert n._source_supported_locator_scope(['observed'], model, {'results'}) == ['results']
     assert n._source_supported_locator_scope(['context'], model, {'results'}) == ['context']
     assert n._source_supported_locator_scope(['observed'], model, {'chapter'}) == ['observed']
+
+
+@pytest.mark.parametrize('locator_error', [
+    'named method METHOD-X not found in mapped chapter; source-backed chapter IDs: model',
+    'chapter is not a real main Section',
+    'mapping evidence not in supplied chapter source',
+])
+def test_verified_source_replacement_supersedes_a_mapping_error(locator_error):
+    clause = '完整模型的平均相对误差降幅为6.39%'
+    _, _, context, structure = source_structure('本文提出融合模型。' + clause + '。')
+    first = {**structure['declarations'][0], 'id': 'old', 'abstract_span_id': 'a2',
+             'text': clause, 'number': '6.39', 'unit': '%',
+             'metric': 'MAE relative reduction', 'method': 'METHOD-X'}
+    replacement = {**first, 'id': 'source-r1', 'metric': '平均相对误差降幅', 'method': '五次搜索'}
+    unresolved = [{'declaration_id': 'old', 'reason': locator_error}]
+    proposals = [{'declarations': [first]}]
+    assert n._reject_ungrounded_proposals(unresolved, proposals, context, [replacement]) == ['old']
+    assert n._reject_ungrounded_proposals(unresolved, proposals, context, [{**replacement, 'unit': '百分点'}]) == []
+    assert n._reject_ungrounded_proposals(unresolved, proposals, context, [{**replacement, 'text': '误差指标是6.39%'}]) == []
+    assert n._reject_ungrounded_proposals(unresolved, proposals, context, [{**replacement, 'text': '完整模型'}]) == []
+
+
+def test_native_baseline_comparison_admits_a_topically_named_results_section():
+    title = '3.5.2 调整构型的气动特性'
+    model = {'navigation': {'version': 'native-test'},
+             'pages': {59: {'lines': [{'id': 'heading', 'text': title}]}},
+             'sections': {'s': {'title': title, 'parent_id': None, 'page': 59, 'heading_line_ids': ['heading']}},
+             'blocks': [{'block_type': 'Paragraph', 'section_id': 's', 'page': 59,
+                         'source_node_id': 'comparison',
+                         'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': 58, 'bbox': [10, 20, 30, 40]}],
+                         'text': '三种构型的损失系数分别为0.2265、0.2227和0.2157，相较于基准的0.2420分别降低6.40%、7.98%和10.87%。'}]}
+    assert n.experimental_support(model, 's')[0]['source_node_id'] == 'comparison'
+    model['blocks'][0]['text'] = '预计' + model['blocks'][0]['text']
+    assert not n.experimental_support(model, 's')
+    model['blocks'][0]['text'] = '已有研究报告称，三种构型的损失系数分别为0.2265、0.2227和0.2157，相较于基准的0.2420分别降低6.40%、7.98%和10.87%。'
+    assert not n.experimental_support(model, 's')
+
+
+@pytest.mark.parametrize('source, measured, resolved', [
+    ('通信架构采用光纤环网，确保测点数据在80ms 内完成同步刷新。', '', True),
+    ('通信架构采用光纤环网，确保测点数据在80ms 内完成同步刷新。',
+     '实测测点数据的同步刷新周期为93ms。', False),
+    ('通信架构采用光纤环网，确保告警在80ms 内完成传输。', '', False),
+    ('更换通信模块后，测点数据在80ms 内完成同步刷新。', '', False),
+])
+def test_acquisition_design_limit_is_a_grounded_evidence_result(source, measured, resolved):
+    abstract = '本文设计边缘平台，边缘层实现80ms 级数据采集。'
+    _, _, context, _ = source_structure(abstract)
+    [target] = n._uncovered_structure_candidates([], context)
+    heading = '2.1 通信架构设计'
+    model = {'navigation': {'version': 'native-test'},
+             'sections': {'s': {'title': heading, 'parent_id': None, 'page': 9,
+                                'heading_line_ids': ['heading']}},
+             'pages': {9: {'lines': [{'id': 'heading', 'text': heading}]}},
+             'blocks': [native_acquisition_block(source, 'design', 9)]}
+    if measured:
+        model['blocks'].append(native_acquisition_block(measured, 'experiment', 10))
+    results = n._assess_uncovered_design_evidence([target], context, model)
+    if not resolved:
+        assert results == []
+        return
+    [row] = results
+    assert row['status'] == 'inconclusive'
+    assert row['declaration']['number'] == '80'
+    assert row['declaration']['unit'] == 'ms'
+    assert n.grounded_quote(row['declaration']['text'], abstract)
+    assert row['evidence'][0]['page'] == 9
+    assert row['evidence'][0]['quote'] == source.rstrip('。')
+
+
+def native_acquisition_block(text, name, page):
+    return {'block_type': 'Paragraph', 'section_id': 's', 'page': page,
+            'source_node_id': name, 'block_id': f'{name}:p{page}', 'text': text,
+            'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': page - 1,
+                            'bbox': [10, 20, 30, 40]}]}

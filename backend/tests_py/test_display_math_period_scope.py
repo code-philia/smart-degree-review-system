@@ -112,6 +112,24 @@ class DisplayMathPeriodScopeTests(unittest.TestCase):
         ])
         self.assertEqual(findings(ir), [])
 
+    def test_numbered_optimization_annotation_terminal_dot_is_formula(self):
+        ir = native_ir([
+            ('max', [143, 270, 164, 282], 3),
+            ('𝑔𝑐∈G𝑐, 𝐿𝑅2(y, b−𝑐+r𝑐),', [120, 260, 345, 290], 3),
+            ('b−𝑐𝑚在本区段冻结.', [359, 269, 461, 283], 3),
+            ('(4.22)', [495, 270, 525, 282], 3),
+            ('变量b−𝑐𝑚保持不变.', [109, 302, 249, 316], 4),
+        ])
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [302])
+
+    def test_separate_optimization_block_does_not_hide_prose_dot(self):
+        ir = native_ir([
+            ('𝑔𝑐∈G𝑐, 𝐿𝑅2(y, b−𝑐+r𝑐),', [120, 260, 345, 290], 2),
+            ('b−𝑐𝑚在本区段冻结.', [359, 269, 461, 283], 3),
+            ('(4.22)', [495, 270, 525, 282], 3),
+        ])
+        self.assertEqual([f['token'] for f in findings(ir)], ['.'])
+
     def test_numbered_fraction_denominator_terminal_dot_is_formula(self):
         ir = native_ir([
             ('归一化量= 数据值−下界', [214, 194, 362, 214], 4),

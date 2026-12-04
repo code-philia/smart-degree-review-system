@@ -326,6 +326,11 @@ def _external_formula_reference(text: str, formula_start: int) -> bool:
         continuation = clause[earlier[-1].end():]
         if not re.fullmatch(r'\s*(?:以及|和|与|及|至|到|[、–—－−-])\s*', continuation):
             clause = continuation
+    # A demonstrative reference attributes the equation to another work even
+    # when its bibliography marker is earlier in the sentence or on another row.
+    external_work = re.search(r'(?:该|上述)(?:文献|论文|文)(?:中的?|的|所用的?)?\s*$', clause)
+    if external_work:
+        return True
     attribution = _FORMULA_SOURCE_PAGE.search(clause) or re.search(
         rf'(?:参考)?文献\s*{_FORMULA_SOURCE_CITATION}\s*'
         r'(?:中|所|的|给出|提出)[^。！？；;]{0,30}$', clause)

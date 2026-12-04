@@ -671,6 +671,61 @@ def _prose_observation(block, declaration, *, maximum):
     return None
 
 
+_LAG_PEAK = re.compile(
+    r'(?:权重)?峰位(?:位于|移至|移动到|出现在|为|在)滞后(\d+)(周|天|日|月|期|年)'
+    r'[，,](?:其)?对应(?:核)?权重(?:为|是|达到)\s*(\d+(?:\.\d+)?)[%％]')
+
+
+def _lag_weight_peak_support(row, model, mapping, expected):
+    """A peak at an explicit lag is a local series maximum, not a global maximum."""
+    declaration = row['declaration']
+    metric = re.fullmatch(r'(.{2,24}?)(?:核)?(?:最大权重|权重峰值)', declaration.get('metric') or '')
+    condition = re.fullmatch(r'滞后(\d+)(周|天|日|月|期|年)', _key(declaration.get('condition') or ''))
+    if not metric or not condition or declaration.get('unit') not in {'%', '％'} or declaration.get('baseline'):
+        return None
+    label, method = metric[1], _key(declaration.get('method') or '')
+    dataset = declaration.get('dataset') or ''
+    if dataset:
+        abbreviated = re.fullmatch(r'([A-Za-z][A-Za-z0-9_-]+)(?:公开)?(?:模拟|演示)?数据(?:集)?', _key(dataset))
+        name = abbreviated[1] if abbreviated else dataset
+        if not any(_under(model, b['section_id'], mapping['chapter_id']) and b.get('provenance')
+                   and any(_named(clause, name) and re.search(r'数据|\bdataset\b', clause, re.I)
+                           for clause in re.split(r'[。！？；;]', b['text']))
+                   for b in model.get('blocks', [])):
+            return None
+    for evidence in row.get('evidence') or []:
+        block = next((b for b in model.get('blocks', [])
+                      if b.get('block_id') == evidence.get('block_id') and b.get('page') == evidence.get('page')), None)
+        quote = evidence.get('quote') or ''
+        if (not block or not quote or quote not in block.get('text', '') or block.get('block_type') != 'Paragraph'
+                or not any(p.get('kind') == 'source' and p.get('source_id') == 'pdf' and p.get('bbox')
+                           for p in block.get('provenance') or [])
+                or not any(_under(model, block['section_id'], sid) for sid in mapping['experiment_section_ids'])):
+            continue
+        source = re.sub(r'\s+', '', quote)
+        for sentence in re.split(r'[。！？]', source):
+            if not re.search(re.escape(label) + r'(?![A-Za-z0-9_-])', sentence, re.I):
+                continue
+            for clause in re.split(r'[；;]', sentence):
+                match = _LAG_PEAK.search(clause)
+                if not match or match.groups()[:2] != condition.groups() or not _rounded(Decimal(match[3]), expected):
+                    continue
+                prefix = clause[:match.start()]
+                round_id = re.match(r'第\d+轮', method)
+                stage = method[round_id.end():] if round_id else method
+                if round_id and not re.search(re.escape(label) + r'[（(]?' + round_id[0], source, re.I):
+                    continue
+                if stage == '固定形式起点':
+                    stage_matches = re.search(r'校准(?:完成|结束)(?:后|时)|固定形式起点', prefix)
+                else:
+                    stage_matches = not stage or _named(prefix, stage)
+                if stage_matches:
+                    return {'kind': 'native_lag_weight_peak', 'source': {
+                        'block_id': block['block_id'], 'section_id': block['section_id'],
+                        'page': block['page'], 'quote': quote, 'value': match[3]}}
+    return None
+
+
 def _prose_maximum_support(row, model, mapping):
     if not mapping:
         return None
@@ -1133,6 +1188,9 @@ def _maximum_support(row, model, mapping):
     expected = _expected(declaration)
     if expected is None:
         return None
+    lag_peak = _lag_weight_peak_support(row, model, mapping, expected)
+    if lag_peak:
+        return lag_peak
     bound = _TEMPERATURE_BOUND.fullmatch(_key(declaration['text']).rstrip('。'))
     if (bound and declaration.get('unit') in {'%', '％'} and declaration.get('comparison') == 'absolute'
             and _expected({'number': bound[1]}) == expected
