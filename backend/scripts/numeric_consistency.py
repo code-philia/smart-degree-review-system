@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 import inspect
 from decimal import Decimal, ROUND_HALF_UP
 import json
@@ -347,7 +348,8 @@ def _descriptive_statistics_support(model, blocks):
 
 
 _NATIVE_RESULTS_HEADING = re.compile(
-    r'(?:\d+(?:\.\d+)*[.、]?\s*)?(?:(?:实验)?结\s*果\s*与\s*(?:分\s*析|讨\s*论)|results(?: and (?:analysis|discussion))?)',
+    r'(?:第\s*[0-9一二三四五六七八九十百]+\s*章\s*|\d+(?:\.\d+)*[.、]?\s*)?'
+    r'(?:(?:实验|研究)?结\s*果(?:\s*与\s*(?:分\s*析|讨\s*论))?|results(?: and (?:analysis|discussion))?)',
     re.I,
 )
 _NATIVE_EFFECT_OBSERVATION_HEADING = re.compile(r'(?:\d+(?:\.\d+)*[.、]?\s*)?效\s*果\s*观\s*察')
@@ -633,7 +635,7 @@ _GENE_EXPRESSION_TOTALS = re.compile(
     rf'{_OBSERVED_COUNT_VERB}\s*(?P<count>{_NUMBER.pattern})\s*个\s*差异表达基因\s*[，,]\s*其中\s*'
     rf'(?P<up>{_NUMBER.pattern})\s*个\s*上调\s*(?:、|，|和|与|及)\s*(?P<down>{_NUMBER.pattern})\s*个\s*下调'
 )
-_PROJECTED_COUNT = re.compile(r'(?:若|假设|预计|计划|预期|拟(?:采用|开展|在|用|对|通过))[^。！？；;]*$')
+_PROJECTED_COUNT = re.compile(r'(?:若|假设|预计|计划|预期|拟(?:采用|开展|进行|实施|在|用|对|通过))[^。！？；;]*$')
 _RESIDUE_POSITION_RANGE = re.compile(
     r'(?:[NC]\s*端|第)\s*(?P<start>\d+)\s*[~～–—-]\s*(?P<end>\d+)\s*(?:位|aa\s*片段)', re.I
 )
@@ -683,9 +685,11 @@ _ELECTRICAL_UNIT = re.compile(r'\s*(?:[fpnumkMGTµμ]?[VA]|毫伏|微伏|千伏|
 _SCIENTIFIC_UNIT = re.compile(r'\s*(?:℃|°\s*C|摄氏度|纳米|nm|[kMG]?Pa|HV(?:\s*\d+(?:\.\d+)?)?)(?![A-Za-z0-9_])')
 _SPECIFIC_CAPACITY = r'mAh\s*(?:[/／]\s*g|[·⋅]?\s*g\s*(?:\^\s*)?[⁻−-]\s*(?:¹|(?P<capacity_exponent>1)))'
 _NATIVE_RESULT_UNIT = re.compile(
-    rf'\s*(?:(?P<cubic>mm\s*(?:³|\^\s*(?P<exponent>3)))|g\s*[/／]\s*株|(?P<capacity>{_SPECIFIC_CAPACITY}))'
+    rf'\s*(?:(?P<cubic>mm\s*(?:³|\^\s*(?P<exponent>3)))|g\s*[/／]\s*株|(?P<capacity>{_SPECIFIC_CAPACITY})'
+    r'|(?P<heart_rate>(?i:bpm)|次\s*[/／]\s*分钟)|(?P<conductance>[µμ]S)|(?P<decibels>dB)'
+    r'|(?P<angle>°)(?!\s*[CF]|\s*[摄华]氏)|(?P<energy>eV)|(?P<atom_percent>at\.\s*[%％])|(?P<points>分)(?!钟|之))'
     r'(?![A-Za-z0-9_²³]|\s*[/／])')
-_NATIVE_RESULT_UNITS = {'mm³', 'g/株', 'mAh/g'}
+_NATIVE_RESULT_UNITS = {'mm³', 'g/株', 'mAh/g', 'bpm', 'μS', 'dB', '°', 'eV', 'at.%', '分'}
 _CAPACITY_ASSERTION = re.compile(r'(?:保持|达到?|降至|升至|提升至|维持|约为|为)(?:在)?\s*(?:约|大约)?\s*$')
 _CAPACITY_METRIC = re.compile(r'(?:放电|充电|可逆)?(?:比)?容量')
 _SHARED_UNIT_NUMBER = re.compile(r'\s*(?:和|以及|及|与|、|(?i:and)\b)\s*' + _NUMBER.pattern)
@@ -822,6 +826,27 @@ def _observed_cardinal_values(text):
                'unit': '个', 'normalization': 'native-observed-count/1.0'}
 
 
+_RUN_COUNT_SCALES = {'千': 1_000, '万': 10_000, '亿': 100_000_000}
+_SCALED_RUN_COUNT = re.compile(r'(?<![A-Za-z0-9.])([1-9]\d{0,5})\s*([千万亿])\s*次')
+_SIMULATION_METHOD = r'(?:蒙\s*特\s*卡\s*洛\s*)?(?:模\s*拟|仿\s*真|(?:随\s*机\s*)?抽\s*样)'
+_RUN_COUNT_PREFIX = re.compile(rf'{_SIMULATION_METHOD}\s*(?:运行\s*)?次\s*数\s*(?:为|共|[:：=])?\s*$')
+_RUN_COUNT_SUFFIX = re.compile(rf'\s*{_SIMULATION_METHOD}')
+
+
+def _scaled_simulation_run_counts(text):
+    """Read an explicit simulation run count as one quantity, retaining its source span."""
+    for match in _SCALED_RUN_COUNT.finditer(text):
+        before = text[max(0, match.start() - 60):match.start()]
+        after = text[match.end():match.end() + 40]
+        if re.search(r'(?:[+\-−]\s*|\d[,.，]\s*)$', before):
+            continue
+        if _RUN_COUNT_PREFIX.search(before) or _RUN_COUNT_SUFFIX.match(after):
+            count, scale = match.groups()
+            yield {'value': str(int(count) * _RUN_COUNT_SCALES[scale]), 'unit': '次',
+                   'start': match.start(), 'end': match.end(), 'source_text': match[0],
+                   'normalization': 'scaled-simulation-run-count/1.0'}
+
+
 def numeric_values(text):
     """Return numeric values, retaining explicitly stated ratios as single tokens."""
     value = text.strip()
@@ -829,7 +854,8 @@ def numeric_values(text):
         return {_proportion_value(value)}
     if _DECIMAL_EXPONENT.fullmatch(value):
         return {format(Decimal(value).normalize(), 'f')}
-    atomic = [*_proportional_result_tokens(text), *_native_scientific_values(text), *_observed_cardinal_values(text)]
+    atomic = [*_proportional_result_tokens(text), *_native_scientific_values(text),
+              *_observed_cardinal_values(text), *_scaled_simulation_run_counts(text)]
     components = {match.span() for token in atomic
                   for match in _NUMBER.finditer(text, token['start'], token['end'])}
     components.update(number.span() for unit in _THERMAL_RATE_UNIT.finditer(text)
@@ -843,8 +869,10 @@ def numeric_values(text):
 
 def _canonical_result_unit(match):
     if match:
-        if match['capacity'] is not None:
-            return 'mAh/g'
+        for group, unit in (('capacity', 'mAh/g'), ('heart_rate', 'bpm'), ('conductance', 'μS'), ('decibels', 'dB'),
+                            ('angle', '°'), ('energy', 'eV'), ('atom_percent', 'at.%'), ('points', '分')):
+            if match[group] is not None:
+                return unit
         return 'mm³' if match['cubic'] is not None else 'g/株'
     return None
 
@@ -948,6 +976,31 @@ def _proportional_result_tokens(source):
 def numeric_candidates(text):
     """Classify source tokens before asking the locator to construct claims."""
     candidates, excluded = [], []
+    numbered_item = re.compile(r'\.\s+(?:揭示|实现|提出|构建|设计|发现|验证|分析|开发|获得|介绍|建立)')
+    procedure = re.compile(r'(?:每(?:人|次|组)实验|每名(?:被试|参与者))\s*(?:依次|按顺序)?\s*(?:完成|进行|接受)')
+    p_value = re.compile(r'(?<![A-Za-z0-9])p\s*(?:[<≤=＝]|&lt;)\s*$', re.I)
+    clock_unit = re.compile(r'\s*(?:分钟|秒|分(?=\s*\d+\s*秒))')
+    temperature = r'(?:℃|°\s*C)'
+    process = r'(?:键\s*合|退\s*火|烧\s*结|热\s*处\s*理)'
+    temperatures = rf'{_NUMBER.pattern}(?:\s*{temperature})?(?:\s*[、,，和至～–—-]\s*{_NUMBER.pattern}(?:\s*{temperature})?)*'
+    temperature_settings = (
+        re.compile(rf'(?P<values>{temperatures})\s*{temperature}\s*{process}\s*(?:后|前|试样|条件|工艺)'),
+        re.compile(rf'{process}\s*温\s*度\s*(?P<values>(?:由|从)\s*{_NUMBER.pattern}\s*{temperature}\s*(?:升至|降至|增至|提高到)\s*{_NUMBER.pattern}\s*{temperature})\s*时'),
+        re.compile(rf'在\s*(?P<values>{temperatures})\s*{temperature}\s*后(?:均|仍|时|，)'),
+        re.compile(rf'(?:在|于)\s*(?P<values>{_NUMBER.pattern})\s*{temperature}\s*(?:液态|低温|避光)?\s*(?:保存|贮藏|储藏)'),
+        re.compile(rf'(?:在|于)\s*(?P<values>{_NUMBER.pattern})\s*{temperature}\s*'
+                   r'(?:的\s*)?[\u3400-\u9fff]{1,12}油\s*中\s*(?:加热|浸泡|恒温)'),
+    )
+    dose = r'\d+(?:\.\d+)?(?:\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^\s*\d+))?'
+    assigned_groups = re.compile(rf'(?P<values>{dose}(?:\s*[、，,和与及]\s*{dose})*)\s*CFU\s*[/／]\s*mL\s*组', re.I)
+    atomic_percent = re.compile(rf'(?P<values>{_NUMBER.pattern}(?:\s*[/／]\s*{_NUMBER.pattern}){{2,}})\s*at\.\s*[%％]')
+    extent = rf'{_NUMBER.pattern}\s*(?:mm|cm|m|毫米|厘米)'
+    geometry = re.compile(rf'几\s*何\s*参\s*数\s*(?:均)?\s*(?:取自|来自|采用)[^。；;]{{0,50}}?'
+                          rf'(?P<values>{extent}(?:\s*[×x]\s*{extent}){{2,}})')
+    score_context = re.compile(r'评\s*分|得\s*分|总\s*分|分\s*数|满\s*意\s*度|量\s*表|rating|scores?', re.I)
+    reported_statistic = re.compile(
+        r'(?:发\s*生\s*概\s*率|相\s*关\s*系\s*数)\s*(?:均|分别)?\s*'
+        r'(?:约?为|达(?:到)?|不低于|不高于|高于|低于|等于|[=＝]|[:：])\s*[-+−]?\s*$', re.I)
     metric = re.compile(r'准确率|精度|误差|提升|降低|减少|增加|时延|延迟|耗时|吞吐|性能|距离|次数|加速|召回|得分|分数|比例|Pass@|accuracy|latency|speedup|error|score', re.I)
     for span in abstract_spans(text):
         source = span['text']
@@ -955,11 +1008,17 @@ def numeric_candidates(text):
         contextual_units, contextual_exclusions = _contextual_measurements(source)
         contextual_units.update(dict.fromkeys(operating_state_tokens(source), '种'))
         settings = _validation_settings(source)
+        process_settings = {numeric.span() for pattern in (*temperature_settings, assigned_groups, geometry)
+                            for setting in pattern.finditer(source)
+                            for numeric in _NUMBER.finditer(source, *setting.span('values'))}
+        atomic_percent_parts = {numeric.span() for part in atomic_percent.finditer(source)
+                                for numeric in _NUMBER.finditer(source, *part.span('values'))}
         validation_roles = validation_scope_tokens(source)
         thermal_settings = {token.span() for pattern in (_THERMAL_FURNACE_SETTING, _COATING_FAILURE_CRITERION)
                             for setting in pattern.finditer(source)
                             for token in _NUMBER.finditer(source, *setting.span('setting'))}
-        atomic = [*_proportional_result_tokens(source), *_native_scientific_values(source), *_observed_cardinal_values(source)]
+        atomic = [*_proportional_result_tokens(source), *_native_scientific_values(source),
+                  *_observed_cardinal_values(source), *_scaled_simulation_run_counts(source)]
         atom_components = {match.span() for token in atomic
                            for match in _NUMBER.finditer(source, token['start'], token['end'])}
         # Normalize metric glyphs only for recognition, never source or offsets.
@@ -979,7 +1038,7 @@ def numeric_candidates(text):
                 continue
             before, after = source[:match.start()], source[match.end():]
             reason = None
-            contextual_unit = contextual_units.get(match.span())
+            contextual_unit = 'at.%' if match.span() in atomic_percent_parts else contextual_units.get(match.span())
             thermal_unit = _THERMAL_RATE_UNIT.match(after.lstrip())
             if thermal_unit:
                 contextual_unit = 'kg/(m²·s)' if thermal_unit.lastgroup == 'flux' else 'W/m³'
@@ -992,9 +1051,32 @@ def numeric_candidates(text):
                     native_unit = _NATIVE_RESULT_UNIT.match(after, shared_value.end())
             if native_unit and native_unit['capacity'] is not None and not _specific_capacity_result(before, after, native_unit):
                 native_unit = None
+            if _canonical_result_unit(native_unit) == '分':
+                elapsed_minutes = re.search(r'(?:等待时间|持续时间|运行时间|等待|耗时|时长|历时|持续)\s*(?:为|约|至少|最多)?\s*$', before)
+                if elapsed_minutes or not score_context.search(source):
+                    native_unit = None
             interval_tail = _INTERVAL_TAIL.match(after)
             if interval_tail and not scientific_unit:
                 scientific_unit = _SCIENTIFIC_UNIT.match(after[interval_tail.end():])
+            shared_tail = interval_tail or re.match(r'\s*±\s*' + _NUMBER.pattern, after)
+            if shared_tail and not native_unit:
+                trailing_unit = _NATIVE_RESULT_UNIT.match(after, shared_tail.end())
+                if _canonical_result_unit(trailing_unit) in {'bpm', 'μS', 'dB', '°', 'eV'}:
+                    native_unit = trailing_unit
+            protocol_duration = bool(clock_unit.match(after) and procedure.search(before)
+                                     and not re.search(r'(?:测得|耗时|时延|降至|增加至)', before[-32:]))
+            statistical_qualifier = bool(p_value.search(before) and Decimal(match.group().replace(',', '')) <= 1)
+            measured_statistic = bool(reported_statistic.search(before)
+                                      and Decimal(match.group().replace(',', '')) <= 1)
+            measured_workdays = bool(re.match(r'\s*工\s*作\s*日', after)
+                                       and re.search(r'周\s*期|工\s*期|耗\s*时|时\s*长|交\s*付', source))
+            observation_day = re.search(r'第\s*$', before) and re.match(r'\s*(?:天|日|周|小时)', after)
+            analysis_cutoff = re.match(r'\s*倍\s*四\s*分\s*位\s*距[^。！？;；，,]{0,14}(?:筛除|剔除|排除|去除|离群)', after)
+            fixed_condition = bool(
+                re.search(r'(?:在|以)固定[^，,。；;]{0,15}$', before)
+                and re.match(r'[^，,。；;]{0,20}(?:统一口径|统一条件|为条件)', after)
+                or clock_unit.match(after) and re.match(r'\s*(?:秒|分钟)\s*(?:滚动\s*时域\s*机制|级\s*节拍)', after)
+            )
             measured_unit = (_MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after)
                              or data_unit or scientific_unit or native_unit or contextual_unit)
             # A measured interval's right endpoint is not an identifier suffix.
@@ -1019,6 +1101,9 @@ def numeric_candidates(text):
                 reason = 'year'
             elif re.search(r'第\s*$', before) and re.match(r'\s*[章节部分项]', after):
                 reason = 'section_or_ordinal'
+            elif (match.group().isdigit() and numbered_item.match(after)
+                  and (not before.strip() or before.rstrip().endswith(('如下：', '如下:')))):
+                reason = 'citation_or_list_index'
             elif re.search(r'[\[【（(]\s*$', before) and re.match(r'\s*[\]】）)、.]', after):
                 reason = 'citation_or_list_index'
             elif (re.search(r'(?:^|[：:；;，,\n])\s*$', before)
@@ -1031,15 +1116,21 @@ def numeric_candidates(text):
             elif (re.search(r'[（(]\s*[A-Za-z]\s*[-−]\s*$', before)
                   and re.match(r'\s*[,，]\s*[A-Za-z]\s*[)）]', after)):
                 reason = 'identifier_or_metric_index'
+            elif _canonical_result_unit(native_unit) in {'bpm', 'μS', 'dB'} and re.search(
+                    r'(?:型号|模型编号|设备编号)\s*(?:为|是|[:：])\s*$', before):
+                reason = 'identifier_or_metric_index'
             elif native_unit and re.search(r'[@/_=<>^+*]\s*$', before):
                 reason = 'identifier_or_metric_index'
             elif (match.group() == '2' and re.search(r'(?<![A-Za-z0-9_])R\s*(?:\^\s*)?$',
                     unicodedata.normalize('NFKC', before), re.I)):
                 reason = 'identifier_or_metric_index'
-            elif (match.span() not in coefficients and not (negative_measure or interval_endpoint) and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
+            elif (match.span() not in coefficients and match.span() not in atomic_percent_parts
+                    and not (negative_measure or interval_endpoint) and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
                   or (re.search(r'[A-Za-z]\s+$', before) and re.match(r'\s*-\s*\d+[A-Za-z]', after)))):
                 reason = 'identifier_or_metric_index'
             elif not (match.span() in coefficients or match.span() in thermal_settings
+                      or protocol_duration or fixed_condition or measured_statistic or measured_workdays
+                      or match.span() in process_settings
                       or measured_unit or metric.search(source) or additional_metric
                       or (classification and re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?)', match.group())
                           and not re.match(r'[A-Za-z0-9_]', after))
@@ -1058,7 +1149,9 @@ def numeric_candidates(text):
                     row.update(source_text=match.group(), unit=contextual_unit)
                 if match.span() in coefficients:
                     row['signed_coefficient'] = coefficients[match.span()]
-                if (match.span() in settings or match.span() in thermal_settings
+                if (match.span() in settings or match.span() in thermal_settings or protocol_duration
+                        or statistical_qualifier or fixed_condition or observation_day or analysis_cutoff
+                        or match.span() in process_settings
                         or validation_roles.get(match.span()) == 'setup'):
                     row.update(role='comparison_condition', condition_kind='validation_setup')
                 elif _comparison_condition(before, after):
@@ -2333,12 +2426,25 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
         if family.get('version') == 'source-grounded-child-methods/1.0':
             experiment_ids = list(dict.fromkeys(experiment_ids + family.get('experiment_section_ids', [])))
         scoped = [b for b in model['blocks'] if any(b['section_id'] == sid or descendant(model, b['section_id'], sid) for sid in experiment_ids)]
+        run_counts = {token['value'] for token in _scaled_simulation_run_counts(d.get('text') or '')}
+        if run_counts:
+            run_counts.intersection_update(numeric_values(str(d.get('number', ''))))
+        chapter = mapping.get('chapter_id')
         ranked = []
         for index, block in enumerate(scoped):
             if block['block_type'] == 'Heading':
                 continue
             score, signals = retrieval_signals(d, block)
             sid = block['section_id']
+            if (run_counts and block['block_type'] == 'Paragraph'
+                    and (sid == chapter or descendant(model, sid, chapter))
+                    and any(p.get('kind') == 'source' and p.get('source_id') == 'pdf' and p.get('bbox')
+                            for p in block.get('provenance') or [])):
+                source = block['text']
+                if any(token['value'] in run_counts and not _PROJECTED_COUNT.search(source[:token['start']])
+                       for token in _scaled_simulation_run_counts(source)):
+                    score += 24
+                    signals.append({'kind': 'reported_simulation_run_count', 'weight': 24})
             while sid in model['sections']:
                 section = model['sections'][sid]
                 if re.search(r'结果|实验发现|results|findings', section['title'], re.I):
@@ -2474,7 +2580,8 @@ def verification_target(declaration):
     require(expected and expected <= numeric_values(text), 'verification target number is not source grounded')
     source_numbers = []
     occurrences = {}
-    atomic = [*_native_scientific_values(text), *_observed_cardinal_values(text)]
+    atomic = [*_native_scientific_values(text), *_observed_cardinal_values(text),
+              *_scaled_simulation_run_counts(text)]
     for token in atomic:
         value = token['value']
         if value in expected:
@@ -3501,6 +3608,364 @@ def _incomplete_structure_coverage(declarations, unresolved, context, error):
             'unresolved': unresolved or [{'reason': str(error)}]}
 
 
+
+def _reject_ungrounded_proposals(unresolved, outputs, context, recovered):
+    """Retire rejected proposals independently proven ungrounded or replaced."""
+    errors = {
+        'invalid numeric value', 'numeric value not grounded in declaration source',
+        'numeric value is not a candidate in declaration source', 'declaration has no numeric source',
+    }
+    required_by_span = {span['id']: set() for span in context['abstract_spans']}
+    occurrences = Counter()
+    for token in context['numeric_candidates']:
+        if token.get('role') != 'comparison_condition':
+            required_by_span[token['abstract_span_id']].add(token['value'])
+            occurrences[token['abstract_span_id'], token['value']] += 1
+
+    def unit_key(unit):
+        return _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(str(unit).strip())) or lexical(str(unit))
+
+    defined_metrics = re.findall(
+        r'([\u3400-\u9fff]{2,28})\s*[（(](?:[A-Za-z][A-Za-z -]{2,50}[，,]\s*)?([A-Z][A-Z0-9]{1,7})[）)]',
+        context['abstract'])
+    aliases = {short: full for full, short in defined_metrics
+               if sum(name == short for _, name in defined_metrics) == 1}
+
+    def metric_key(value):
+        for abbreviation, name in aliases.items():
+            value = re.sub(r'(?<![A-Za-z0-9])' + abbreviation + r'(?![A-Za-z0-9])', name, value)
+        return re.sub(r'(?:数量|数目|项数|个数)$', '数', lexical(value))
+
+    def covered_by_replacement(proposal, sid, required):
+        metric = metric_key(str(proposal.get('metric', '')))
+        unit = unit_key(proposal.get('unit', ''))
+        if not metric or any(occurrences[sid, value] != 1 for value in required):
+            return False
+        matched = {
+            value
+            for row in recovered
+            if row.get('abstract_span_id') == sid and unit_key(row.get('unit', '')) == unit
+            and (other := metric_key(row['metric'])) and (metric in other or other in metric)
+            for value in numeric_values(str(row['number']))
+        }
+        return required <= matched
+    declarations = {}
+    for output in outputs:
+        for identifier, proposed in _rows_by_id(output, 'declarations', 'id').items():
+            declarations.setdefault(identifier, []).extend(proposed)
+    rejected = []
+    for error in unresolved:
+        identifier = error.get('declaration_id')
+        reason = error.get('reason', '')
+        mapping_error = reason.startswith(('mapped experiment classification lacks supporting source text',
+                                           'experiment is not a descendant of chapter'))
+        if (reason not in errors and not mapping_error) or not declarations.get(identifier):
+            continue
+        proven = True
+        for row in declarations[identifier]:
+            sid = row.get('abstract_span_id')
+            if not isinstance(sid, str) or sid not in required_by_span:
+                proven = False
+                break
+            required = numeric_values(str(row.get('number', ''))) & required_by_span[sid]
+            if required and not covered_by_replacement(row, sid, required):
+                proven = False
+                break
+        if proven:
+            rejected.append(identifier)
+    return rejected
+
+
+
+def _numeric_locator_witnesses(targets, context, model, experiment_ids, *, require_native_unit=False):
+    """Retrieve full-model source passages for numeric claims missed by sampled structure input."""
+    aliases = {section: alias for alias, section in context['section_aliases'].items()}
+    spans = {span['id']: span for span in context['abstract_spans']}
+    blocks = [block for block in model['blocks']
+              if block['section_id'] in experiment_ids and block['block_type'] != 'Heading']
+    if require_native_unit:
+        blocks = [block for block in blocks if any(span.get('kind') == 'source' and span.get('source_id') == 'pdf'
+                                                  and span.get('bbox') for span in block.get('provenance', []))]
+    by_target = {}
+    for ident, token in targets.items():
+        span = spans[token['abstract_span_id']]
+        text = span['text']
+        left = max(0, token['start']-span['start']-70)
+        right = token['end']-span['start']+70
+        source = text[left:right]
+        raw_value = re.sub(r'[\s,]', '', context['abstract'][token['start']:token['end']])
+        if not raw_value:
+            continue
+        digits = re.compile(r'(?<![\d.])' + r'[\s,]*'.join(re.escape(c) for c in raw_value) + r'(?![\d.])')
+        terms = set(re.findall(r'[A-Za-z][A-Za-z0-9-]{2,}', source.casefold()))
+        phrases = {item[i:i+2] for item in re.findall(r'[\u3400-\u9fff]+', source)
+                   for i in range(len(item)-1)}
+        choices = []
+        for block in blocks:
+            text = block['text']
+            if require_native_unit:
+                unit = token['unit']
+                number = next((m for m in digits.finditer(text)
+                               if _canonical_result_unit(_NATIVE_RESULT_UNIT.match(text, m.end())) == unit), None)
+            else:
+                number = digits.search(text)
+            if not number:
+                continue
+            position = number.start()
+            excerpt = text[max(0, position-90):number.end()+110]
+            lower = excerpt.casefold()
+            score = sum(term in lower for term in terms) * 3 + sum(phrase in excerpt for phrase in phrases)
+            sid = block['section_id']
+            choices.append((score, sid, block['page'], excerpt))
+        choices.sort(key=lambda row: -row[0])
+        selected = {}
+        for _, sid, page, excerpt in choices:
+            if sid not in selected:
+                selected[sid] = {'section_id': aliases.get(sid, sid), 'page': page, 'excerpt': excerpt}
+            if len(selected) == 4:
+                break
+        by_target[ident] = list(selected.values())
+    return by_target
+
+
+
+def _source_supported_locator_scope(experiments, model, allowed_native):
+    """A native result subheading can use its nearest source-supported experimental subsection."""
+    sections = model['sections']
+    scope = []
+    for sid in experiments:
+        section = sections.get(sid)
+        parent_id = section.get('parent_id') if section else None
+        if (sid not in allowed_native and parent_id and _has_native_heading(model, section)
+                and re.search(r'影响|效应|结果|分布|指标|性能|effect|results?|performance', section['title'], re.I)):
+            while parent_id in sections and sections[parent_id].get('parent_id') is not None:
+                parent = sections[parent_id]
+                if parent_id in allowed_native and _has_native_heading(model, parent):
+                    sid = parent_id
+                    break
+                parent_id = parent.get('parent_id')
+        scope.append(sid)
+    return list(dict.fromkeys(scope))
+
+
+def _restricted_bare_score_section(declaration, target, abstract, allowed_native, model):
+    """Find the unique direct source of a restricted locator's bare score."""
+    metric = declaration['metric'].strip()
+    if not re.fullmatch(r'[\u3400-\u9fff]{2,28}(?:得分|评分|总分|分数)', metric):
+        return None
+    literal = abstract[target['start']:target['end']]
+    if not re.fullmatch(r'\d+(?:\.\d+)?', literal):
+        return None
+    score = re.compile(r'\s*'.join(map(re.escape, metric))
+                       + r'\s*(?:约?为|是|等于|(?:[A-Za-z]\s*)?[=＝]|[:：])\s*'
+                       + r'(?P<value>\d+(?:\.\d+)?)(?![\d.])')
+    bare_end = re.compile(r'\s*(?:$|[，,。；;！？!?）)])')
+    if not any(match.span('value') == (target['start'], target['end']) and bare_end.match(abstract, match.end())
+               for match in score.finditer(abstract)):
+        return None
+    native = {sid for sid, section in model['sections'].items()
+              if section['parent_id'] is not None and _has_native_heading(model, section)}
+    summary_title = re.compile(r'(?:第\s*[一二三四五六七八九十百0-9]+\s*章|\d+(?:\.\d+)*\s+)?\s*'
+                               r'(?:(?:本章|全文|主要|研究)?(?:小结|总结|结论)(?:[与和及](?:展望|建议|讨论))?'
+                               r'|(?:chapter\s+)?summary|conclusions?)$', re.I)
+    summaries = {sid for sid in native if summary_title.fullmatch(model['sections'][sid]['title'].strip())}
+    witnesses = set()
+    for block in model['blocks']:
+        sid = block['section_id']
+        if (sid not in native or block['block_type'] != 'Paragraph'
+                or not any(span.get('kind') == 'source' and span.get('source_id') == 'pdf' and span.get('bbox')
+                           for span in block.get('provenance', []))):
+            continue
+        for sentence in re.split(r'(?<=[。；;！？])', block['text']):
+            if _HYPOTHETICAL_RESULT.match(sentence.lstrip()):
+                continue
+            for match in score.finditer(sentence):
+                prefix = sentence[:match.start()]
+                if (_PROJECTED_COUNT.search(prefix)
+                        or re.search(r'(?:非|不是|而非|并非|例如|示例(?:中(?:的)?)?)\s*$', prefix)):
+                    continue
+                if match['value'] != literal:
+                    return None  # A competing authored score needs an independent scope decision.
+                if sid in allowed_native and sid not in summaries and bare_end.match(sentence, match.end()):
+                    witnesses.add(sid)
+    return next(iter(witnesses)) if len(witnesses) == 1 else None
+
+
+def _recover_uncovered_structure(recovered, model, context, uncovered, call, trace, *, counterpart_abstract):
+    """Locate experimental sections for source candidates left uncovered by the locator."""
+    import copy
+
+    completed = copy.deepcopy(recovered)
+    spans = {span['id']: span for span in context['abstract_spans']}
+    by_value = {}
+    for row in context['numeric_candidates']:
+        if row.get('role') != 'comparison_condition':
+            key = (row['abstract_span_id'], row['value'],
+                   row.get('unit') if row.get('unit') in _NATIVE_RESULT_UNITS else None)
+            by_value.setdefault(key, row)
+    targets = [(f'r{index}', by_value[(item['abstract_span_id'], item['value'], item.get('unit'))])
+               for index, item in enumerate(uncovered, 1)]
+    existing_ids = {row['id'] for row in completed['declarations'] + completed['contributions']}
+    chapter_context = structure_input(context)
+    parent_chapters = {section['section_id']: section['main_chapter_id'] for section in context['sections']
+                       if section['parent_id'] is not None}
+    aliases = context['section_aliases']
+    allowed_native = {sid for sid in parent_chapters if experimental_support(model, sid)}
+    allowed_aliases = [alias for alias, sid in aliases.items() if sid in allowed_native]
+    blocks = [block for block in chapter_context['blocks'] if block['block_type'] != 'Heading']
+    contribution_ids = {row['abstract_span_id']: row['id'] for row in completed['contributions']
+                        if row.get('abstract_span_id') in spans}
+    actions = []
+    for index in range(0, min(len(targets), 48), 8):
+        batch = dict(targets[index:index + 8])
+        catalogue = [{'candidate_id': ident, **row,
+                      'source_text': context['abstract'][row['start']:row['end']]}
+                     for ident, row in batch.items()]
+        request_data = {
+            'targets': catalogue,
+            'abstract_spans': [{'id': span['id'], 'text': span['text']} for span in spans.values()],
+            'sections': chapter_context['sections'],
+            'blocks': blocks,
+            'numeric_witnesses': _numeric_locator_witnesses(batch, context, model, allowed_native),
+        }
+        prompt = (
+            '补查已由程序从摘要提取、但尚未绑定正文实验依据的数值。对targets中确实有可定位实验的项，逐项给出一条claims记录。'
+            '只回传真实candidate_id，严禁重写、换算、补充或交换数字。source_text是候选数字原文，abstract_spans保留完整来源。'
+            'contribution_span_id为包含所属研究贡献的摘要片段ID。chapter_id从主章节选，experiment_section_ids是该章真正承载实验、验证或测量结果的下级标题。'
+            '利用真实目录、数字相邻正文及正文样本选择实验小节。数字相同只是线索，指标、方法及实验条件都必须相符。不得选择无关实验。'
+            '这是定位实验范围，下一步才检验数值是否一致。正文数值不同或只报告定性结果时，只要同一指标和条件确有对应实验范围，仍然返回该范围。'
+            '对摘要中的基线、对照或现状测量，也定位报告该实测数据的真实实验或分析章节。'
+            'metric要引用该数值前后原文中的指标名称或其明确同义词。允许同一独立结果由多个实际小节验证。'
+            '只处理targets给定数字的对应原文。完全没有可证明的对应范围时留空。只返回紧凑JSON。'
+            '格式：{"claims":[{"candidate_id":"r1","contribution_span_id":"a1","metric":"指标","unit":"单位","comparison":"absolute","condition":"","dataset":"","method":"","baseline":"","chapter_id":"S1","experiment_section_ids":["S2"]}]}。'
+            '\n输入：\n' + json.dumps(request_data, ensure_ascii=False, separators=(',', ':'))
+        )
+        if len(prompt) > 100000:
+            continue
+        pending, next_prompt = batch, prompt
+        omitted_witnesses = {}
+        for restricted in (False, True):
+            retry = {}
+            if restricted:
+                if not pending or not allowed_aliases:
+                    break
+                restricted_data = {
+                    **request_data,
+                    'targets': [row for row in catalogue if row['candidate_id'] in pending],
+                    'allowed_experiment_section_ids': allowed_aliases,
+                    'blocks': [block for block in blocks if block['section_id'] in allowed_aliases],
+                    'numeric_witnesses': {**request_data['numeric_witnesses'], **omitted_witnesses},
+                }
+                next_prompt = (
+                    '只为下列候选确定实验小节。上次填写的小节未能从原文证明是实验或实测结果。只可使用'
+                    'allowed_experiment_section_ids中的小节，所有选择必须归属同一个主章。用摘要限定的研究对象和条件定位，'
+                    '引用的指标和试验范围必须匹配。若确无该指标的实验范围则留空。'
+                    '返回与前次相同的claims结构，每条含candidate_id、contribution_span_id、metric、unit、comparison、'
+                    'condition、chapter_id和experiment_section_ids。'
+                    '\n输入：\n' + json.dumps(restricted_data, ensure_ascii=False, separators=(',', ':'))
+                )
+                if len(next_prompt) > 100000:
+                    break
+            try:
+                output = call(next_prompt, compact=True)
+            except Exception as exc:
+                if trace:
+                    trace('structure_source_target_failed', {'type': type(exc).__name__, 'candidate_ids': list(pending)})
+                continue
+            by_id = _rows_by_id(output, 'claims', 'candidate_id')
+            for ident, target in pending.items():
+                items = by_id.get(ident, [])
+                if len(items) != 1:
+                    if not restricted and not items and target.get('unit') in _NATIVE_RESULT_UNITS:
+                        witnesses = _numeric_locator_witnesses(
+                            {ident: target}, context, model, allowed_native, require_native_unit=True)[ident]
+                        if witnesses:
+                            retry[ident] = target
+                            omitted_witnesses[ident] = witnesses
+                    continue
+                row = items[0]
+                contribution_span = row.get('contribution_span_id')
+                if not isinstance(contribution_span, str) or contribution_span not in spans:
+                    continue
+                cid = contribution_ids.get(contribution_span)
+                did = 'source-' + ident
+                while did in existing_ids:
+                    did += '-source'
+                if cid is None:
+                    cid = 'source-' + contribution_span
+                    while cid in existing_ids:
+                        cid += '-source'
+                    contribution = {'id': cid, 'abstract_span_id': contribution_span}
+                else:
+                    contribution = next(item for item in completed['contributions'] if item['id'] == cid)
+                source_unit = target.get('unit') or ('%' if re.match(r'\s*[%％]', context['abstract'][target['end']:]) else None)
+                declaration = {'metric': row.get('metric'), 'unit': source_unit or row.get('unit')}
+                for field in ('comparison', 'condition', 'dataset', 'method', 'baseline'):
+                    value = row.get(field)
+                    declaration[field] = '' if value is None else value
+                if any(not isinstance(value, str) or len(value) > 300 for value in declaration.values()):
+                    continue
+                if source_unit:
+                    declaration['unit'] = source_unit
+                declaration.update(id=did, contribution_id=cid, abstract_span_id=target['abstract_span_id'],
+                                   number=target.get('signed_coefficient', target['value']))
+                experiments = row.get('experiment_section_ids')
+                if not isinstance(experiments, list) or not experiments or any(not isinstance(sid, str) for sid in experiments):
+                    continue
+                experiments = [aliases.get(sid, sid) for sid in experiments]
+                parent_ids = {parent_chapters.get(sid) for sid in experiments}
+                if (restricted and source_unit is None and declaration['unit'] in ('', '分')
+                        and len(experiments) == len(set(experiments))
+                        and all(sid in allowed_native for sid in experiments)):
+                    witness = _restricted_bare_score_section(
+                        declaration, target, context['abstract'], allowed_native, model)
+                    if witness:
+                        chapter = parent_chapters[witness]
+                        declaration['unit'] = ''
+                        if witness not in experiments:
+                            experiments = [witness]
+                        elif len(parent_ids) > 1:
+                            experiments = [sid for sid in experiments if parent_chapters[sid] == chapter]
+                        parent_ids = {chapter}
+                # Resolve the chapter from the independently verified PDF outline.
+                if len(parent_ids) != 1 or None in parent_ids:
+                    if any(sid in model['sections'] for sid in experiments):
+                        retry[ident] = target
+                    continue
+                original_scope = experiments
+                experiments = _source_supported_locator_scope(experiments, model, allowed_native)
+                mapping = {'declaration_id': did, 'chapter_id': next(iter(parent_ids)), 'experiment_section_ids': experiments}
+                if restricted and any(sid not in allowed_native for sid in experiments):
+                    canonical = _remove_redundant_experiment_descendants(mapping, model)
+                    if canonical is None:
+                        continue
+                    mapping, _ = canonical
+                candidate = {'preconditions': completed['preconditions'], 'declarations': [declaration],
+                             'contributions': [contribution], 'mappings': [mapping]}
+                pair = resolve_structure(candidate, context, model, counterpart_abstract=counterpart_abstract)
+                try:
+                    validate_structure(pair, context, model, check_coverage=False)
+                except (ContractError, TypeError) as exc:
+                    if trace:
+                        trace('structure_source_target_rejected', {'candidate_id': ident, 'reason': str(exc)})
+                    if str(exc).startswith('mapped experiment classification lacks supporting source text'):
+                        retry[ident] = target
+                    continue
+                if cid not in existing_ids:
+                    completed['contributions'].extend(pair['contributions'])
+                    contribution_ids[contribution_span] = cid
+                existing_ids.update((cid, did))
+                completed['declarations'].extend(pair['declarations'])
+                completed['mappings'].extend(pair['mappings'])
+                actions.append({'kind': 'targeted_source_candidate', 'declaration_id': did,
+                                'abstract_span_id': target['abstract_span_id'], 'start': target['start'], 'end': target['end']})
+                if original_scope != experiments:
+                    actions.append({'kind': 'native_parent_experiment_scope', 'declaration_id': did,
+                                    'original_scope': original_scope, 'verified_scope': experiments})
+            pending = retry
+    return completed, actions
+
+
 def run_numeric(ir, facts, request, trace=None, verification_mode=None):
     usage = {'input_tokens': 0, 'output_tokens': 0}
     params = {'stage': 'structure_locator', 'versions': {'context': CONTEXT_VERSION, 'retrieval': RETRIEVAL_VERSION, 'contract': CONTRACT_VERSION, 'prompts': 'numeric-prompts/3.1', 'structure_locator': 'structure-locator/3.1', 'numeric_verifier': 'numeric-verifier/2.8', 'citation_resolution': 'candidate-exact/1.0', 'source_conflict_audit': 'native-table-prose/1.0'}}
@@ -3704,14 +4169,35 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         if not getattr(fresh_error, 'output_truncated', False):
                             raise
                         coverage_error = fresh_error
-                usable = bool(recovered['declarations'])
                 complete = False
                 coverage = _incomplete_structure_coverage(recovered['declarations'], unresolved, context, coverage_error)
-                if usable and not unresolved and not coverage['uncovered_candidates']:
-                    try:
-                        complete = validate_structure(recovered, context, recovered_model)
-                    except ContractError:
-                        pass
+                targeted = []
+                if supports_compact() and coverage['uncovered_candidates']:
+                    if not recovered['preconditions']:
+                        conditions = _rows_by_id(original, 'preconditions', 'id')
+                        if set(conditions) == CONDITIONS and all(
+                            len(items) == 1 and items[0].get('passed') is True for items in conditions.values()
+                        ):
+                            recovered['preconditions'] = [items[0] for items in conditions.values()]
+                    if recovered['preconditions']:
+                        recovered, targeted = _recover_uncovered_structure(
+                            recovered, recovered_model, context, coverage['uncovered_candidates'], call, trace,
+                            counterpart_abstract=counterpart)
+                        actions.extend(targeted)
+                        coverage = _incomplete_structure_coverage(
+                            recovered['declarations'], unresolved, context, coverage_error)
+                usable = bool(recovered['declarations'])
+                if usable and not coverage['uncovered_candidates']:
+                    proposals = [original, structure] if structure is not original else [original]
+                    rejected = _reject_ungrounded_proposals(unresolved, proposals, context, recovered['declarations'])
+                    remaining = [item for item in unresolved if item.get('declaration_id') not in rejected]
+                    if not remaining:
+                        try:
+                            complete = validate_structure(recovered, context, recovered_model)
+                        except ContractError:
+                            pass
+                    if complete and rejected:
+                        params['rejected_ungrounded_declarations'] = rejected
                 if not complete:
                     incomplete = coverage
                     params['incomplete_coverage'] = incomplete

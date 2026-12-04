@@ -104,6 +104,49 @@ def test_outline_preserves_existing_root_title_styles(monkeypatch, title):
     assert [s['title'] for s in ir['numeric_navigation']['sections']] == [title]
 
 
+@pytest.mark.parametrize('end_title', ['参考文献', '附录 A'])
+def test_numbered_first_subsection_misleveled_as_bookmark_root_keeps_chapter_results(monkeypatch, end_title):
+    chapter = '第五章 实证评估'
+    first = '5.1 实验数据'
+    child_one = '5.1.1 数据来源'
+    child_two = '5.1.2 数据清理'
+    results = '5.2 结果验证'
+    outline = [(1, chapter, 3), (1, first, 3), (2, child_one, 3), (2, child_two, 4),
+               (2, results, 5), (1, '第六章 结论', 6), (1, end_title, 7)]
+    rows = [row(3, chapter), row(3, first, y=165), row(3, child_one, y=210, size=14),
+            row(4, child_two, size=14), row(5, results, size=14),
+            row(5, '原文记录准确率为91.34%。', y=180, size=12, font='SimSun'),
+            row(6, '第六章 结论'), row(7, end_title),
+            row(7, '正文范围之外的数值为78.19%。', y=180, size=12, font='SimSun')]
+    ir = native_ir(monkeypatch, rows, outline); original = copy.deepcopy(ir)
+
+    attach_navigation('unused.pdf', ir)
+
+    nav = ir['numeric_navigation']
+    assert nav['end_boundaries'] == [{'page': 7, 'y': 125}]
+    model = navigation_model(ir)
+    sections = {s['title']: s for s in model['sections'].values()}
+    assert (sections[first]['level'], sections[first]['parent_id']) == (2, sections[chapter]['section_id'])
+    for title in (child_one, child_two):
+        assert (sections[title]['level'], sections[title]['parent_id']) == (3, sections[first]['section_id'])
+    assert sections[results]['parent_id'] == sections[chapter]['section_id']
+    assert any('91.34%' in b['text'] and b['section_id'] == sections[results]['section_id'] for b in model['blocks'])
+    assert not any('78.19%' in b['text'] for b in model['blocks'])
+    assert ir['nodes'] == original['nodes'] and ir['layout'] == original['layout']
+
+
+def test_top_level_numbered_bookmark_cannot_attach_to_a_different_chapter(monkeypatch):
+    outline = [(1, '第四章 基础方法', 3), (1, '5.1 实验数据', 3), (1, '附录 A', 4)]
+    rows = [row(3, '第四章 基础方法'), row(3, '5.1 实验数据', y=165), row(4, '附录 A')]
+    ir = native_ir(monkeypatch, rows, outline)
+
+    attach_navigation('unused.pdf', ir)
+
+    nav = ir['numeric_navigation']
+    assert [s['title'] for s in nav['sections']] == ['第四章 基础方法']
+    assert nav['end_boundaries'][-1] == {'page': 4, 'y': 125}
+
+
 def test_outline_keeps_split_chapter_number_even_when_title_is_closer_to_destination(monkeypatch):
     from pymupdf import Point
 

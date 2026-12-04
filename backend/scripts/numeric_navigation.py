@@ -284,11 +284,9 @@ def attach_navigation(pdf, ir):
                 owners[line_id] = node['id']
     resolved, unresolved = [], []
     stack = []
+    repaired_sections = set()
     for index, entry in enumerate(raw):
         level, title, page = entry[:3]
-        while stack and stack[-1]['level'] >= level:
-            stack.pop()
-        outline_parent = stack[-1] if stack else None
         lines = pages.get(page, {}).get('lines') or []
         point = entry[3].get('to') if len(entry) > 3 and isinstance(entry[3], dict) else None
         target_y = float(point.y) if point is not None else None
@@ -357,13 +355,32 @@ def attach_navigation(pdf, ir):
                                 continue
                             font = max(g.get('font_size', 0) for g in group)
                             options.append((-round(font, 1), 100.0, False, -count, y, group, text))
+        repaired_level = False
+        if options:
+            _, _, _, _, y, group, text = min(options, key=lambda x: x[:5])
+            source_page = line_pages[group[0]['id']]
+            # A PDF bookmark may give the chapter and its first numbered subsection
+            # the same level. Correct that depth only with matching native anchors,
+            # then keep the displaced descendants under their exact number prefix.
+            if outline_number and len(outline_number) == level + 1 and _title_text(expected[1]):
+                peer = next((item for item in reversed(stack) if item['level'] == level), None)
+                if peer and peer['section_id'] is not None:
+                    peer_number = _numbered(peer['title'])
+                    first_subsection = (level == 1 and outline_number[-1] == 1
+                                        and peer['outline_index'] == index - 1 and source_page <= peer['page'] + 1)
+                    if (peer_number and peer_number[0] == outline_number[:-1]
+                            and (peer['page'], peer['y']) < (source_page, y)
+                            and (first_subsection or peer['section_id'] in repaired_sections)):
+                        level += 1
+                        repaired_level = True
+        while stack and stack[-1]['level'] >= level:
+            stack.pop()
+        outline_parent = stack[-1] if stack else None
         if not options:
             unresolved.append({'outline_index': index, 'level': level, 'title': title, 'page': page})
             stack.append({'level': level, 'section_id': None})
             continue
-        _, _, _, _, y, group, text = min(options, key=lambda x: x[:5])
         line_id = group[0]['id']
-        source_page = line_pages[line_id]
         owner = owners.get(line_id)
         heading_owners = list(dict.fromkeys(owners.get(g['id']) for g in group if owners.get(g['id'])))
         semantic_owner = next((owners.get(g['id']) for g in reversed(group) if title_key(g.get('text', ''))), owner)
@@ -380,6 +397,8 @@ def attach_navigation(pdf, ir):
                 'outline_index': index}
         resolved.append(item)
         stack.append(item)
+        if repaired_level:
+            repaired_sections.add(sid)
     # Admit only body chapters, not covers, abstracts, tables-of-contents or bibliography.
     admitted, active_root = [], None
     for item in resolved:

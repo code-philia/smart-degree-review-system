@@ -502,3 +502,255 @@ def test_reparented_experiment_cannot_leave_an_earlier_mapping_outside_its_chapt
     assert [row['id'] for row in recovered['declarations']] == ['d2']
     assert [row['declaration_id'] for row in unresolved] == ['d1']
     assert n.validate_structure(recovered, context, final_model, check_coverage=False)
+
+
+@pytest.mark.parametrize('candidate_id,chapter,experiment,complete', [
+    ('r1', 'ch', 'exp', True),
+    ('r1', 'other', 'exp', True),
+    ('r1', 'other', 'missing', False),
+    ('unlisted', 'ch', 'exp', False),
+])
+def test_locator_recovers_missing_source_candidate_and_keeps_verified_warning(candidate_id, chapter, experiment, complete):
+    from test_numeric_consistency import valid_output
+
+    ir, model, context, partial = source_structure(
+        '本文提出融合模型。准确率92.5%。召回率88%。'
+    )
+    resolved = n.resolve_structure(partial, context, model)
+    candidates, _ = n.retrieve_candidates(resolved['declarations'], resolved['mappings'], model)
+    inconsistent = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    attempts = []
+
+    def request(messages, *, compact=False):
+        prompt = messages[0]['content']
+        attempts.append(compact)
+        if len(attempts) <= 2:
+            return partial, {}
+        if compact:
+            assert '"candidate_id":"r1"' in prompt and '"value":"88"' in prompt
+            assert 'previous_output' not in prompt
+            return {'claims': [{'candidate_id': candidate_id, 'contribution_span_id': 'a1',
+                'metric': '召回率', 'unit': '%', 'comparison': 'absolute', 'condition': '',
+                'chapter_id': chapter, 'experiment_section_ids': [experiment]}]}, {}
+        verifier = n.json.loads(prompt.split('输入：\n', 1)[1])
+        if verifier['tasks'][0]['declaration']['id'] == 'd1':
+            return inconsistent, {}
+        declaration_id = verifier['tasks'][0]['declaration']['id']
+        return {'results': [{'declaration_id': declaration_id, 'status': 'inconclusive',
+            'reason': '正文证据未明确对应召回率', 'suggestion': '请复核召回率', 'evidence': []}]}, {}
+
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, request)
+    assert result['execution_status'] == 'completed'
+    assert result['params']['coverage']['complete'] is complete
+    assert ('incomplete_coverage' in result['params']) is not complete
+    assert sum(f['severity'] == 'warning' for f in result['findings']) == 1
+    if complete:
+        assert {str(d['number']) for d in result['params']['declarations']} == {'92.5', '88'}
+    else:
+        assert result['params']['incomplete_coverage']['uncovered_candidates'] == [
+            {'abstract_span_id': 'a3', 'value': '88'}]
+
+
+def test_source_complete_report_ignores_rejected_metric_index():
+    from test_numeric_consistency import valid_output
+
+    ir, model, context, valid = source_structure('本文提出融合模型。模型在F1评估中的准确率92.5%。')
+    resolved = n.resolve_structure(valid, context, model)
+    candidates, _ = n.retrieve_candidates(resolved['declarations'], resolved['mappings'], model)
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    noisy = copy.deepcopy(valid)
+    noisy['declarations'].append({**noisy['declarations'][0], 'id': 'metric-index', 'number': '1'})
+    noisy['mappings'].append({**noisy['mappings'][0], 'declaration_id': 'metric-index'})
+    responses = iter([noisy, noisy, answer])
+
+    result = n.run_numeric(ir, {'chinese_abstract': context['abstract']}, lambda _: (next(responses), {}))
+
+    assert result['params']['coverage']['complete']
+    assert 'incomplete_coverage' not in result['params']
+    assert [d['id'] for d in result['params']['declarations']] == ['d1']
+    assert result['findings'][0]['severity'] == 'warning'
+
+
+def test_ordinal_and_explicit_test_protocol_do_not_mask_measured_duration():
+    text = ('主要实验成果如下：1. 揭示该因素使误差下降7.5%。'
+            '每次实验依次完成2分钟静息、4分钟压力任务和3分30秒视频观看。'
+            '测得平均心率下降7.53～10.63次/分钟（校正后p≤0.041）。'
+            '平均响应耗时下降至120秒。')
+    accepted, excluded = n.numeric_candidates(text)
+    assert ('1', 'citation_or_list_index') in {(t['value'], t['reason']) for t in excluded}
+    rows = {(c['value'], c.get('role')) for c in accepted}
+    assert {(v, 'comparison_condition') for v in ('2', '4', '3', '30')} <= rows
+    assert ('0.041', None) not in rows
+    significance, _ = n.numeric_candidates('平均误差降低5%（校正后p≤0.05）。')
+    assert ('0.05', 'comparison_condition') in {(c['value'], c.get('role')) for c in significance}
+    assert {('7.5', None), ('7.53', None), ('10.63', None), ('120', None)} <= rows
+
+
+@pytest.mark.parametrize('bad_scope', ['background', 'ch'])
+def test_locator_can_retry_inside_source_supported_experimental_sections(bad_scope):
+    from test_numeric_consistency import valid_output
+
+    ir, _, _, partial = source_structure('本文提出融合模型。准确率92.5%。召回率88%。')
+    next(node for node in ir['nodes'] if node['id'] == 'exp')['children'].append('background')
+    ir['nodes'].append({'id': 'background', 'kind': 'Section', 'text': '',
+                        'children': ['intro_heading'], 'attrs': {'level': 2}, 'provenance': []})
+    ir['nodes'].append({'id': 'intro_heading', 'kind': 'Heading', 'text': '3.6 研究背景', 'children': [],
+                        'attrs': {}, 'provenance': [{'page_index': 7, 'node_text_start': 0,
+                                                    'node_text_end': 8, 'bbox': [10, 10, 150, 30]}]})
+    facts = {'chinese_abstract': '本文提出融合模型。准确率92.5%。召回率88%。'}
+    model = n.source_model(ir)
+    ctx = n.structure_context(facts, model)
+    grounded = n.resolve_structure(partial, ctx, model)
+    candidates, _ = n.retrieve_candidates(grounded['declarations'], grounded['mappings'], model)
+    answer = valid_output(next(row for row in candidates if row['source_node_id'] == 'data'))
+    locator_rounds = []
+    calls = []
+
+    def request(messages, *, compact=False):
+        prompt = messages[0]['content']
+        calls.append(prompt)
+        if len(calls) <= 2:
+            return partial, {}
+        if compact:
+            retry = 'allowed_experiment_section_ids' in prompt
+            locator_rounds.append(retry)
+            return {'claims': [{'candidate_id': 'r1', 'contribution_span_id': 'a1',
+                'metric': '召回率', 'unit': '%', 'comparison': 'absolute', 'condition': '',
+                'chapter_id': 'ch', 'method': None if retry else '',
+                'experiment_section_ids': ['exp', 'background'] if retry else [bad_scope]}]}, {}
+        task = n.json.loads(prompt.split('输入：\n', 1)[1])['tasks'][0]
+        if task['declaration']['id'] == 'd1':
+            return answer, {}
+        return {'results': [{'declaration_id': task['declaration']['id'], 'status': 'inconclusive',
+            'reason': '正文证据未明确对应召回率', 'suggestion': '请复核召回率', 'evidence': []}]}, {}
+
+    result = n.run_numeric(ir, facts, request)
+    assert locator_rounds == [False, True]
+    assert result['params']['coverage']['complete']
+    assert result['findings'][0]['severity'] == 'warning'
+
+
+def test_process_temperature_conditions_do_not_mask_measured_temperature_result():
+    abstract = ('试样在160、180和200 ℃键合后，晶粒长大率降低了12%。'
+                '键合温度由160 ℃升至200 ℃时，剪切强度增加18%。'
+                '在180 °C 花生油中加热3 h 后，接触角滞后增加3.4°。'
+                '实测最高表面温度为245 ℃。')
+    accepted, _ = n.numeric_candidates(abstract)
+    values = {(row['value'], row.get('role')) for row in accepted}
+    assert {('160', 'comparison_condition'), ('180', 'comparison_condition'),
+            ('200', 'comparison_condition')} <= values
+    assert not ({('160', None), ('180', None), ('200', None)} & values)
+    assert {('12', None), ('18', None), ('3.4', None), ('245', None)} <= values
+
+
+def test_native_measurements_cover_shared_range_units_and_not_just_numeric_digits():
+    text = ('平均心率下降7.53～10.63次/分钟，皮肤电导下降2.23～3.66 μS，'
+            '脑电平均功率下降0.97～2.53 dB。')
+    candidates, _ = n.numeric_candidates(text)
+    assert {(c['value'], c.get('unit')) for c in candidates} == {
+        ('7.53', 'bpm'), ('10.63', 'bpm'), ('2.23', 'μS'), ('3.66', 'μS'),
+        ('0.97', 'dB'), ('2.53', 'dB'),
+    }
+
+
+def test_replaced_scope_counts_only_when_same_source_value_unit_and_metric_are_verified():
+    _, _, context, structure = source_structure('本文提出融合模型。准确率92.5%。召回率88%。')
+    rejected = {'declaration_id': 'd2', 'reason': 'mapped experiment classification lacks supporting source text'}
+    extra = {**structure['declarations'][0], 'id': 'd2', 'abstract_span_id': 'a3', 'number': '88', 'metric': '召回率'}
+    repaired = {**extra, 'id': 'source-r1', 'metric': '平均召回率'}
+    output = {'declarations': [extra]}
+
+    assert n._reject_ungrounded_proposals([rejected], [output], context, [repaired]) == ['d2']
+    assert n._reject_ungrounded_proposals([rejected], [output], context, [{**repaired, 'metric': '准确率'}]) == []
+    assert n._reject_ungrounded_proposals([rejected], [output], context, [{**repaired, 'unit': '百分点'}]) == []
+
+
+def test_numbered_native_results_chapter_supports_quantitative_subsection():
+    title = '第3 章 结果'
+    model = {'navigation': {'version': 'native-test'}, 'pages': {9: {'lines': [{'id': 'title', 'text': title}]}},
+             'sections': {'ch': {'title': title, 'parent_id': None, 'page': 9, 'heading_line_ids': ['title']},
+                          'observations': {'title': '3.1 两组的季节差异', 'parent_id': 'ch'}},
+             'blocks': [{'block_type': 'Paragraph', 'section_id': 'observations',
+                         'source_node_id': 'observed', 'page': 11, 'text': '两组的相对丰度分别为2.194%和0.00015%。'}]}
+    assert n.experimental_support(model, 'observations')[0]['source_node_id'] == 'observed'
+    model['pages'][9]['lines'][0]['text'] = '仅有目录文字'
+    assert not n.experimental_support(model, 'observations')
+
+
+def test_fixed_observation_days_and_analysis_thresholds_are_conditions():
+    abstract = ('于17 ℃液态保存7天，比较不同处理的结果。'
+                '仅在按1.5倍四分位距筛除离群值后，平均活力提高6%。'
+                '第5天与对照组相比，平均完整率降低9.43个百分点。')
+    accepted, _ = n.numeric_candidates(abstract)
+    values = {(row['value'], row.get('role')) for row in accepted}
+    assert {('17', 'comparison_condition'), ('1.5', 'comparison_condition'),
+            ('5', 'comparison_condition')} <= values
+    assert {('6', None), ('9.43', None)} <= values
+
+
+def test_angle_energy_and_atomic_percent_are_distinct_native_values():
+    text = ('静态接触角从93.1°增至97.2°，接触角滞后为5.6±0.1°。'
+            '结合能实测约102.2 eV，C/O/Si比例测得为50/25/25 at.%。')
+    accepted, _ = n.numeric_candidates(text)
+    values = {(r['value'], r.get('unit')) for r in accepted}
+    assert {('93.1', '°'), ('97.2', '°'), ('5.6', '°'), ('0.1', '°'),
+            ('102.2', 'eV'), ('50', 'at.%'), ('25', 'at.%')} <= values
+
+
+def test_fixed_model_dimensions_and_observed_scores_keep_different_roles():
+    abstract = ('仿真模型的几何参数均取自实船设备（900mm×470mm×240mm），采用该边界进行对照。'
+                '综合安全评分分别为92.96 分、84.48 分与86.78 分，对应两个等级。')
+    accepted, _ = n.numeric_candidates(abstract)
+    assert {r['value'] for r in accepted if r.get('role') == 'comparison_condition'} == {'900', '470', '240'}
+    assert {r['value'] for r in accepted if r.get('unit') == '分'} == {'92.96', '84.48', '86.78'}
+
+
+def test_source_defined_abbreviation_resolves_only_its_own_recovered_metric():
+    _, _, context, structure = source_structure(
+        '本文研究抗性淀粉（resistant starch，RS）。RS含量39.47%。')
+    stale = {'declaration_id': 'd2', 'reason': 'mapped experiment classification lacks supporting source text'}
+    old = {**structure['declarations'][0], 'id': 'd2', 'abstract_span_id': 'a2', 'number': '39.47', 'metric': 'RS含量'}
+    repaired = {**old, 'id': 'source-r1', 'metric': '抗性淀粉含量'}
+    assert n._reject_ungrounded_proposals([stale], [{'declarations': [old]}], context, [repaired]) == ['d2']
+    without_definition = {**context, 'abstract': '本文研究多种成分。RS含量39.47%。'}
+    assert not n._reject_ungrounded_proposals([stale], [{'declarations': [old]}], without_definition, [repaired])
+
+
+def test_probability_and_reported_correlation_are_distinct_from_input_threshold():
+    text = ('正向推理后模型所给出的项目整体风险发生概率为0.904。'
+            '各项Spearman相关系数均不低于0.963。预设显著性阈值为0.05。')
+    accepted, _ = n.numeric_candidates(text)
+    assert {(c['value'], c.get('role')) for c in accepted} == {('0.904', None), ('0.963', None)}
+
+
+def test_source_grounded_count_synonyms_do_not_keep_duplicate_mapping_error():
+    _, _, context, structure = source_structure('本文提出融合模型。通过交叉识别后形成包含6项关键风险的清单。')
+    assert any(c['value'] == '6' for c in context['numeric_candidates'])
+    stale = {'declaration_id': 'old', 'reason': 'experiment is not a descendant of chapter'}
+    count = {**structure['declarations'][0], 'id': 'old', 'abstract_span_id': 'a2',
+             'number': '6', 'unit': '项', 'metric': '关键风险数量'}
+    repaired = {**count, 'id': 'source-r1', 'metric': '关键风险项数'}
+    assert n._reject_ungrounded_proposals([stale], [{'declarations': [count]}], context, [repaired]) == ['old']
+
+
+def test_workday_cycle_and_satisfaction_scores_are_measured_results():
+    text = ('EVT周期由58工作日缩短为45工作日，实际下降22%。'
+            '客户综合满意度由93.3分提高到96.1分。')
+    candidates, _ = n.numeric_candidates(text)
+    assert {r['value'] for r in candidates} == {'58', '45', '22', '93.3', '96.1'}
+    assert {r['value'] for r in candidates if r.get('unit') == '分'} == {'93.3', '96.1'}
+
+
+def test_located_result_scope_uses_only_the_nearest_supported_native_subsection():
+    model = {'navigation': {'version': 'native-test'}, 'pages': {9: {'lines': [
+                {'id': 'p', 'text': '4.2 实验对照'}, {'id': 'c', 'text': '4.2.1 干预对指标的影响'},
+                {'id': 'b', 'text': '4.2.2 研究背景'}]}},
+             'sections': {
+                 'chapter': {'title': '第4章 分析', 'parent_id': None, 'page': 9},
+                 'results': {'title': '4.2 实验对照', 'parent_id': 'chapter', 'page': 9, 'heading_line_ids': ['p']},
+                 'observed': {'title': '4.2.1 干预对指标的影响', 'parent_id': 'results', 'page': 9, 'heading_line_ids': ['c']},
+                 'context': {'title': '4.2.2 研究背景', 'parent_id': 'results', 'page': 9, 'heading_line_ids': ['b']},
+             }}
+    assert n._source_supported_locator_scope(['observed'], model, {'results'}) == ['results']
+    assert n._source_supported_locator_scope(['context'], model, {'results'}) == ['context']
+    assert n._source_supported_locator_scope(['observed'], model, {'chapter'}) == ['observed']
