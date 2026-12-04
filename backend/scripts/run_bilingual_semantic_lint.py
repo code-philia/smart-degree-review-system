@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from functools import partial
 import json
+import math
 import os
 import re
 import sqlite3
@@ -52,6 +53,7 @@ _TYPO_JSON_SCHEMAS = {
 }
 _TYPO_OUTPUT_LIMITS = {'typo-discovery':2048,'typo-review':512,'typo-fields':512}
 _TYPO_AMBIGUOUS_REVIEW_LIMIT = 8
+_TYPO_CONTEXT_RADIUS = 72
 _KEYWORD_RESPONSE_CONTRACT = 'keyword-comparison'
 # Complete bilingual terms only. Substrings and reordered words in other
 # terminology still require semantic review.
@@ -860,21 +862,29 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
         ordered = [node for node in ir.get("nodes", [])
                    if node.get("kind") in {"Paragraph", "UnknownBlock"} and str(
                        node.get("text") or "").strip()]
-    page_sizes = {int(page.get('page_index', -1)) + 1: (float(page.get('width') or 0), float(page.get('height') or 0)) for page in (ir.get('layout', {}).get('pages', []) or [])}
+    layout_pages = ir.get('layout', {}).get('pages', []) or []
+    page_sizes = {int(page.get('page_index', -1)) + 1: (float(page.get('width') or 0), float(page.get('height') or 0)) for page in layout_pages}
+    layout_lines = {(int(page['page_index']) + 1, line['id']): line
+                    for page in layout_pages if 'page_index' in page
+                    for line in (page.get('lines') or []) if 'id' in line}
     chunks: list[dict[str, Any]] = []
     current: list[str] = []
     current_model: list[str] = []
     segments: list[dict[str, Any]] = []
+    leading_context = ""
     length = 0
     model_length = 0
-    def flush() -> None:
-        nonlocal current, current_model, segments, length, model_length
+    def flush(trailing_context: str = "") -> None:
+        nonlocal current, current_model, segments, length, model_length, leading_context
         if current:
-            chunks.append({"text": "\n".join(current), "model_text": "".join(current_model), "segments": segments[:], "page": segments[0].get("page") if segments else None})
+            chunks.append({"text": "\n".join(current), "model_text": "".join(current_model),
+                           "segments": segments[:], "page": segments[0].get("page") if segments else None,
+                           "leading_context": leading_context, "trailing_context": trailing_context})
         current, current_model, segments, length, model_length = [], [], [], 0, 0
+        leading_context = ""
     for node in ordered:
-        raw = str(node.get("text") or "").strip()
-        if not raw: continue
+        raw = str(node.get("text") or "")
+        if not raw.strip(): continue
         provenance = node.get("provenance") or []
         source_parts = []
         for source in provenance:
@@ -884,38 +894,57 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
             end = source.get("node_text_end")
             if not isinstance(start, int) or not isinstance(end, int) or not (0 <= start < end <= len(raw)):
                 continue
-            source_parts.append((raw[start:end], int(source["page_index"]) + 1,
-                                 source.get("bbox") if isinstance(source.get("bbox"), list) else None))
+            source_parts.append((raw[start:end], source))
         if not source_parts:
-            source = next((item for item in provenance if isinstance(item.get("page_index"), int)), {})
-            source_parts = [(raw, int(source["page_index"]) + 1 if isinstance(source.get("page_index"), int) else None,
-                            source.get("bbox") if isinstance(source.get("bbox"), list) else None)]
+            source = next((item for item in provenance if isinstance(item, dict)
+                           and isinstance(item.get("page_index"), int)), {})
+            source_parts = [(raw.strip(), source)]
         paragraph_break = bool(current) and not node.get("_join_previous_layout_node")
-        for source_text, page, bbox in source_parts:
+        for source_text, source in source_parts:
+            page_index = source.get("page_index")
+            page = page_index + 1 if isinstance(page_index, int) else None
+            bbox = source.get("bbox") if isinstance(source.get("bbox"), list) else None
+            line = layout_lines.get((page, source.get("line_id")))
+            line_text = line.get("text") if line else None
+            line_range = source.get("text_offsets")
+            line_offset = None
+            if (isinstance(line_text, str) and line.get("bbox") == bbox
+                    and isinstance(line_range, list) and len(line_range) == 2
+                    and all(type(value) is int for value in line_range)
+                    and 0 <= line_range[0] < line_range[1] <= len(line_text)
+                    and line_text[slice(*line_range)] == source_text):
+                line_offset = line_range[0]
             for piece in _split_piece(source_text, size):
-                if length and length + len(piece) + 1 > size:
-                    flush()
-                    paragraph_break = False
-                normalized_piece = _model_piece(piece)
-                # Keep paragraph boundaries, but join CJK split across lines
-                # inside the same paragraph. This prevents unrelated rows from
-                # becoming one artificial word while preserving source offsets.
-                separator_length = 0
-                previous_normalized = _model_piece(current[-1]) if current else ""
+                normalized_piece = _model_piece(piece).strip()
+                previous_normalized = current_model[-1] if current_model else ""
+                # Keep paragraph boundaries and rejoin CJK text split by layout.
+                separator = ""
                 if current and paragraph_break:
-                    separator_length = 2
-                elif current and previous_normalized and normalized_piece and _is_cjk(previous_normalized[-1:]) and _is_cjk(normalized_piece[:1]):
-                    separator_length = 0
-                elif current:
-                    separator_length = 1
-                model_length += separator_length
+                    separator = "\n\n"
+                elif current and not (_is_cjk(previous_normalized[-1:]) and _is_cjk(normalized_piece[:1])):
+                    separator = "\n"
+                if length and length + len(piece) + 1 > size:
+                    # Include nearby text on both sides of a chunk cut within a
+                    # paragraph. Only the main portion owns finding locations.
+                    if paragraph_break:
+                        flush()
+                    else:
+                        prefix = ("".join(current_model) + separator)[-_TYPO_CONTEXT_RADIUS:]
+                        flush((separator + normalized_piece)[:_TYPO_CONTEXT_RADIUS])
+                        leading_context = prefix
+                    separator = ""
+                model_length += len(separator)
                 current.append(piece)
-                current_model.append(("\n" * separator_length) + normalized_piece)
+                current_model.append(separator + normalized_piece)
                 paragraph_break = False
                 page_width, page_height = page_sizes.get(page, (0.0, 0.0))
-                segments.append({"text": piece, "page": page, "bbox": bbox,
-                                 "page_width": page_width, "page_height": page_height,
-                                 "start": model_length, "end": model_length + len(normalized_piece)})
+                segment = {"text": piece, "page": page, "bbox": bbox,
+                           "page_width": page_width, "page_height": page_height,
+                           "start": model_length, "end": model_length + len(normalized_piece)}
+                if line_offset is not None:
+                    segment["glyph_source"] = (line, line_offset)
+                    line_offset += len(piece)
+                segments.append(segment)
                 model_length += len(normalized_piece)
                 length += len(piece) + 1
     flush()
@@ -958,6 +987,7 @@ def typo_prompt(text: str, contrasts=None) -> str:
 5. 如果两种用字均可能合理，不得报告。
 6. 如果不能明确判断，直接忽略该候选。
 7. 原文完全正确时，必须返回空数组，禁止为了完成任务而制造错误。
+8. 结合候选字两侧原文判断词界。PDF 换行可能把一个词分到两行，行首或行尾不能单独作为词界。
 
 # 输出格式
 
@@ -999,7 +1029,7 @@ def typo_verification_prompt(*, original: str, corrected: str, context: str,
 3. corrected 是对该原字的单字最小替换；
 4. 原文用字不成立，而不是仅仅存在更常见的表达。
 
-专业术语、算法名称、英文缩写、变量、公式、标点、空格、大小写、排版、语法或措辞问题一律否决。只要存在合理歧义或无法证明，accepted 必须为 false。
+结合标记位置两侧原文判断完整词语及其词界。专业术语、算法名称、英文缩写、变量、公式、标点、空格、大小写、排版、语法或措辞问题一律否决。只要存在合理歧义或无法证明，accepted 必须为 false。
 
 仅输出 JSON：
 {{"accepted":true,"reason":"简短说明原字为何明确错误"}}
@@ -1014,8 +1044,9 @@ def typo_verification_prompt(*, original: str, corrected: str, context: str,
 
 
 def typo_field_repair_prompt(*, original: str, corrected: str, context: str,
-                             reason: str) -> str:
+                             reason: str, source_context: str | None = None) -> str:
     """Repair only malformed fields from an already surfaced model candidate."""
+    surrounding_text = f'\n原文前后文（仅供理解本候选）：{source_context}' if source_context and source_context != context else ''
     return f'''角色
 
 你是中文学术论文错别字候选字段复核器。第一阶段已经在下列目标段落中提出一个候选，但可能把错误字和修改后字填错。你只能核对这一条候选，不能从段落中寻找或新增其他错误。
@@ -1031,7 +1062,7 @@ def typo_field_repair_prompt(*, original: str, corrected: str, context: str,
 或
 {{"accepted":false,"reason":"不能确认的原因"}}
 
-目标段落：{context}
+目标段落：{context}{surrounding_text}
 第一阶段原字字段：{original}
 第一阶段修改字段：{corrected}
 第一阶段理由：{reason}
@@ -1097,9 +1128,40 @@ def _exact_occurrences(text, quote, start=0, end=None):
 
 
 def _typo_occurrence_context(text, start, end):
-    lower = max(0, start - 72)
-    upper = min(len(text), end + 72)
+    lower = max(0, start - _TYPO_CONTEXT_RADIUS)
+    upper = min(len(text), end + _TYPO_CONTEXT_RADIUS)
     return text[lower:upper], start - lower
+
+
+def _typo_discovery_text(chunk):
+    return chunk.get("leading_context", "") + chunk["model_text"] + chunk.get("trailing_context", "")
+
+
+def _typo_glyph_box(segment, offset, original):
+    source = segment.get("glyph_source")
+    if not source:
+        return None
+    line, line_offset = source
+    raw = segment["text"]
+    normalized = _model_piece(raw).strip()
+    index = offset - segment["start"]
+    if normalized[index:index + 1] != original:
+        return None
+    # Layout normalization only changes whitespace in source lines. Match all
+    # retained characters before mapping the anchored offset back to the glyph.
+    raw_offsets = [position for position, char in enumerate(raw) if not char.isspace()]
+    if "".join(raw[position] for position in raw_offsets) != "".join(normalized.split()):
+        return None
+    character_index = sum(not char.isspace() for char in normalized[:index])
+    source_offset = line_offset + raw_offsets[character_index]
+    glyph = next((char for char in (line.get("chars") or []) if char.get("start") == source_offset
+                  and char.get("end") == source_offset + 1 and char.get("text") == original), None)
+    box = glyph.get("bbox") if glyph else None
+    if (not isinstance(box, list) or len(box) != 4
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in box)
+            or not (box[0] < box[2] and box[1] < box[3])):
+        return None
+    return box
 
 
 def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_workers=None) -> dict[str, Any]:
@@ -1129,13 +1191,16 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
     failed_chunks=[];split_chunks=[]
     coverage_limited = False
     def discover(chunk):
-        return recover_typo_chunk(chunk['model_text'],lambda text:_request_typo_json(
+        return recover_typo_chunk(_typo_discovery_text(chunk), lambda text: _request_typo_json(
             [{'role':'user','content':typo_prompt(text, contrasts)}],response_contract='typo-discovery'))
     workers = max_workers if max_workers is not None else (8 if all(os.environ.get(name, '').strip() for name in
                        ('SJTU_API_KEY', 'SJTU_API_BASE_URL', 'SJTU_API_MODEL')) else 4)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(copy_context().run, discover, chunk) for chunk in chunks]
         for index, chunk in enumerate(chunks):
+            model_text = _typo_discovery_text(chunk)
+            owned_start = len(chunk.get("leading_context", ""))
+            owned_end = owned_start + len(chunk["model_text"])
             chunk_failed = False
             ambiguous_review_count = 0
             bypassed_ambiguous_spans = set()
@@ -1179,8 +1244,21 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                 # contains exactly one same-length CJK substitution.
                 if not context:
                     continue
+                window = row.get('_recovery_span') if recovered else (0, len(model_text))
+                if (not isinstance(window, (tuple, list)) or len(window) != 2
+                        or any(type(value) is not int for value in window)
+                        or not 0 <= window[0] < window[1] <= len(model_text)):
+                    continue
+                quote_starts = [position for position in _exact_occurrences(model_text, context, *window)
+                                if position < owned_end and position + len(context) > owned_start]
+                if not quote_starts:
+                    continue
                 repaired_reason = None
                 if not replacement:
+                    surrounding_text = None
+                    if len(quote_starts) == 1:
+                        start = quote_starts[0]
+                        surrounding_text, _ = _typo_occurrence_context(model_text, start, start + len(context))
                     # The discovery model sometimes identifies the right word
                     # in its explanation but repeats the same character in both
                     # JSON fields (e.g. 表→表 while explaining 名→明).  A
@@ -1192,7 +1270,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                             "content": typo_field_repair_prompt(
                                 original=raw_original,
                                 corrected=raw_suggestion,
-                                context=context,
+                                context=context, source_context=surrounding_text,
                                 reason=str(row.get("reason") or ""),
                             ),
                         }], response_contract='typo-fields')
@@ -1224,12 +1302,6 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                 # They are not spelling candidates even when the model proposes a plausible replacement.
                 if _looks_like_code_or_math(original) or _looks_like_code_or_math(suggestion):
                     continue
-                model_text = chunk.get("model_text", "")
-                window=row.get('_recovery_span') if recovered else (0,len(model_text))
-                if (not isinstance(window,(tuple,list)) or len(window)!=2
-                        or any(type(value) is not int for value in window)
-                        or not 0<=window[0]<window[1]<=len(model_text)):
-                    continue
                 # Ground the changed character via the full proposed word.
                 # A reduced character may also appear in an unrelated word.
                 surface = raw_original if repaired_reason is None else original
@@ -1237,8 +1309,9 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                                    if pair[0] != pair[1]), 0) if repaired_reason is None else 0
                 offsets = [offset + difference for offset in _exact_occurrences(context, surface)]
                 match_starts = sorted({position + offset
-                                       for position in _exact_occurrences(model_text, context, *window)
-                                       for offset in offsets})
+                                       for position in quote_starts
+                                       for offset in offsets
+                                       if owned_start <= position + offset < owned_end})
                 if recovered:
                     owned = row['_recovery_owned_span']
                     match_starts = [start for start in match_starts if owned[0] <= start < owned[1]] or match_starts
@@ -1257,9 +1330,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                     match_end = match_start + len(original)
                     if span_key in seen_chunk_spans:
                         continue
-                    locally_grounded, target_offset = (
-                        _typo_occurrence_context(model_text, match_start, match_end) if ambiguous else (context, None)
-                    )
+                    locally_grounded, target_offset = _typo_occurrence_context(model_text, match_start, match_end)
                     reason = repaired_reason or str(row.get("reason") or "")
                     # The verifier can accept or reject only this candidate at
                     # this source location and never invent a new correction.
@@ -1287,18 +1358,25 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                     seen_chunk_spans.add(span_key)
                     if ambiguous:
                         reason = verification['reason']
+                    source_start = match_start - owned_start
+                    source_end = match_end - owned_start
                     matched_segments = [item for item in chunk.get("segments", [])
-                                        if item.get("end", 0) > match_start and item.get("start", 0) < match_end]
+                                        if item.get("end", 0) > source_start and item.get("start", 0) < source_end]
                     pages = [item.get("page") for item in matched_segments if item.get("page")]
                     rects = []
+                    character_rects = []
                     for item in matched_segments:
                         bbox = item.get("bbox")
                         if bbox and len(bbox) == 4 and item.get("page"):
                             x1, y1, x2, y2 = [float(value) for value in bbox]
-                            rects.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                                          "width": float(item.get("page_width") or 0),
-                                          "height": float(item.get("page_height") or 0),
-                                          "page_number": item["page"]})
+                            line_rect = {"x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                                         "width": float(item.get("page_width") or 0),
+                                         "height": float(item.get("page_height") or 0),
+                                         "page_number": item["page"]}
+                            rects.append(line_rect)
+                            glyph_box = _typo_glyph_box(item, source_start, original)
+                            if glyph_box:
+                                character_rects.append({**line_rect, **dict(zip(("x1", "y1", "x2", "y2"), glyph_box))})
                     location = None
                     if pages and rects:
                         x1 = min(rect["x1"] for rect in rects); y1 = min(rect["y1"] for rect in rects)
@@ -1308,6 +1386,8 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                                     "width": first_rect["width"], "height": first_rect["height"],
                                     "page_number": pages[0]}
                         location = {"type": "pdf_bbox", "page_number": pages[0], "bounding_rect": bounding, "rects": rects, "text_excerpt": original[:120]}
+                        if character_rects:
+                            location["character_rects"] = character_rects
                     elif pages:
                         location = {"type": "pdf_page", "page_number": pages[0], "text_excerpt": original[:120]}
                     # Use the concrete source rectangles where available.  A text
@@ -1315,11 +1395,11 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                     # may occur at distinct places in a paper.
                     rect_key = tuple((rect["page_number"], round(rect["x1"], 1),
                                       round(rect["y1"], 1), round(rect["x2"], 1),
-                                      round(rect["y2"], 1)) for rect in rects)
+                                      round(rect["y2"], 1)) for rect in (character_rects or rects))
                     finding_key = (surface_normalize(original),
                                    surface_normalize(suggestion), rect_key or
-                                   (pages[0] if pages else None, match_start),
-                                   (index, match_start) if ambiguous else None)
+                                   (pages[0] if pages else None, source_start),
+                                   (index, source_start) if ambiguous else None)
                     if finding_key in seen_findings:
                         continue
                     seen_findings.add(finding_key)
@@ -1333,7 +1413,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                                        "description": original, "location": location}]
                                      if location else []),
                         "evidence": [{"id": f"typo-chunk-{index + 1}", "kind": "source_span",
-                                      "provider": "repo-paper-model", "quote": locally_grounded[:120]}],
+                                      "provider": "repo-paper-model", "quote": (locally_grounded if ambiguous else context)[:120]}],
                         "reason": reason[:300],
                     })
             ambiguity_limited = bool(bypassed_ambiguous_spans - reviewed_chunk_spans)

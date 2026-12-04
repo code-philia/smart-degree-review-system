@@ -18,6 +18,19 @@ async function menu() {
   return screen.findByRole('listbox');
 }
 
+it('shows an unnumbered bibliography as not applicable without an execution warning', async () => {
+  const rule = { rule_id: 'sjtu_rule_24', title: '参考文献引用检查' } as PaperLintRule;
+  const run = { ...completed, rule_id: rule.rule_id, outcome: 'not_applicable' as const, message: '参考文献条目无序号。' };
+  render(<FindingsPane {...props} rules={[rule]} selectedRuleIds={[rule.rule_id]}
+    ruleRuns={[run]} executionWarnings={genericExecutionWarnings([run])} />);
+  const option = within(await menu()).getByRole('option', { name: '参考文献引用检查，不适用' });
+  act(() => { option.focus(); fireEvent.keyDown(option, { key: 'Enter' }); });
+  expect(screen.getByText('本规则不适用')).toBeInTheDocument();
+  expect(screen.getByText(run.message)).toBeInTheDocument();
+  expect(screen.queryByText(/检测失败|未完成检测/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '检测异常提醒 0', exact: true })).toBeInTheDocument();
+});
+
 it.each([false, true])('keeps the execution-warning filter selectable with zero warnings (live=%s)', running => {
   render(<FindingsPane {...props} running={running} ruleRuns={[completed]} />);
   fireEvent.click(screen.getByRole('button', { name: '检测异常提醒 0', exact: true }));

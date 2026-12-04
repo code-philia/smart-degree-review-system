@@ -45,7 +45,7 @@ def test_recovers_only_unfinished_chunk_field_or_review_without_cached_answers(m
             target = clean if prompt.endswith(clean) else FIRST + SECOND
             answer = {'errors': [] if target == clean else [FIRST_ROW, SECOND_ROW]}
         else:
-            target = FIRST if FIRST in prompt else SECOND
+            target = FIRST if '表【名】有效' in prompt else SECOND
             answer = {'accepted': True, 'reason': '核对原句确认该字误用'}
             if response_contract == 'typo-fields':
                 answer.update(original='布', corrected='部')
@@ -127,7 +127,7 @@ def test_failed_review_keeps_completed_chunk_and_confirmed_sibling(semantic, mon
     def opened(request, **kwargs):
         prompt = json.loads(request.data)['messages'][0]['content']
         if '候选复核器' in prompt:
-            target = FIRST if FIRST in prompt else SECOND
+            target = FIRST if '表【名】有效' in prompt else SECOND
             calls[('review', target)] += 1
             if target == SECOND:
                 raise HTTPError(request.full_url, status, 'model error', {}, io.BytesIO())

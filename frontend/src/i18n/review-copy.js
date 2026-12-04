@@ -43,6 +43,7 @@ export const REVIEW_COPY={
  '未发现疑似不存在的引用。':'No potentially nonexistent references found.',
  '按检查项筛选':'Filter by check','本规则检测失败':'This check failed',
  '本规则不适用':'This check does not apply',
+ '参考文献条目无序号。':'The bibliography entries are unnumbered.',
  '请在规则下拉框查看检测状态；证据不足或检测失败不代表没有问题。':'See each check’s status in the dropdown. Insufficient evidence or a failed check does not mean there are no issues.',
  '部分摘要候选的证据暂未核实，已保留核实通过的结果；可稍后重新检测。':'Evidence for some candidate abstract claims has not yet been verified. Verified results have been retained. You can run the check again later.',
  '查看全部级别':'View all severities','已恢复后台任务':'Background review restored',

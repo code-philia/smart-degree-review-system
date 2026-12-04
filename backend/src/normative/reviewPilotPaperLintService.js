@@ -32,6 +32,7 @@ const BILINGUAL_RULE_IDS = new Set(['bilingual_abstract_consistency_check', 'bil
 // semantic subprocess the same bounded allowance for the complete review.
 const LONG_SEMANTIC_RULE_IDS = new Set(['bilingual_abstract_consistency_check', 'typo_detection_check', 'abstract_numeric_consistency_check']);
 const { resolveModelSelection, modelEnvironment } = require('./paperLintModelProfiles');
+const { NUMERIC_RULE_ID } = require('./paperLintNumericRepeat');
 
 let catalogPromise = null;
 let catalogExpiresAt = 0;
@@ -394,7 +395,7 @@ function mergePaperLintResults(existingResult, localResult, selectedRuleIds) {
   };
 }
 
-async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingConsent = false, background = false, onProgress, signal, runId, maxPdfBytes = MAX_PDF_BYTES, trustedBatchProgress = false, creditContext, userId, modelSelection }) {
+async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingConsent = false, background = false, onProgress, signal, runId, maxPdfBytes = MAX_PDF_BYTES, trustedBatchProgress = false, creditContext, userId, modelSelection, repeatedNumericRun }) {
   validatePdf(pdfBuffer, maxPdfBytes);
   await requireReferenceRuleAccess(userId, selectedRuleIds);
   // The deadline covers catalog loading, queueing, and both engines so a timed-out
@@ -447,7 +448,9 @@ async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingCons
         const effectiveRuleIds = [...normalizedRuleIds, ...(automaticCore ? [CORE_RULE_ID] : [])];
         const unavailableRuleIds = unavailableRuns.map(run => run.rule_id);
         const runnableRuleIds = normalizedRuleIds.filter((ruleId) => !unavailableRuleIds.includes(ruleId));
-        const bilingualRuleIds = runnableRuleIds.filter((ruleId) => BILINGUAL_RULE_IDS.has(ruleId));
+        const reuseNumeric = repeatedNumericRun?.rule_id === NUMERIC_RULE_ID && runnableRuleIds.includes(NUMERIC_RULE_ID);
+        const bilingualRuleIds = runnableRuleIds.filter((ruleId) => BILINGUAL_RULE_IDS.has(ruleId)
+          && (!reuseNumeric || ruleId !== NUMERIC_RULE_ID));
         const otherRuleIds = runnableRuleIds.filter((ruleId) => !BILINGUAL_RULE_IDS.has(ruleId));
         const completedRuleIds = [];
         const completedRuns = [];
@@ -478,6 +481,15 @@ async function runPaperLint({ pdfBuffer, selectedRuleIds, externalProcessingCons
             rule_runs: ruleRuns, summary: summarizeRuleRuns(ruleRuns) };
           parts.push(part);
           await reportProgress(unavailableRuleIds, part);
+        }
+        if (reuseNumeric) {
+          const ruleRuns = [repeatedNumericRun];
+          const part = { type: 'paper_lint', paper_title: '上传论文', rule_runs: ruleRuns,
+            ruleset: { id: 'repo-paper-model-bilingual', name: '仓库 Paper Model 双语语义规则',
+              version_number: 1, version_label: 'repo paper_compiler' },
+            summary: summarizeRuleRuns(ruleRuns) };
+          parts.push(part);
+          await reportProgress([NUMERIC_RULE_ID], part);
         }
         if (bilingualRuleIds.length) {
           const bilingualTimeout = renewableTypo ? maximumRunMs : bilingualRuleIds.some(id => LONG_SEMANTIC_RULE_IDS.has(id))

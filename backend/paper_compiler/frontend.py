@@ -152,16 +152,27 @@ def _corroborates_unmapped_heading(label, page, following, page_count):
     return False
 
 
-def _bibliography_heading_parts(pages):
+def _repeated_margin_lines(pages):
+    margins = [[line for line in page['lines']
+                if line['bbox'][1] < 50 or line['bbox'][3] > page['height'] - 35]
+               for page in pages]
+    counts = Counter(text for lines in margins for text in {line['text'].strip() for line in lines})
+    return {line['id'] for lines in margins for line in lines if counts[line['text'].strip()] >= 2}
+
+
+def _bibliography_heading_parts(pages, excluded_lines):
     """Retain exact source fragments when a PDF splits one heading horizontally."""
     headings={}
     for page in pages:
         lines=page['lines']
         for index,line in enumerate(lines):
+            if line['id'] in excluded_lines:
+                continue
             parts=[line]
             for following in lines[index+1:index+6]:
                 last=parts[-1]
-                if (abs(following['bbox'][1]-line['bbox'][1])>line['font_size']*.25 or
+                if (following['id'] in excluded_lines or
+                        abs(following['bbox'][1]-line['bbox'][1])>line['font_size']*.25 or
                         following['bbox'][0]<last['bbox'][2] or
                         following['bbox'][0]-last['bbox'][2]>line['font_size']*3):
                     break
@@ -193,7 +204,8 @@ def _corroborated_bibliography_heading(pages,candidates,heading_parts):
 
 def _bibliography_heading(pages,client,*,observations=None,heading_parts=None):
     flat=[(page,line) for page in pages for line in page['lines']];candidates=[]
-    heading_parts=_bibliography_heading_parts(pages) if heading_parts is None else heading_parts
+    if heading_parts is None:
+        heading_parts = _bibliography_heading_parts(pages, _repeated_margin_lines(pages))
     for index,(page,line) in enumerate(flat):
         parts=heading_parts.get(line['id'])
         if not parts:continue
@@ -312,7 +324,8 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
     digest=hashlib.sha256(pdf.read_bytes()).hexdigest()
     if pages is None:pages=_observe(pdf)
     bibliography_observations=[]
-    bibliography_parts=_bibliography_heading_parts(pages)
+    repeated_margins = _repeated_margin_lines(pages)
+    bibliography_parts=_bibliography_heading_parts(pages, repeated_margins)
     bibliography_heading,bibliography_method=_bibliography_heading(pages,client,observations=bibliography_observations,heading_parts=bibliography_parts)
     nodes=[];by_id={}
     def add(kind,text,parent,attrs=None,lines=None,node_id=None):
@@ -334,10 +347,6 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
     add('FrontMatter',None,'paper',node_id='front')
     add('Body',None,'paper',node_id='body')
     add('BackMatter',None,'paper',node_id='back')
-    top_bottom=Counter()
-    for page in pages:
-        for text in {line['text'].strip() for line in page['lines'] if line['bbox'][1]<50 or line['bbox'][3]>page['height']-35}:
-            top_bottom[text]+=1
     all_sizes=[line['font_size'] for page in pages for line in page['lines']]
     normal=statistics.median(all_sizes) if all_sizes else 12
     back_headings=_back_matter_headings(pages,normal)
@@ -363,7 +372,7 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                 add('UnknownBlock',line['text'],'paper',{'role':'running_header','reason':'small corroborated header before independent back-matter title'},[(page,line)])
                 continue
             margin=line['bbox'][1]<50 or line['bbox'][3]>page['height']-35
-            if margin and top_bottom[text]>=2:
+            if line['id'] in repeated_margins:
                 add('UnknownBlock',line['text'],'paper',{'role':'running_header' if line['bbox'][1]<50 else 'running_footer','reason':'repeated page margin'},[(page,line)])
                 continue
             if margin and re.fullmatch(r'[ivxlcdmIVXLCDM\d]+',text):

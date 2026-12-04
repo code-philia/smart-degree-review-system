@@ -65,6 +65,7 @@ export type PdfBBoxLocation = {
   page_number: number;
   bounding_rect: PdfRect;
   rects: PdfRect[];
+  character_rects?: PdfRect[];
   text_excerpt?: string | null;
 };
 

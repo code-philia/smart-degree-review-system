@@ -68,6 +68,13 @@ _TOC_HEADING = re.compile(
     r'|学术论文|科研成果|研究成果|攻读.{0,20}期间|发表.{0,12}论文|个人简历|作者简介|publications?|research\s+(?:outputs?|achievements?))',
     re.I)
 _REF_LABEL = re.compile(r'^\s*[\[［](\d+)[\]］]')
+_ALT_REF_LABEL = re.compile(r'^\s*(?:[（(]\s*\d+\s*[)）]|\d{1,3}\s*[.．、)）](?!\d))')
+_UNNUMBERED_REF_AUTHOR = re.compile(
+    r'^\s*[•●▪◦*–—-]?\s*(?:'
+    r"[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:[-’' ][A-Za-zÀ-ÖØ-öø-ÿ][^\W\d_]*){0,5}\s*[.,:(]"
+    r'|[\u3400-\u9fff·]{2,14}(?:[、，][\u3400-\u9fff·]{2,14})*\s*[.．。:：（(])')
+_REF_PUBLICATION_DETAIL = re.compile(
+    r'(?<!\d)(?:1[5-9]\d{2}|20\d{2})(?!\d)|出版社|\bISBN\b|\bDOI\b|\bUniversity Press\b|\(n\.d\.\)', re.I)
 _ACADEMIC_OUTPUT_HEADING = re.compile(
     r'^(?:学术论文和科研成果|学术论文|科研成果|研究成果|research(?:outputs?|achievements?)|攻读.{0,20}(?:期间|发表)|作者在学期间(?:取得的)?(?:学术|科研)成果|发表论文(?:和|与|及)参加科研情况说明|作者简介|个人简历)', re.I)
 _OUTPUT_LABEL = re.compile(r'^\s*(?:[•●▪◦*–—-]\s*)?[\[［]\d+[\]］]')
@@ -421,11 +428,12 @@ def _rule_18(body: list[Line]) -> dict:
     return _result(findings)
 
 
-def _reference_bounds(lines: list[Line], ref_start: int | None) -> tuple[int, int]:
+def _reference_bounds(lines: list[Line], ref_start: int | None, *, heading: Line | None = None) -> tuple[int, int]:
     """Return only the bibliography, preserving every later section for citations."""
     if ref_start is None:
         return len(lines), len(lines)
-    heading = _bibliography_heading([line for line in lines if line.page == ref_start])
+    if heading is None:
+        heading = _bibliography_heading([line for line in lines if line.page == ref_start])
     start = (lines.index(heading) if heading is not None else
              next((i for i, line in enumerate(lines) if line.page >= ref_start), len(lines)))
     end = next((i for i in range(start + 1, len(lines))
@@ -485,6 +493,41 @@ def _references(lines: list[Line], ref_start: int | None) -> list[tuple[int, Lin
     if entries and not any(meaningful(line) for line in reference_lines):
         return []
     return entries
+
+
+def _has_unnumbered_bibliography(lines: list[Line], body_start: int, toc_pages: set[int]) -> bool:
+    by_page = defaultdict(list)
+    margin_pages = defaultdict(set)
+    for line in lines:
+        if line.bbox[1] < 50 or line.bbox[3] > line.page_height - 35:
+            margin_pages[line.text].add(line.page)
+        if line.page >= body_start and line.page not in toc_pages:
+            by_page[line.page].append(line)
+    for page, rows in by_page.items():
+        heading = _bibliography_heading([
+            line for line in rows if len(margin_pages.get(line.text, ())) < 2
+            or (line.bbox[1] >= 50 and line.bbox[3] <= line.page_height - 35)
+        ])
+        if heading is None:
+            continue
+        start, end = _reference_bounds(lines, page, heading=heading)
+        section = lines[start + 1:end]
+        if any(_REF_LABEL.match(line.text) or _ALT_REF_LABEL.match(line.text) for line in section):
+            continue
+        for index, line in enumerate(section):
+            author = _UNNUMBERED_REF_AUTHOR.match(line.text)
+            if not author:
+                continue
+            # A hanging-indent continuation can carry the publication year.
+            entry = [line.text[author.end():]]
+            for continuation in section[index + 1:index + 4]:
+                if continuation.page != line.page or continuation.bbox[0] <= line.bbox[0]:
+                    break
+                entry.append(continuation.text)
+            if _REF_PUBLICATION_DETAIL.search(' '.join(entry)):
+                return True
+    return False
+
 
 def _is_array_index(text: str, match: re.Match[str]) -> bool:
     if not match.group(1).isdigit():
@@ -1068,12 +1111,17 @@ def detect_lines(lines: list[Line], selected_rules=RULES, page_count: int | None
     if 18 in selected:
         results['18'] = _rule_18(body)
     if 22 in selected or 24 in selected:
-        citation_scope = _citation_scope(ordered, toc_pages, ref_start)
-        r22, r24 = _rules_22_24(citation_scope, _references(ordered, ref_start))
-        if 22 in selected:
-            results['22'] = r22
-        if 24 in selected:
-            results['24'] = r24
+        entries = _references(ordered, ref_start)
+        if not entries and _has_unnumbered_bibliography(ordered, body_start, toc_pages):
+            for rule in (22, 24):
+                if rule in selected:
+                    results[str(rule)] = {'status': 'completed', 'outcome': 'not_applicable',
+                                          'reason': '参考文献条目无序号。', 'findings': []}
+        else:
+            citation_scope = _citation_scope(ordered, toc_pages, ref_start)
+            for rule, result in zip((22, 24), _rules_22_24(citation_scope, entries)):
+                if rule in selected:
+                    results[str(rule)] = result
     if 28 in selected:
         toc_body = [line for line in ordered if line.page > max(toc_pages, default=0)
                     and line.page not in toc_pages]

@@ -116,7 +116,8 @@ function toPaperLintResult(detectorOutput, selectedRuleIds) {
       params: null,
       execution_status: raw.status,
       evidence_mode: raw.status === 'completed' ? 'native' : 'unsupported',
-      outcome: raw.status === 'unsupported' ? 'inconclusive' : findings.length ? 'issues_found' : 'passed',
+      outcome: raw.status === 'unsupported' ? 'inconclusive' : findings.length ? 'issues_found'
+        : raw.outcome === 'not_applicable' ? 'not_applicable' : 'passed',
       message: raw.reason || null,
       findings,
     });

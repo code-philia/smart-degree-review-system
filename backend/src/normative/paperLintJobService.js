@@ -8,6 +8,7 @@ const { jobConcurrency } = require('./paperLintConcurrency');
 const {BILLABLE_RULE_IDS,beginCreditOperation,finishCreditOperation,recoverCreditOperations}=require('./paperLintCredit');
 const { requireReferenceRuleAccess } = require('../auth/referencePersonalAccess');
 const { jobModelSelection, resolveModelSelection } = require('./paperLintModelProfiles');
+const { NUMERIC_RULE_ID, numericRepeatScope, completedNumericDecision, acquireNumericRepeat } = require('./paperLintNumericRepeat');
 
 function createPaperLintJobService(paperLintService = defaultPaperLintService) {
   const queue = [];
@@ -30,6 +31,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
     activeRuns.set(id, { controller, finished });
     let job;
     let creditContext;
+    let releaseNumericRepeat;
     try {
       if (!(await repository.claimJob(id))) return;
       job = await repository.getJob(id);
@@ -56,6 +58,16 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
         const reusedIds = reusedRuns.map(run => run.rule_id);
         const pendingRuleIds = selectedRuleIds.filter(id => !reusedIds.includes(id));
         await requireReferenceRuleAccess(job.user_id, pendingRuleIds);
+        const scope = !reuse && !envelope?.operator_options && pendingRuleIds.includes(NUMERIC_RULE_ID)
+          ? numericRepeatScope(pdfBuffer, selectedRuleIds, modelSelection, job.external_consent) : null;
+        let repeatedNumericRun;
+        if (scope) {
+          releaseNumericRepeat = await acquireNumericRepeat(job.user_id, scope, controller.signal);
+          if (controller.signal.aborted) return;
+          const prior = await reportRepository.findNumericRepeatResult(job.user_id, scope.key);
+          const decision = prior && completedNumericDecision(prior, scope);
+          if (decision) repeatedNumericRun = { ...decision, model_usage: { input_tokens: 0, output_tokens: 0 } };
+        }
         const publishProgress = progress => {
           const mergedRuns = [...[...reusedRuns, ...(progress.rule_runs || [])].reduce((runs, run) => {
             const previous = runs.get(run.rule_id);
@@ -84,6 +96,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
           background: true,
           modelSelection,
           creditContext,
+          repeatedNumericRun,
           maxPdfBytes,
           trustedBatchProgress: envelope?.operator_options?.start_requested === true
             && Number.isSafeInteger(maxPdfBytes)
@@ -112,6 +125,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
         await reportRepository.createPaperLintReport({
           userId: job.user_id, sourceFilename: job.source_filename, pdfBuffer,
           selectedRuleIds, result: { ...result, model_selection: modelSelection }, reportId: id,
+          numericRepeatKey: scope && completedNumericDecision(result, scope) ? scope.key : null,
         });
         if (!(await repository.completeJob(id, id))) {
           await reportRepository.deletePaperLintReportForUser(id, job.user_id);
@@ -133,6 +147,7 @@ function createPaperLintJobService(paperLintService = defaultPaperLintService) {
           await removeBrowserPdf(job.source_pdf_path);
         }
       } finally {
+        releaseNumericRepeat?.();
         activeRuns.delete(id);
         finish();
       }

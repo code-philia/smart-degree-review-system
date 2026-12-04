@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
+import { isGenericExecutionWarning } from '../../shared/paper-lint-presentation.mjs';
 const require = createRequire(import.meta.url);
 const { toPaperLintResult, dedupeFindings } = require('../src/normative/localFiveRulePaperLintService');
 
@@ -52,5 +53,16 @@ describe('local four-rule report adapter', () => {
       expect(error.message).toMatch(/24/);
       expect(error.status).toBe(502);
     }
+  });
+
+  it('reports an unnumbered bibliography as not applicable without creating an execution warning', () => {
+    const skipped = { status: 'completed', outcome: 'not_applicable', reason: '参考文献条目无序号。', findings: [] };
+    const result = toPaperLintResult({ rules: { 22: skipped, 24: skipped } }, ['sjtu_rule_22', 'sjtu_rule_24']);
+    for (const run of result.rule_runs) {
+      expect(run).toMatchObject({ execution_status: 'completed', outcome: 'not_applicable', message: skipped.reason, findings: [] });
+      expect(isGenericExecutionWarning(run)).toBe(false);
+    }
+    expect(result.summary).toMatchObject({ completed_rule_count: 2, unsupported_rule_count: 0,
+      error_rule_count: 0, finding_count: 0 });
   });
 });

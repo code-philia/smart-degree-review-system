@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 const require = createRequire(import.meta.url);
 const originalJobConcurrency = process.env.PAPER_LINT_JOB_CONCURRENCY;
 const { createTestDatabaseHarness } = require('../src/database');
@@ -431,6 +432,81 @@ afterAll(async () => {
     } else {
       expect(saved.result.local_metadata).toEqual({source:'checked'});
       expect(saved.result.incremental.source_report_id).toBeNull();
+    }
+  });
+
+  it('reuses only a complete numeric decision for the same owner, PDF, rules and release', async () => {
+    const reports = require('../src/normative/paperLintReportRepository');
+    const { get } = require('../src/database/db_runtime');
+    const rule = 'abstract_numeric_consistency_check';
+    const original = Buffer.from('%PDF-1.7\nrepeatable numeric test');
+    const release = 'a'.repeat(40);
+    vi.stubEnv('APP_COMMIT', release);
+    const decision = {
+      rule_id: rule, rule_run_id: 'numeric-run', execution_status: 'completed', outcome: 'issues_found',
+      findings: [{ finding_id: 'numeric-finding', rule_id: rule, severity: 'warning', message: 'Confirmed mismatch' }],
+      model_usage: { input_tokens: 500, output_tokens: 50 },
+      params: { coverage: { complete: true, expected: 1, returned_valid: 1 }, validation_errors: [] },
+    };
+    const execute = async ({ pdfBuffer, selectedRuleIds, repeatedNumericRun }) => ({ selectedRuleIds,
+      result: { ...result, document_validation: { status: 'accepted', sha256: createHash('sha256').update(pdfBuffer).digest('hex') },
+        rule_runs: [repeatedNumericRun || decision] } });
+    const engine = { runPaperLint: vi.fn(execute) };
+    const submit = (service, pdfBuffer = original, userId = 'student01', selectedRuleIds = [rule]) =>
+      service.enqueue({ userId, sourceFilename: 'same.pdf', pdfBuffer, selectedRuleIds, externalProcessingConsent: false });
+    try {
+      const firstJobs = createPaperLintJobService(engine);
+      const first = await submit(firstJobs);
+      await firstJobs.waitForIdle();
+      const before = await get('SELECT result_json FROM paper_lint_reports WHERE id = ?', [first.job_id]);
+      const restarted = createPaperLintJobService(engine);
+      const second = await submit(restarted);
+      await restarted.waitForIdle();
+      expect(second.job_id).not.toBe(first.job_id);
+      expect(engine.runPaperLint.mock.calls[1][0].repeatedNumericRun).toEqual({ ...decision,
+        model_usage: { input_tokens: 0, output_tokens: 0 } });
+      const copy = await reports.findPaperLintReportByIdForUser(second.job_id, 'student01');
+      expect(copy.result.rule_runs[0].findings).toEqual(decision.findings);
+      expect(await get('SELECT result_json FROM paper_lint_reports WHERE id = ?', [first.job_id])).toEqual(before);
+
+      await submit(restarted, original, 'supervisor01');
+      await submit(restarted, Buffer.concat([original, Buffer.from('\nchanged')]));
+      await submit(restarted, original, 'student01', [rule, 'sjtu_rule_18']);
+      await restarted.waitForIdle();
+      vi.stubEnv('SJTU_API_MODEL_VERSION', 'a-new-campus-model');
+      await submit(restarted);
+      await restarted.waitForIdle();
+      vi.stubEnv('APP_COMMIT', 'b'.repeat(40));
+      await submit(restarted);
+      await restarted.waitForIdle();
+      expect(engine.runPaperLint.mock.calls.slice(2).map(([args]) => args.repeatedNumericRun)).toEqual(Array(5).fill(undefined));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('tries again after incomplete numeric coverage and serializes concurrent duplicate uploads', async () => {
+    const rule = 'abstract_numeric_consistency_check';
+    const original = Buffer.from('%PDF-1.7\nconcurrent numeric test');
+    vi.stubEnv('APP_COMMIT', 'a'.repeat(40));
+    vi.stubEnv('PAPER_LINT_JOB_CONCURRENCY', '3');
+    const complete = { rule_id: rule, execution_status: 'completed', outcome: 'passed', findings: [],
+      params: { coverage: { complete: true, expected: 1, returned_valid: 1 }, validation_errors: [] } };
+    let fresh = 0;
+    const engine = { runPaperLint: vi.fn(async ({ repeatedNumericRun }) => {
+      const run = repeatedNumericRun || (++fresh === 1 ? { ...complete, outcome: 'inconclusive',
+        params: { coverage: { complete: false }, incomplete_coverage: {} } } : complete);
+      return { result: { ...result, document_validation: { status: 'accepted', sha256: createHash('sha256').update(original).digest('hex') }, rule_runs: [run] } };
+    }) };
+    const workers = createPaperLintJobService(engine);
+    try {
+      await Promise.all(Array.from({ length: 3 }, () => workers.enqueue({ userId: 'student01', sourceFilename: 'same.pdf',
+        pdfBuffer: original, selectedRuleIds: [rule], externalProcessingConsent: false })));
+      await workers.waitForIdle();
+      expect(fresh).toBe(2);
+      expect(engine.runPaperLint.mock.calls[2][0].repeatedNumericRun?.outcome).toBe('passed');
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 

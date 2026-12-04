@@ -9,6 +9,7 @@ export type PaperLintPdfAnnotation = {
   pageNumber: number;
   boundingRect: PdfRect;
   rects: PdfRect[];
+  characterRects?: PdfRect[];
   textExcerpt?: string | null;
   anchorId?: string;
   anchorRole?: string;
@@ -58,6 +59,13 @@ function locationAnnotations(item: PaperLintFindingItem, location: PdfBBoxLocati
     if (!isValidPdfRect(rect)) continue;
     grouped.set(rect.page_number, [...(grouped.get(rect.page_number) || []), rect]);
   }
+  const charactersByPage = new Map<number, PdfRect[]>();
+  if (item.ruleRun.rule_id === 'typo_detection_check' && Array.isArray(location.character_rects)) {
+    for (const rect of location.character_rects) {
+      if (!rect || !isValidPdfRect(rect)) continue;
+      charactersByPage.set(rect.page_number, [...(charactersByPage.get(rect.page_number) || []), rect]);
+    }
+  }
   return Array.from(grouped.entries())
     .sort(([a], [b]) => a - b)
     .map(
@@ -69,6 +77,7 @@ function locationAnnotations(item: PaperLintFindingItem, location: PdfBBoxLocati
           pageNumber,
           boundingRect: unionPdfRects(rects),
           rects,
+          characterRects: charactersByPage.get(pageNumber),
           textExcerpt: location.text_excerpt,
           anchorId: anchor?.anchor_id,
           anchorRole: anchor?.role,
@@ -91,7 +100,9 @@ export function findingAnnotations(item: PaperLintFindingItem): PaperLintPdfAnno
   for (const annotation of annotations) {
     const signature = `${annotation.findingKey}:${annotation.pageNumber}:${annotation.rects.map((rect) => `${rect.x1}:${rect.y1}:${rect.x2}:${rect.y2}`).join('|')}`;
     const existing = deduped.get(signature);
-    if (!existing || (!existing.anchorId && annotation.anchorId)) deduped.set(signature, annotation);
+    const preferred = !existing || (!existing.anchorId && annotation.anchorId) ? annotation : existing;
+    const characterRects = preferred.characterRects ?? existing?.characterRects ?? annotation.characterRects;
+    deduped.set(signature, characterRects ? { ...preferred, characterRects } : preferred);
   }
   return Array.from(deduped.values());
 }

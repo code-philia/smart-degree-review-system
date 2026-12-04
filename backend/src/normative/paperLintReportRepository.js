@@ -73,7 +73,7 @@ async function toReport(row, { includeResult = true } = {}) {
   };
 }
 
-async function createPaperLintReport({ userId, sourceFilename, pdfBuffer, selectedRuleIds, result, reportId }) {
+async function createPaperLintReport({ userId, sourceFilename, pdfBuffer, selectedRuleIds, result, reportId, numericRepeatKey = null }) {
   const id = reportId || randomUUID();
   if (reportId) {
     const existing = await findPaperLintReportByIdForUser(id, userId);
@@ -86,15 +86,23 @@ async function createPaperLintReport({ userId, sourceFilename, pdfBuffer, select
   try {
     await withTransaction(tx => tx.run(
       `INSERT OR IGNORE INTO paper_lint_reports (
-        id, user_id, source_filename, source_pdf_path, selected_rule_ids_json, result_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?);`,
-      [id, userId, sourceFilename, pdfPath, JSON.stringify(selectedRuleIds), JSON.stringify(result), new Date().toISOString()],
+        id, user_id, source_filename, source_pdf_path, selected_rule_ids_json, result_json, created_at, numeric_repeat_key
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
+      [id, userId, sourceFilename, pdfPath, JSON.stringify(selectedRuleIds), JSON.stringify(result), new Date().toISOString(), numericRepeatKey],
     ));
   } catch (error) {
     await fs.promises.rm(pdfPath, { force: true });
     throw error;
   }
   return findPaperLintReportByIdForUser(id, userId);
+}
+
+async function findNumericRepeatResult(userId, key) {
+  const row = await get(`SELECT report.result_json FROM paper_lint_reports report
+    JOIN paper_lint_jobs job ON job.id = report.id AND job.report_id = report.id
+    WHERE report.user_id = ? AND report.numeric_repeat_key = ? AND job.status = 'completed'
+    ORDER BY report.created_at LIMIT 1;`, [userId, key]);
+  return row ? JSON.parse(row.result_json) : undefined;
 }
 
 async function listPaperLintReportsByUser(userId) {
@@ -151,6 +159,7 @@ async function deletePaperLintReportForUser(id, userId) {
 module.exports = {
   toPaperLintReport: toReport,
   createPaperLintReport,
+  findNumericRepeatResult,
   findPaperLintReportByIdForUser,
   listPaperLintReportsByUser,
   getPaperLintReportPdfFile,

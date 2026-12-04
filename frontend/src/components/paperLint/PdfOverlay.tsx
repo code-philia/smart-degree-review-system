@@ -106,11 +106,28 @@ export const PdfOverlay = memo(function PdfOverlay({
                     rx={2}
                     fill={punctuation && !showRects ? 'none' : annotation.focusRegion ? tone.fill : active ? tone.active : tone.fill}
                     stroke={tone.stroke}
+                    strokeOpacity={annotation.characterRects?.length ? 0.55 : undefined}
                     strokeWidth={punctuation && !showRects ? 0.75 : active || hover ? 1.5 : 1}
                     vectorEffect="non-scaling-stroke"
                   />
                 ))
               : null}
+            {showRects && annotation.characterRects?.map((rect, index) => (
+              <rect
+                key={`character:${index}`}
+                aria-hidden="true"
+                x={rect.x1}
+                y={rect.y1}
+                width={rect.x2 - rect.x1}
+                height={rect.y2 - rect.y1}
+                rx={1}
+                fill={tone.stroke}
+                fillOpacity={active || hover ? 0.44 : 0.32}
+                stroke={tone.stroke}
+                strokeWidth={active || hover ? 2 : 1.5}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
           </g>
         );
       })}

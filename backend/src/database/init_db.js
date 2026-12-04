@@ -219,6 +219,14 @@ async function initializeDatabase(options = {}) {
        ON paper_lint_reports (user_id, created_at DESC);`,
     );
 
+    const paperReportColumns = await new Promise((resolve, reject) =>
+      database.all('PRAGMA table_info(paper_lint_reports)', (error, rows) => error ? reject(error) : resolve(rows)));
+    if (!paperReportColumns.some(column => column.name === 'numeric_repeat_key')) {
+      await runStatement(database, 'ALTER TABLE paper_lint_reports ADD COLUMN numeric_repeat_key TEXT;');
+    }
+    await runStatement(database, `CREATE INDEX IF NOT EXISTS idx_paper_lint_reports_numeric_repeat
+      ON paper_lint_reports (user_id, numeric_repeat_key, created_at) WHERE numeric_repeat_key IS NOT NULL;`);
+
     await runStatement(database, `CREATE TABLE IF NOT EXISTS supervision_report_resolutions (
       report_type TEXT NOT NULL CHECK (report_type IN ('paper_lint', 'normative', 'duplication', 'example')),
       report_id TEXT NOT NULL,

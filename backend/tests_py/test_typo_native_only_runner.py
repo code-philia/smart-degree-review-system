@@ -1,8 +1,9 @@
-from pathlib import Path
 import pymupdf
+import pytest
 from unittest.mock import patch
 import run_bilingual_semantic_lint as lint
 from paper_compiler.frontend import _build_source_tree
+from paper_compiler.timeout_recovery import ReadTimeoutExhausted
 
 def image():
     with pymupdf.open() as doc:
@@ -57,3 +58,90 @@ def test_native_typo_is_detected_while_adjacent_scan_stays_out(tmp_path):
     assert [f['message'] for f in result['findings']]==['疑似错别字：祈']
     assert result['findings'][0]['location']['page_number']==1
     assert result['params']['native_text_scope']['scanned_pages']==[2]
+
+
+def wrapped_native_ir(tmp_path, lines):
+    path = tmp_path / 'wrapped.pdf'
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=850, height=800)
+        page.insert_text((60, 80), 'Chapter 1 Introduction', fontsize=18)
+        for index, line in enumerate(lines):
+            page.insert_text((60, 130 + 20 * index), line, fontname='china-s', fontsize=12)
+        doc.save(path)
+    return _build_source_tree(path, include_citations=False)
+
+
+@pytest.mark.parametrize('path', ['direct', 'timeout_recovery', 'chunk_boundary', 'field_repair'])
+def test_verifier_reads_across_native_pdf_wrap_for_short_model_quote(tmp_path, monkeypatch, path):
+    previous = '先记录现有资料。然后仔细核验。完成从行动协'
+    quote = '作到精神照拂的层层递进。'
+    prefix = ['这' * 60] * 19 + ['笔' * 17] if path == 'chunk_boundary' else []
+    ir = wrapped_native_ir(tmp_path, [*prefix, previous, quote])
+    checked = []
+    scanned = []
+
+    def respond(messages, *, response_contract):
+        prompt = messages[0]['content']
+        usage = {'input_tokens': 1, 'output_tokens': 1}
+        if response_contract == 'typo-discovery':
+            scanned.append(prompt)
+            if path == 'timeout_recovery' and previous + quote in prompt:
+                raise ReadTimeoutExhausted('simulated discovery timeout')
+            correction = '作到' if path == 'field_repair' else '做到'
+            rows = [{'original': '作到', 'corrected': correction, 'context': quote,
+                     'reason': '作到应为做到'}] if quote in prompt else []
+            return {'errors': rows}, usage
+        checked.append(prompt)
+        if response_contract == 'typo-fields':
+            if '完成从行动协作到精神照拂' in prompt:
+                return {'accepted': False, 'reason': '作属于跨行的协作一词'}, usage
+            return {'accepted': True, 'original': '作', 'corrected': '做', 'reason': '作到应为做到'}, usage
+        accepted = '完成从行动协【作】到精神照拂' not in prompt
+        return {'accepted': accepted, 'reason': '核对完整词语及其前后内容'}, usage
+
+    monkeypatch.setattr(lint, 'request_json', respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert len(checked) == 1
+    assert result['execution_status'] == 'completed'
+    assert result['findings'] == []
+    if path == 'chunk_boundary':
+        assert result['params']['chunk_count'] == 2
+        assert all(previous + quote in prompt for prompt in scanned)
+    if path == 'timeout_recovery':
+        assert result['params']['timeout_split_chunk_indices'] == [0]
+
+
+@pytest.mark.parametrize('has_glyph_geometry', [True, False])
+def test_true_typo_keeps_full_line_and_exact_changed_glyph(tmp_path, monkeypatch, has_glyph_geometry):
+    quote = '作到按时核验所有采集记录。'
+    ir = wrapped_native_ir(tmp_path, ['团队此前重视各方协作。', '记录原工作后，务必 作 到按时核验所有采集记录。'])
+    line = next(line for line in ir['layout']['pages'][0]['lines'] if '按时核验' in line['text'])
+    expected_glyph = [char for char in line['chars'] if char['text'] == '作'][-1]
+    if not has_glyph_geometry:
+        del line['chars']
+
+    def respond(messages, *, response_contract):
+        usage = {'input_tokens': 1, 'output_tokens': 1}
+        if response_contract == 'typo-review':
+            accepted = '团队此前重视各方协作。' in messages[0]['content'] and '务必【作】到' in messages[0]['content']
+            return {'accepted': accepted, 'reason': '做某事的做是动词'}, usage
+        return {'errors': [{'original': '作到', 'corrected': '做到', 'context': quote,
+                            'reason': '此处表示达到要求'}]}, usage
+
+    monkeypatch.setattr(lint, 'request_json', respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert result['execution_status'] == 'completed'
+    finding, = result['findings']
+    assert finding['suggestion'] == '做'
+    location = finding['location']
+    line_rect, = location['rects']
+    assert [line_rect[key] for key in ('x1', 'y1', 'x2', 'y2')] == line['bbox']
+    assert location['bounding_rect'] == line_rect
+    assert finding['anchors'][0]['location'] == location
+    assert finding['evidence'][0]['quote'] == quote
+    if has_glyph_geometry:
+        glyph_rect, = location['character_rects']
+        assert [glyph_rect[key] for key in ('x1', 'y1', 'x2', 'y2')] == expected_glyph['bbox']
+        assert (glyph_rect['page_number'], glyph_rect['width'], glyph_rect['height']) == (1, 850, 800)
+    else:
+        assert 'character_rects' not in location
