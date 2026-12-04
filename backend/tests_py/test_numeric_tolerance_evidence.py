@@ -38,6 +38,22 @@ def test_native_axis_tolerance_does_not_compare_the_resultant():
     assert row['tolerance_evidence']['limit'] == '0.25'
 
 
+@pytest.mark.parametrize('reading,scope,expected', [
+    ('0.209', '坐标分量', 'consistent'),
+    ('0.28', '坐标分量', 'inconsistent'),
+    ('0.209', '平面距离', 'inconsistent'),
+])
+def test_adjacent_axis_limit_sentence_uses_only_the_native_axis_measurement(reading, scope, expected):
+    abstract = '视觉纠正后最大单轴偏差为0.209 mm，满足±0.25 mm 要求。'
+    body = (f'逐项比较表5-3 的22 个{scope}，最大绝对偏差为{reading} mm。'
+            '11 次放置的X、Y 分量均满足逐轴允许偏差±0.25 mm。')
+    row, model, mappings, context = specimen('满足±0.25 mm 要求', '0.25', 'mm', body, abstract=abstract)
+    conservative_evidence_guard([row], model=model, mappings=mappings, context=context)
+    assert row['status'] == expected
+    if scope == '坐标分量':
+        assert row['tolerance_evidence']['observed_axis_maximum'] == reading
+
+
 @pytest.mark.parametrize('variant', ['exceeded', 'negative-exceeded', 'exact-measurement', 'resultant-only',
                                     'wrong-scope', 'untraceable-evidence'])
 def test_axis_proof_preserves_real_exceedance_and_exact_maximum(variant):

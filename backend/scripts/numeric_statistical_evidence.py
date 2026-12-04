@@ -1437,6 +1437,37 @@ def _inexact_fraction_comparison(declaration, reason, source):
     return bool(re.search(rf'(?:并非|不是|不等于)\s*(?:精确|严格)?\s*(?:的|等于)?\s*{fraction}', reason))
 
 
+_TIMED_ANGLE_GROUP = re.compile(
+    r'(?P<group>(?:路线|路径|组)\s*(?P<label>[A-Za-z][A-Za-z0-9-]{0,9}))\s*'
+    r'[^，,、；;。！？\d]{0,16}?由\s*(?P<before>\d+(?:\.\d+)?)\s*°\s*'
+    r'(?:增至|升至|降至|减至|变化?至|变为)\s*(?P<after>\d+(?:\.\d+)?)\s*°(?!\s*C)', re.I)
+_TIMED_EXPOSURE = re.compile(
+    r'(?P<condition>(?:在|经|经过)[^，,；;。！？]{0,70}?(?P<hours>\d+(?:\.\d+)?)\s*(?:h\b|小时)\s*后)', re.I)
+
+
+def timed_group_result_scope(declaration):
+    """Bind an explicitly timed transition to its original treatment and endpoint."""
+    if declaration.get('unit') != '°':
+        return None
+    expected = _expected(declaration)
+    source = str(declaration.get('source_context') or declaration.get('text') or '')
+    for sentence in re.split(r'[；;。！？]', source):
+        groups = list(_TIMED_ANGLE_GROUP.finditer(sentence))
+        if not groups:
+            continue
+        timings = list(_TIMED_EXPOSURE.finditer(sentence, 0, groups[0].start()))
+        targets = [group for group in groups if Decimal(group['after']) == expected]
+        if len(timings) != 1 or len(targets) != 1:
+            continue
+        timing, group = timings[0], targets[0]
+        if re.search(r'(?:\d+(?:\.\d+)?\s*(?:h\b|小时)\s*后)', sentence[timing.end():group.start()], re.I):
+            continue
+        return {'group': group['label'], 'hours': Decimal(timing['hours']),
+                'initial': Decimal(group['before']),
+                'condition': ' '.join(timing['condition'].split()) + '，' + group['group']}
+    return None
+
+
 def conservative_guard(results, *, model=None, mappings=None):
     """Admit only grounded contradictory measurements and statistical scope."""
     limitations = []

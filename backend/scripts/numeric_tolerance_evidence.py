@@ -8,10 +8,13 @@ import unicodedata
 _NUMBER = r'(?<![\d.])[+\-−]?\d+(?:\.\d+)?(?![\d.])'
 _MM = r'(?:mm(?![A-Za-z])|毫米)'
 _ARCSEC = r'(?:角秒|arc\s*sec(?:ond)?s?(?![A-Za-z])|′′|″)'
-_AXIS_LABEL = r'(?:单轴|分轴|各(?:坐标)?轴|每(?:个)?轴|坐标(?:轴)?分量|平移分量)'
+_AXIS_LABEL = r'(?:单轴|分轴|逐轴|各(?:坐标)?轴|每(?:个)?轴|坐标(?:轴)?分量|平移分量)'
 _AXIS_METRIC = r'(?:位移|位置|平移|装配|坐标)?(?:偏差|误差)'
 _AXIS_MAXIMUM = re.compile(
     rf'(?:最大|峰值)\s*{_AXIS_LABEL}\s*{_AXIS_METRIC}'
+    rf'\s*(?:为|是|达到|[:：])?\s*(?P<value>{_NUMBER})\s*{_MM}', re.I)
+_COMPONENT_ABSOLUTE_MAXIMUM = re.compile(
+    rf'{_AXIS_LABEL}(?:\s*[，,：:]?\s*)(?:中的|中|的)?\s*(?:最大|峰值)绝对{_AXIS_METRIC}'
     rf'\s*(?:为|是|达到|[:：])?\s*(?P<value>{_NUMBER})\s*{_MM}', re.I)
 _AXIS_LIMIT = re.compile(rf'(?:±|\+/-)\s*(?P<value>{_NUMBER})\s*{_MM}', re.I)
 _REQUIREMENT_BEFORE = re.compile(r'(?:满足|符合|要求|公差|允差|容差|限值|允许(?:偏差|误差))[^，,；;。]{0,24}$')
@@ -110,10 +113,14 @@ def _axis_proof(expected, declared, source, citations):
     paired_requirement = False
     observations = []
     for block, quote in citations:
-        for sentence in _sentences(quote):
-            measured = [abs(Decimal(match['value'])) for match in _AXIS_MAXIMUM.finditer(sentence)]
+        sentences = _sentences(quote)
+        for index, sentence in enumerate(sentences):
+            measured = [abs(Decimal(match['value'])) for pattern in (_AXIS_MAXIMUM, _COMPONENT_ABSOLUTE_MAXIMUM)
+                        for match in pattern.finditer(sentence)]
             if measured:
-                paired_requirement |= expected in set(_axis_limits(sentence))
+                surrounding = sentences[max(index - 1, 0):index + 2]
+                paired_requirement |= expected in set(_axis_limits(sentence)) or any(
+                    re.search(_AXIS_LABEL, part) and expected in set(_axis_limits(part)) for part in surrounding)
                 observations.extend((value, block) for value in measured)
     if not paired_requirement:
         return None

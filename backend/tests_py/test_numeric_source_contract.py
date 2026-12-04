@@ -970,3 +970,78 @@ def test_recommended_plan_fields_preserve_grouped_numerals_in_parentheses():
     assert {row['value'] for row in n._uncovered_structure_candidates([], context)} == {
         '17', '3410', '889', '70.66', '69.59', '33.44', '0.7147',
     }
+
+
+def test_treatment_arm_percentages_and_shared_suffix_stay_distinct_from_reported_changes():
+    abstract = ('分别设置10%处理组和对照组，测得磨损降低10%。'
+                '5%和10%提取物组的读数均下降。10%提取\n物组的响应趋稳。')
+    _, _, context, _ = source_structure(abstract)
+
+    percentages = [
+        (row['value'], row.get('role'))
+        for row in context['numeric_candidates'] if abstract[row['end']] == '%'
+    ]
+    assert percentages == [
+        ('10', 'comparison_condition'), ('10', None), ('5', 'comparison_condition'),
+        ('10', 'comparison_condition'), ('10', 'comparison_condition'),
+    ]
+    assert n._uncovered_structure_candidates([], context) == [
+        {'abstract_span_id': context['numeric_candidates'][1]['abstract_span_id'], 'value': '10'},
+    ]
+
+
+def test_parenthesized_protocol_settings_leave_same_values_in_measured_results():
+    abstract = ('参照规范开展材料浸出试验（3%乙酸，100 °C，每次30 min，三次）。'
+                '处理后测得温度达到100 °C，溶液浓度降低3%，响应时间降至30 min。')
+    candidates, _ = n.numeric_candidates(abstract)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('3', 'comparison_condition'), ('100', 'comparison_condition'), ('30', 'comparison_condition'),
+        ('100', None), ('3', None), ('30', None),
+    ]
+
+
+def test_defined_rating_equalities_keep_observed_scores_and_exclude_configuration():
+    abstract = ('所用规范规定以1～5的耐磨评级（RR）表示表面状态。'
+                '完成磨耗试验后，观察到RR = 2，后续磨耗后RR = 4，参考样品外观完好（RR = 5）。'
+                '试验前设定RR = 3作为分组阈值，配置的MX = 6仅为编号。')
+    candidates, excluded = n.numeric_candidates(abstract)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('1', 'comparison_condition'), ('5', 'comparison_condition'),
+        ('2', None), ('4', None), ('5', None), ('3', 'comparison_condition'),
+    ]
+    assert ('6', 'no_measurable_result_context') in [(row['value'], row['reason']) for row in excluded]
+
+
+def test_measured_equipment_and_peak_token_counts_require_their_source_units():
+    abstract = '本文改进设备调度。实测候选设备平均3.2台，峰值输入稳定在约3.8k Token。'
+    _, model, context, structure = source_structure(abstract)
+    results = context['numeric_candidates']
+    assert [(r['value'], r['unit']) for r in results] == [('3.2', '台'), ('3.8', 'k Token')]
+    assert [(r['value'], r['unit']) for r in n._uncovered_structure_candidates([], context)] == [
+        ('3.2', '台'), ('3.8', 'k Token'),
+    ]
+
+    for result, metric, wrong_unit in zip(results, ('候选设备', '峰值输入'), ('个', 'Token')):
+        structure['declarations'][0].update(
+            abstract_span_id=result['abstract_span_id'], number=result['value'],
+            metric=metric, unit=result['unit'],
+        )
+        resolved = n.resolve_structure(structure, context, model)
+        assert n.validate_structure(resolved, context, model, check_coverage=False)
+        resolved['declarations'][0]['unit'] = wrong_unit
+        with pytest.raises(n.ContractError, match='numeric unit is not a candidate'):
+            n.validate_structure(resolved, context, model, check_coverage=False)
+
+
+@pytest.mark.parametrize('source', [
+    '试验计划平均配置3.2台设备。',
+    '型号为X-3.2台式设备，标识为GPU3.8kTokenX。',
+    '语料数据集的文本长度为3.8k Token。',
+    '峰值输入预算设为3.8k Token。',
+    '预计峰值输入稳定在约3.8k Token。',
+])
+def test_equipment_and_token_settings_do_not_become_measurement_claims(source):
+    candidates, _ = n.numeric_candidates(source)
+    assert not [item for item in candidates if item.get('unit') in {'台', 'k Token'}]
