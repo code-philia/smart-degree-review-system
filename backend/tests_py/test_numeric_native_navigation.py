@@ -40,6 +40,25 @@ def chapters():
             row(3, '第2 章', 230, right=278), row(3, '融合模型', 294, right=358)]
 
 
+@pytest.mark.parametrize('catalog_title', ['融合模型', '校验模型'])
+def test_catalog_and_native_typography_bind_a_chapter_begun_midpage(monkeypatch, catalog_title):
+    rows = [row(1, '目录', 270, y=125, right=325),
+            row(1, '第1章 绪论....................1', y=155, size=12, font='Song-Regular'),
+            row(1, f'第2章 {catalog_title}....................2', y=176, size=12, font='Song-Regular'),
+            *chapters()[:3],
+            row(3, '第2 章', 215, y=450, right=267), row(3, '融合模型', 277, y=450, right=380),
+            row(3, '2.1 模型核验', y=493, size=14),
+            row(3, '模型核验的计量记录为42个，原始结果与清单对应。', y=520, size=12, font='Song-Regular')]
+    ir = native_ir(monkeypatch, rows)
+    attach_navigation('unused.pdf', ir)
+    if catalog_title != '融合模型':
+        assert 'numeric_navigation' not in ir
+        return
+    sections = list(navigation_model(ir)['sections'].values())
+    assert [s['title'] for s in sections] == ['第1 章 绪论', '第2 章 融合模型', '2.1 模型核验']
+    assert sections[-1]['parent_id'] == sections[-2]['section_id']
+
+
 @pytest.mark.parametrize('title', ['第 2 章 融合模型', '第 二 章 融合模型'])
 def test_native_outline_accepts_a_numbered_chapter_with_pdf_whitespace(monkeypatch, title):
     outline = [(1, '第2章 融合模型', 3), (2, '2.1 实验结果', 3), (2, '2.2 小结', 4)]

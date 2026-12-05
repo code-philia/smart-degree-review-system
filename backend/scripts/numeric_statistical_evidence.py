@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from decimal import Decimal, DecimalException, ROUND_HALF_UP, localcontext
 import re
+import unicodedata
 
 from numeric_metric_evidence import metric_context
 
@@ -1188,6 +1189,9 @@ def _maximum_support(row, model, mapping):
     expected = _expected(declaration)
     if expected is None:
         return None
+    risk_peak = _fault_tree_maximum_support(declaration, model, mapping, expected)
+    if risk_peak:
+        return risk_peak
     lag_peak = _lag_weight_peak_support(row, model, mapping, expected)
     if lag_peak:
         return lag_peak
@@ -1314,6 +1318,58 @@ def _maximum_support(row, model, mapping):
             'comparison_upper_bound': str(max(observations)), 'upper_bound_cells': upper_bounds,
             'declared_precision': expected.as_tuple().exponent, 'non_table_alternatives': classified,
             'out_of_comparison_scope_tables': excluded_scope}
+
+
+_FAULT_TREE_METRICS = {'风险削减比': 'RRW', '风险增加比': 'RAW'}
+_CUT_SET_ORDER = r'[一二三四五1-5]阶'
+_FAULT_TREE_ORDER = re.compile(rf'(?P<order>{_CUT_SET_ORDER})(?=事件|割集)')
+_FAULT_TREE_MAXIMUM = re.compile(
+    rf'(?P<scope>{_CUT_SET_ORDER})?(?:割集(?:事件)?|事件)?(?:中|内)?'
+    r'(?P<metric>RRW|RAW)(?:值)?(?:最高|最大)(?:的)?(?:基本)?事件(?:为|是)'
+    r'[A-Z]\d+[a-z]?\((?P<subject>[^(),，。]{2,32})\)[,，]'
+    rf'(?P=metric)(?:=|为)(?P<value>{_NUMBER.pattern})', re.I)
+
+
+def _fault_tree_maximum_support(declaration, model, mapping, expected):
+    """Use an explicit comparison in scope when a table mixes cut-set orders."""
+    metric = _FAULT_TREE_METRICS.get(declaration.get('metric'))
+    subject = _key(declaration.get('condition') or '')
+    if (not metric or not subject or declaration.get('unit') or declaration.get('comparison') != 'absolute'
+            or declaration.get('dataset') or declaration.get('baseline')):
+        return None
+    method = declaration.get('method') or ''
+    chapter_title = model['sections'][mapping['chapter_id']].get('title', '')
+    if method and not _named(chapter_title, method):
+        return None
+    orders = {m['order'].translate(str.maketrans('一二三四五', '12345'))
+              for m in _FAULT_TREE_ORDER.finditer(_key(declaration['text']))}
+    if len(orders) > 1:
+        return None
+    expected_order = next(iter(orders), '')
+    witnesses = []
+    for block in model.get('blocks', []):
+        scope = model['sections'].get(block.get('section_id'), {})
+        if (block.get('block_type') != 'Paragraph' or '重要度分析' not in scope.get('title', '')
+                or not any(_under(model, block['section_id'], sid) for sid in mapping['experiment_section_ids'])
+                or not any(p.get('kind') == 'source' and p.get('source_id') == 'pdf' and p.get('bbox')
+                           and p.get('page_index') == block['page'] - 1 for p in block.get('provenance', []))):
+            continue
+        for sentence in re.split(r'[。！？；;]', block['text']):
+            compact = re.sub(r'\s+', '', unicodedata.normalize('NFKC', sentence))
+            if re.search(r'假设|假如|如果|若|预计|预期|假定', compact):
+                continue
+            for match in _FAULT_TREE_MAXIMUM.finditer(compact):
+                order = (match['scope'] or '').translate(str.maketrans('一二三四五', '12345'))
+                if match['metric'].upper() != metric or order != expected_order:
+                    continue
+                if not _named(match['subject'], subject) or not _rounded(Decimal(match['value']), expected):
+                    return None
+                witnesses.append({'block_id': block['block_id'], 'section_id': block['section_id'],
+                                  'page': block['page'], 'quote': sentence, 'value': match['value']})
+    if witnesses:
+        return {'kind': 'native_fault_tree_maximum', 'metric': metric, 'cut_set_order': expected_order,
+                'sources': witnesses}
+    return None
 
 
 def _derived_ratio_support(row, model, mapping):

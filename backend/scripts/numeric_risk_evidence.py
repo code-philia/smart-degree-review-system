@@ -22,10 +22,26 @@ _HISTORICAL_COMPARISON = re.compile(r'(?:与|较|相较于)前(?:三|3)年(?:历
 _YEAR = re.compile(r'(?<!\d)((?:19|20)\d{2})年')
 _NUMBER = r'[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?'
 _TABLE_RATE = re.compile(rf'(?:[↑↓]|{_CHANGE})?{_NUMBER}%')
+_RISK_DISCIPLINE = re.compile(r'风险|危险|失效|安全|HAZOP|LOPA|FTA', re.I)
+_RISK_RESULT_SCOPE = re.compile(r'(?:分析|评[估价]|分级)结果|(?:高(?:后果|风险))?场景识别|割集分析|重要度分析')
+_RISK_RESULT_READING = re.compile(
+    rf'(?:分析|识别)(?:出|了)?(?:偏差)?{_NUMBER}条(?:偏差)?'
+    rf'|筛选(?:出|了)?(?:{_NUMBER}|[一二两三四五六七八九])个高(?:后果|风险)场景'
+    rf'|(?:残余频率|残余风险)(?:为|是|等于|降至|超出[^，。；]{{1,14}}){_NUMBER}'
+    rf'|{_NUMBER}(?:条|个)(?:(?:一|二|三|最小)阶?|最小)割集')
 
 
 def _compact(text):
     return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(text or '')))
+
+
+def risk_analysis_observation(title, sentence):
+    """Admit quantitative risk results as evidence scopes alongside experiments."""
+    title, sentence = _compact(title), _compact(sentence)
+    if (_RISK_RESULT_SCOPE.search(title) and _RISK_DISCIPLINE.search(title + sentence)
+            and not _HYPOTHETICAL.search(sentence) and (match := _RISK_RESULT_READING.search(sentence))):
+        return match[0]
+    return None
 
 
 def _chapter_id(sections, section_id):

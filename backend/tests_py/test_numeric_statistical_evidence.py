@@ -29,6 +29,29 @@ def test_unrelated_method_definition_does_not_excuse_missing_average_scope():
     assert row['status']=='inconclusive'
 
 
+@pytest.mark.parametrize(('source_maximum', 'expected_status'), [
+    ('二阶割集中RAW最高的基本事件为Y4（控制恢复失效），RAW=4.86。', 'consistent'),
+    ('一阶割集中RAW最高的基本事件为Y4（控制恢复失效），RAW=4.86。', 'inconclusive'),
+    ('二阶割集中RAW最高的基本事件为Y4（控制恢复失效），RAW=4.92。', 'inconclusive'),
+    ('二阶割集中RRW最高的基本事件为Y4（控制恢复失效），RRW=4.86。', 'inconclusive'),
+    ('二阶割集中RAW最高的基本事件为Y4（控制恢复失效），RAW=4.86。'
+     '二阶割集中RAW最高的基本事件为Y7（操作中断），RAW=5.12。', 'inconclusive'),
+])
+def test_native_fault_tree_maximum_requires_the_same_metric_event_and_order(source_maximum, expected_status):
+    declaration = {'id':'d1','number':'4.86','metric':'风险增加比','unit':'','comparison':'absolute',
+                   'condition':'控制恢复失效','dataset':'','method':'FTA','baseline':'',
+                   'text':'控制恢复失效在二阶事件中的风险增加比最高（4.86）。'}
+    original = block('result', 'experiment', source_maximum, page=21)
+    original['provenance'][0].update(kind='source', source_id='pdf')
+    source = model(original)
+    source['sections']['chapter']['title'] = '第4章 基于FTA的故障树分析'
+    source['sections']['experiment']['title'] = '4.5 重要度分析'
+    row = {'declaration_id':'d1','declaration':declaration,'status':'consistent','reason':'同一条件数值吻合',
+           'suggestion':'','evidence':[{'quote':source_maximum,'block_id':'result','page':21}]}
+    n.conservative_evidence_guard([row],model=source,mappings=[MAPPING])
+    assert row['status'] == expected_status
+
+
 def test_definition_cannot_turn_a_numerical_conflict_into_consistency():
     source=model(block('definition','metrics','平均绝对误差（MAE）定义为全部样本绝对误差均值。'))
     row=average_row();row.update(status='inconsistent',reason='同一条件实际值6.0，与5.3934冲突')

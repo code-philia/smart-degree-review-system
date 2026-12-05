@@ -1013,19 +1013,17 @@ def typo_prompt(text: str, contrasts=None) -> str:
 
 
 def typo_verification_prompt(*, original: str, corrected: str, context: str,
-                             reason: str, target_offset: int | None = None) -> str:
+                             target_offset: int) -> str:
     """Independently confirm one model-produced typo candidate.
 
     Discovery is deliberately permissive enough to find a candidate in a short
     academic-text chunk.  This second, isolated decision is deliberately
     conservative: it is an acceptance gate, never a source of new findings.
     """
-    target = ''
-    if target_offset is not None:
-        end = target_offset + len(original)
-        marked = f'{context[:target_offset]}【{context[target_offset:end]}】{context[end:]}'
-        target = (f'\n目标原字是目标段落第 {target_offset + 1} 个字符（从 1 开始）。'
-                  f'仅复核括号标记的位置：{marked}')
+    end = target_offset + len(original)
+    before, after = context[:target_offset], context[end:]
+    marked = f'{before}【{context[target_offset:end]}】{after}'
+    revised = f'{before}【{corrected}】{after}'
     return f'''角色
 
 你是中文学术论文错别字候选复核器。你不是润色助手；只能确认或否决给定候选，绝不能提出新候选。
@@ -1036,7 +1034,9 @@ def typo_verification_prompt(*, original: str, corrected: str, context: str,
 3. corrected 是对该原字的单字最小替换；
 4. 原文用字不成立，而不是仅仅存在更常见的表达。
 
-结合标记位置两侧原文判断完整词语及其词界。专业术语、算法名称、英文缩写、变量、公式、标点、空格、大小写、排版、语法或措辞问题一律否决。只要存在合理歧义或无法证明，accepted 必须为 false。
+先按原句独立判断标记字两侧的完整词语、词界和句法功能，再通读仅替换该字的句子。PDF 换行和相邻汉字都不能单独决定词界。如果原字属于一个正确词语，或在句中本身就是用法正确的助动词、副词或连词，必须否决。修改后碰巧出现的相邻词、不同的语法关系或更常用的表达都不能证明原字写错。若称音近或同音，须核对这两个字在此处用法对应的实际读音。
+
+专业术语、算法名称、英文缩写、变量、公式、标点、空格、大小写、排版、语法或措辞问题一律否决。只要存在合理歧义或无法证明，accepted 必须为 false。
 
 仅输出 JSON：
 {{"accepted":true,"reason":"简短说明原字为何明确错误"}}
@@ -1046,7 +1046,8 @@ def typo_verification_prompt(*, original: str, corrected: str, context: str,
 目标段落：{context}
 候选原字：{original}
 候选修改：{corrected}
-候选理由：{reason}{target}
+目标原字是目标段落第 {target_offset + 1} 个字符（从 1 开始）。仅复核括号标记的位置：{marked}
+仅替换标记字后（其余原文逐字不变）：{revised}
 '''
 
 
@@ -1350,7 +1351,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                             "role": "user",
                             "content": typo_verification_prompt(
                                 original=original, corrected=suggestion, context=locally_grounded,
-                                reason=reason, target_offset=target_offset,
+                                target_offset=target_offset,
                             ),
                         }], response_contract='typo-review')
                     except Exception as exc:

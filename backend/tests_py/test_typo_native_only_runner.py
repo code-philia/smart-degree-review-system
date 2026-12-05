@@ -171,6 +171,41 @@ def test_claimed_corrected_word_must_result_from_the_exact_glyph_change(
     assert [finding['suggestion'] for finding in result['findings']] == expected
 
 
+@pytest.mark.parametrize(('previous', 'quote', 'original', 'corrected', 'reason', 'accept'), [
+    ('有关单位将制定规范。该标', '准将为安全评估提供依据。', '将', '则',
+     '“准将”为军衔名称，此处应为“准则”的误写，属于同音字误用。', False),
+    ('有关单位将制定规范。该标', '准将为安全评估提供依剧。', '剧', '据',
+     '依据的“据”误写为“剧”。', True),
+])
+def test_verifier_compares_the_actual_single_character_edit_without_discovery_reason(
+        tmp_path, monkeypatch, previous, quote, original, corrected, reason, accept):
+    ir = wrapped_native_ir(tmp_path, [previous, quote])
+    original_sentence = '该标' + quote.replace(original, f'【{original}】', 1)
+    revised_sentence = original_sentence.replace(f'【{original}】', f'【{corrected}】', 1)
+    reviewed = []
+
+    def respond(messages, *, response_contract):
+        usage = {'input_tokens': 1, 'output_tokens': 1}
+        if response_contract == 'typo-discovery':
+            return {'errors': [{'original': original, 'corrected': corrected,
+                                'context': quote, 'reason': reason}]}, usage
+        assert response_contract == 'typo-review'
+        prompt = messages[0]['content']
+        reviewed.append(prompt)
+        if not accept and revised_sentence in prompt and reason not in prompt:
+            return {'accepted': False, 'reason': '标准是完整词语，将是表示未来的副词。'}, usage
+        return {'accepted': True, 'reason': reason}, usage
+
+    monkeypatch.setattr(lint, 'request_json', respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert result['execution_status'] == 'completed'
+    assert [finding['suggestion'] for finding in result['findings']] == ([corrected] if accept else [])
+    prompt, = reviewed
+    assert original_sentence in prompt
+    assert revised_sentence in prompt
+    assert reason not in prompt
+
+
 @pytest.mark.parametrize('has_glyph_geometry', [True, False])
 def test_true_typo_keeps_full_line_and_exact_changed_glyph(tmp_path, monkeypatch, has_glyph_geometry):
     quote = '作到按时核验所有采集记录。'

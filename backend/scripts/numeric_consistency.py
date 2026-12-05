@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from numeric_operating_state_evidence import operating_state_tokens, source_owned_operating_state_section
-from numeric_risk_evidence import source_owned_risk_section
+from numeric_risk_evidence import risk_analysis_observation, source_owned_risk_section
 from numeric_validation_scope import (entailed_gray_bound_offsets, gray_parent_result_sections, is_native_gray_bound,
                                       is_study_population_declaration, validation_scope_tokens)
 
@@ -554,6 +554,9 @@ def experimental_support(model, section_id):
             if local_native and (reading := _native_reported_section_reading(title, sentence)):
                 return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
                          'page': block['page'], 'matched_signal': reading}]
+            if local_native and (reading := risk_analysis_observation(title, sentence)):
+                return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                         'page': block['page'], 'matched_signal': reading}]
             if (local_native and historical_rate and index
                     and (comparison := _native_historical_rate_comparison(
                         historical_rate['metric'], sentences[index - 1], sentence))):
@@ -745,6 +748,10 @@ _OBSERVED_SCREENING_ENDPOINT = re.compile(
     rf'(?:收\s*敛|缩\s*减|筛\s*减)\s*至\s*(?P<count>{_NUMBER.pattern})\s*个\s*'
     r'(?:并\s*)?进\s*入\s*(?:实\s*验|实\s*测)?\s*验\s*证'
 )
+_OBSERVED_ASSESSMENT_COUNTS = re.compile(
+    rf'(?:识别(?:出|了)?|筛选(?:出|了)?|评定(?:出|了)?|完成)\s*'
+    rf'(?P<count>{_NUMBER.pattern}|[一二两三四五六七八九])\s*(?P<unit>条|个|项)\s*'
+    r'(?:偏差|隐患|(?:高(?:后果|风险|影响))?场景|风险(?:事件|条目|事项))')
 _OBSERVED_ACTIVITY_SUBTOTAL = re.compile(
     rf'其\s*中\s*(?P<count>{_NUMBER.pattern})\s*个\s*(?:具\s*备|具\s*有|表\s*现\s*出)\s*'
     r'[^，,。；;！？\d]{0,22}?活\s*性'
@@ -1034,6 +1041,7 @@ def _observed_cardinal_values(text):
     written_digits = dict(zip('一二三四五六七八九', map(str, range(1, 10)))) | {'两': '2'}
     counts = {}
     for pattern, groups in ((_OBSERVED_OUTPUT_COUNT, ('count',)), (_OBSERVED_SCREENING_ENDPOINT, ('count',)),
+                            (_OBSERVED_ASSESSMENT_COUNTS, ('count',)),
                             (_GENE_EXPRESSION_TOTALS, ('count', 'up', 'down')),
                             (_OBSERVED_ACTIVITY_SUBTOTAL, ('count',))):
         for match in pattern.finditer(text):
@@ -1042,11 +1050,11 @@ def _observed_cardinal_values(text):
             if pattern is _OBSERVED_ACTIVITY_SUBTOTAL and not any(end < match.start() for _, end in counts):
                 continue
             for group in groups:
-                counts[match.span(group)] = match[group]
-    for (start, end), source_text in counts.items():
+                counts[match.span(group)] = (match[group], match.groupdict().get('unit', '个'))
+    for (start, end), (source_text, unit) in counts.items():
         value = written_digits.get(source_text, source_text.replace(',', ''))
         yield {'value': value, 'start': start, 'end': end, 'source_text': source_text,
-               'unit': '个', 'normalization': 'native-observed-count/1.0'}
+               'unit': unit, 'normalization': 'native-observed-count/1.0'}
 
 
 _RUN_COUNT_SCALES = {'千': 1_000, '万': 10_000, '亿': 100_000_000}
@@ -1261,6 +1269,7 @@ _MATERIAL_PROCESS_SETTINGS = (
     re.compile(rf'(?:在|于)\s*(?P<values>[+−-]?{_NUMBER.pattern}\s*[~～∼—–至到]\s*[+−-]?{_NUMBER.pattern})'
                rf'\s*{_CELSIUS}\s*(?:温度)?(?:范围内|区间内|条件下|工况下)'),
 )
+_RISK_MATRIX_DIMENSIONS = re.compile(r'(?P<values>\d+\s*[×x]\s*\d+)\s*(?:风险|评级|评分)\s*矩阵', re.I)
 _UNCERTAINTY_TAIL = re.compile(rf'\s*(?:±|\+/\s*-)\s*(?P<values>{_NUMBER.pattern})')
 _REPORTING_UNCERTAINTY = re.compile(
     rf'{_NUMBER.pattern}(?:\s*[%％])?{_UNCERTAINTY_TAIL.pattern}\s*(?:[%％]|[kMG]?Pa\b)')
@@ -1268,6 +1277,9 @@ _REPORTED_DIMENSIONLESS_FACTOR = re.compile(
     r'(?:损\s*耗\s*因\s*[子数]|阻\s*尼\s*(?:比|系\s*数)|\b(?:loss factor|damping ratio|damping coefficient))'
     r'\s*(?:分别|均)?\s*(?:(?:约(?:为)?|为|达到?|降至|升至|[=＝:：])|(?:is|was|were|of|about|approximately)\b)\s*'
     rf'(?P<values>{_NUMBER.pattern})(?![.\d])', re.I)
+_REPORTED_RISK_RATIO = re.compile(
+    rf'风险\s*(?:增加|削减|减小|降低|增大)\s*比\s*(?:最[高低大小]\s*)?'
+    rf'(?:约?为|[=＝:：]|[（(])\s*(?P<values>{_NUMBER.pattern})(?![\d.])')
 
 
 def _numeric_field_offsets(source, patterns):
@@ -1499,7 +1511,7 @@ def numeric_candidates(text):
         uncertainty_parts = _numeric_field_offsets(source, (_REPORTING_UNCERTAINTY,))
         reported_values = {number.span() for measurement in reported_statistic.finditer(source)
                            for number in _NUMBER.finditer(source, *measurement.span('values'))}
-        reported_values.update(_numeric_field_offsets(source, (_REPORTED_DIMENSIONLESS_FACTOR,)))
+        reported_values.update(_numeric_field_offsets(source, (_REPORTED_DIMENSIONLESS_FACTOR, _REPORTED_RISK_RATIO)))
         range_years = {number.span() for window in year_range.finditer(source)
                        for number in _NUMBER.finditer(source, *window.span())}
         coefficients = _coefficient_tokens(source)
@@ -1508,6 +1520,7 @@ def numeric_candidates(text):
         contextual_units, contextual_exclusions = _contextual_measurements(source)
         contextual_units.update(dict.fromkeys(operating_state_tokens(source), '种'))
         settings = _validation_settings(source) | _deposition_temperature_settings(source)
+        settings.update(_numeric_field_offsets(source, (_RISK_MATRIX_DIMENSIONS,)))
         preparation_settings = _preparation_settings(source)
         completion_readings = [reading for reading in _COMPLETION_DURATION.finditer(source)
                                if not _PROJECTED_COUNT.search(source[:reading.start()])]
@@ -1645,7 +1658,7 @@ def numeric_candidates(text):
             elif (match.group().isdigit() and numbered_item.match(after)
                   and (not before.strip() or before.rstrip().endswith(('如下：', '如下:')))):
                 reason = 'citation_or_list_index'
-            elif re.search(r'[\[【（(]\s*$', before) and re.match(r'\s*[\]】）)、.]', after):
+            elif not measured_statistic and re.search(r'[\[【（(]\s*$', before) and re.match(r'\s*[\]】）)、.]', after):
                 reason = 'citation_or_list_index'
             elif (re.search(r'(?:^|[：:；;，,\n])\s*$', before)
                   and re.match(r'\s*[）)](?!\s*\d)', after)):

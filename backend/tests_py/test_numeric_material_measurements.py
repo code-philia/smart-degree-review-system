@@ -234,3 +234,14 @@ def test_percentage_units_bind_to_both_parts_of_an_uncertainty_pair():
     declaration = {'text': '均匀延伸率为5.0 ± 0.3 %', 'abstract_span_id': 'a1', 'number': '5.0 ± 0.3'}
     assert n._grounded_percentage_values(declaration, context, '%') == {'5', '0.3'}
     assert n._grounded_percentage_values(declaration, context, 'wt%') == set()
+
+
+def test_risk_analysis_counts_and_parenthesized_ratios_are_grounded():
+    text = ('识别68条偏差并用6×6风险矩阵完成37条场景的后果分级；'
+            '筛选七个高风险场景开展复核。风险削减比最高（1.69），风险增加比为4.35。')
+    rows, _ = n.numeric_candidates(text)
+    assert {(r['value'], r.get('unit')) for r in rows if r.get('role') != 'comparison_condition'} == {
+        ('68', '条'), ('37', '条'), ('7', '个'), ('1.69', None), ('4.35', None),
+    }
+    assert '7' in n.numeric_values('筛选七个高风险场景开展复核。')
+    assert not n.numeric_candidates('计划筛选七个高风险场景开展复核。沿用文献编号（1.69）。')[0]

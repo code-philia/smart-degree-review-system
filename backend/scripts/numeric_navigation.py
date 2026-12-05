@@ -239,7 +239,7 @@ def _attach_native_navigation(ir):
                 group.extend(next_row['lines'])
             if not _title_text(title):
                 continue
-            if len(number) == 1 and (size < body_size + 1 or y > page['height'] * .35):
+            if len(number) == 1 and size < body_size + 1:
                 continue
             heading_owners = list(dict.fromkeys(owners[l['id']] for l in group if l['id'] in owners))
             # Preserve the original semantic title Section ID where possible;
@@ -252,7 +252,20 @@ def _attach_native_navigation(ir):
             candidates.append({'section_id': sid, 'level': len(number), 'number': number,
                                'title': text, 'outline_title': text, 'parent_id': None,
                                'page': pnum, 'y': y, 'heading_node_id': semantic,
+                               'below_chapter_band': len(number) == 1 and y > height * .35,
                                'heading_node_ids': heading_owners, 'heading_line_ids': [l['id'] for l in group]})
+    first_early_root = next((c['page'] for c in candidates if c['number'] == (1,) and not c['below_chapter_band']), None)
+    toc_start = next((page for page in toc_pages if first_early_root and page < first_early_root), None)
+    toc_roots = set()
+    if toc_start is not None:
+        for row in toc_lines:
+            if toc_start <= row['page'] < first_early_root:
+                title = _LEADER.split(row['text'], maxsplit=1)[0]
+                parsed = _numbered(title)
+                if parsed and len(parsed[0]) == 1 and _title_text(parsed[1]):
+                    toc_roots.add((parsed[0], title_key(title)))
+    candidates = [c for c in candidates if not c.pop('below_chapter_band')
+                  or (c['number'], title_key(c['title'])) in toc_roots]
     by_number = defaultdict(list)
     for item in candidates:
         by_number[item['number']].append(item)
