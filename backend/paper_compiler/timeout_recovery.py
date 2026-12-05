@@ -1,4 +1,4 @@
-"""Bounded timeout recovery; every retry still uses the caller's quota/billing path."""
+"""Bounded semantic recovery; every retry uses the caller's quota and billing path."""
 from contextvars import ContextVar
 import re
 import time
@@ -98,6 +98,21 @@ def sentence_windows(text):
     return [(0,cut),(right,len(text))]
 
 
+def _output_windows(text):
+    windows = sentence_windows(text)
+    if windows and all(end-start <= len(text)*.8 for start, end in windows):
+        return windows
+    # In a long sentence the token limit can be reached without an available
+    # sentence boundary. Prefer a clause break and retain local quote context.
+    if len(text) <= 144:
+        return []
+    middle = len(text)//2
+    boundaries = [match.end() for match in re.finditer(r'[，、：,:\n]', text)
+                  if len(text)//3 <= match.end() <= 2*len(text)//3]
+    cut = min(boundaries, key=lambda position: abs(position-middle), default=middle)
+    return [(0, cut), (cut-min(72,cut//2), len(text))]
+
+
 def _add_usage(total, usage):
     for key in total:
         value=(usage or {}).get(key,0)
@@ -105,7 +120,7 @@ def _add_usage(total, usage):
 
 
 def recover_typo_chunk(text, ask):
-    """Split only a discovery input that exhausted its bounded timeout retry.
+    """Split a discovery input after timeout retries or output expansion are exhausted.
 
     Children are not recursively split. Candidate offsets remain relative to
     the original chunk; a failed child cannot turn the other child's coverage
@@ -116,12 +131,13 @@ def recover_typo_chunk(text, ask):
         return payload,usage,None,False
     except Exception as error:
         partial=getattr(error,'partial_typo_result',None)
-        if not isinstance(error,ReadTimeoutExhausted):
+        truncated = getattr(error, 'output_truncated', False)
+        if not truncated and not isinstance(error,ReadTimeoutExhausted):
             if partial is None:raise
             total={'input_tokens':0,'output_tokens':0}
             _add_usage(total,getattr(error,'known_model_usage',{}))
             return partial,total,error,False
-        windows=sentence_windows(text)
+        windows = _output_windows(text) if truncated else sentence_windows(text)
         total={'input_tokens':0,'output_tokens':0}
         _add_usage(total,getattr(error,'known_model_usage',{}))
         if not windows:
@@ -145,4 +161,4 @@ def recover_typo_chunk(text, ask):
                          '_recovery_owned_span':(0 if position==0 else windows[0][1],end)}
                         for row in merge_typo_discoveries(getattr(error,'partial_typo_result',None))['errors'])
             failure=failure or error
-    return {'errors':rows},total,failure,True
+    return {'errors':rows},total,failure,'output_limit' if truncated else 'read_timeout'

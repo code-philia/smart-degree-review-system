@@ -444,6 +444,9 @@ _NATIVE_REPORTED_SECTION_METRICS = (
      re.compile(r'\d+(?:\.\d+)?\s*[%％]')),
 )
 _REPORTED_SECTION_ASSUMPTION = re.compile(r'产品说明书|产品规格|^\s*(?:假设|预计|预期|要求|目标|计划)|(?:须|应当|设计目标)\s*(?:为|达到)', re.I)
+_NATIVE_HISTORICAL_RATE_HEADING = re.compile(
+    r'\d+(?:\.\d+)+[.、]?(?:项目)?(?P<metric>[\u3400-\u9fff]{1,24}?(?:率|比例|占比))'
+    r'(?:与|和|同)历史[\u3400-\u9fff]{0,16}(?:对比|比较)')
 
 
 def _native_reported_section_reading(title, sentence):
@@ -455,6 +458,26 @@ def _native_reported_section_reading(title, sentence):
         if topic.search(title) and (label := metric.search(sentence)) and reading.search(sentence):
             return label[0]
     return None
+
+
+def _native_historical_rate_comparison(metric, previous, sentence):
+    previous, sentence = normalized(previous), normalized(sentence)
+    if any(_HYPOTHETICAL_RESULT.match(text) or _BACKGROUND_ATTRIBUTION.search(text)
+           or _REPORTED_SECTION_ASSUMPTION.search(text) for text in (previous, sentence)):
+        return None
+    label = re.escape(metric)
+    rate = rf'{_NUMBER.pattern}[%％]'
+    if not re.search(rf'历史[^，,]{{0,22}}?{label}.{{0,60}}?(?:平均(?:值|水平)?|均值)(?:约)?为{rate}', previous):
+        return None
+    actual = re.search(
+        rf'本(?:项目|案例|研究|系统|方案|次|组)的?{label}(?:为|达到|约为){rate}[，,]', sentence)
+    if not actual:
+        return None
+    comparison = re.search(
+        rf'(?:比|较|与|相对)历史[^，,]{{0,20}}?(?:平均(?:水平|值)?|均值)(?:相比)?'
+        rf'(?:更)?(?:低|高|降低|提高|增加|减少|上升|下降)(?:了)?{_NUMBER.pattern}(?:个)?百分点',
+        sentence[actual.end():])
+    return comparison[0] if comparison else None
 
 
 def _native_optical_table_support(model, section_id, blocks):
@@ -512,6 +535,7 @@ def experimental_support(model, section_id):
     within_effect_observations = _within_native_results(model, section_id, _NATIVE_EFFECT_OBSERVATION_HEADING,
                                                         include_section=True)
     native_heading = _has_native_heading(model, model['sections'][section_id])
+    historical_rate = _NATIVE_HISTORICAL_RATE_HEADING.fullmatch(normalized(title)) if native_heading else None
     cost_comparison = (native_heading and re.search(r'库存成本变化分析', title)
                        and _within_native_results(model, section_id, _NATIVE_COST_COMPARISON_HEADING))
     baseline = re.compile(
@@ -530,6 +554,11 @@ def experimental_support(model, section_id):
             if local_native and (reading := _native_reported_section_reading(title, sentence)):
                 return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
                          'page': block['page'], 'matched_signal': reading}]
+            if (local_native and historical_rate and index
+                    and (comparison := _native_historical_rate_comparison(
+                        historical_rate['metric'], sentences[index - 1], sentence))):
+                return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                         'page': block['page'], 'matched_signal': comparison}]
             if (local_native and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())
                     and not _BACKGROUND_ATTRIBUTION.search(sentence)
                     and (comparison := baseline.search(re.sub(r'\s+', '', sentence)))):

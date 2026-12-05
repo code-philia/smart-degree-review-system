@@ -335,6 +335,7 @@ def request_json(messages: list[dict[str, str]], *, observer=None, response_cont
     except ValueError as error:
         if truncated:
             error.args=('模型输出达到上限，检测未完成',)
+            error.output_truncated = True
         # A malformed discovery answer is not a clean chunk. Retry only its
         # format once; every HTTP attempt still passes the queue and billing.
         expand=truncated and output_limit<8192
@@ -1195,6 +1196,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
     failure = None
     completed_chunks = 0
     failed_chunks=[];split_chunks=[]
+    output_split_chunks = []
     coverage_limited = False
     def discover(chunk):
         return recover_typo_chunk(_typo_discovery_text(chunk), lambda text: _request_typo_json(
@@ -1214,7 +1216,8 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
             seen_chunk_spans = set()
             try:
                 payload, usage, discovery_failure, recovered = futures[index].result()
-                if recovered:split_chunks.append(index)
+                if recovered:
+                    (output_split_chunks if recovered == 'output_limit' else split_chunks).append(index)
                 if discovery_failure is not None:
                     chunk_failed=True
                     failure=failure or (str(discovery_failure)[:300] or type(discovery_failure).__name__)
@@ -1439,6 +1442,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
             "params": {"chunk_count": len(chunks), "chunk_size": 1200,
                        'completed_chunk_count':completed_chunks,'failed_chunk_indices':failed_chunks,
                        'timeout_split_chunk_indices':split_chunks,
+                       **({'output_split_chunk_indices':output_split_chunks} if output_split_chunks else {}),
                        **({'native_text_scope':scope} if scope is not None else {}),
                        **({'incomplete_coverage': {'stage': 'typo-highlight',
                                                    'completed': completed_chunks, 'total': len(chunks)}}
