@@ -259,11 +259,20 @@ def _bibliography_heading(page_lines: list[Line]) -> Line | None:
     if not any(len(line.text) <= 80 and re.search(r'[参參]|references|bibliography', line.text, re.I)
                for line in page_lines):
         return None
+    # Some PDFs simulate boldface by painting the same text at tiny offsets.
+    # Keep the original source line and collapse only near-identical boxes.
+    lines_by_text = defaultdict(list)
+    distinct = []
+    for line in page_lines:
+        previous = lines_by_text[line.text]
+        if not any(all(abs(a - b) <= 1 for a, b in zip(line.bbox, box)) for box in previous):
+            previous.append(line.bbox)
+            distinct.append(line)
     # A body table can store its "References" column title as a separate PDF line.
     # Compare the full visual row before treating that fragment as a section title.
-    for row in _visual_rows(page_lines):
+    for row in _visual_rows(distinct):
         if is_bibliography_heading(row.text):
-            return next(line for line in page_lines if line.bbox[0] == row.bbox[0]
+            return next(line for line in distinct if line.bbox[0] == row.bbox[0]
                         and row.bbox[1] <= line.bbox[1] <= line.bbox[3] <= row.bbox[3])
     return None
 

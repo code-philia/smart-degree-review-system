@@ -1,7 +1,7 @@
 """Six native-text checks over the shared Paper Model / Paper IR. No network."""
 import re
 from statistics import median
-from .structure import (abstract_sections, is_conclusion_heading, section_display_name,
+from .structure import (abstract_sections, is_conclusion_heading, is_contents_heading, section_display_name,
                         strip_duplicate_chapter_prefix, _contents_page)
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
@@ -428,7 +428,7 @@ def core_parts(ir, *, abstracts=None):
         '摘要': abstracts.get('摘要', {}).get('status') == 'complete',
         '英文摘要': profile != 'chinese-thesis' or abstracts.get('英文摘要', {}).get('status') == 'complete',
         '关键词': any(value['has_keywords'] for value in abstracts.values()) or any(re.match(r'^(?:关键词|关键字|keywords?)(?:[:：]|$)', text) for text in texts),
-        '目录': 'ToC' in kinds or any(t in {'目录', '目次', 'contents', 'tableofcontents'} for t in texts),
+        '目录': 'ToC' in kinds or any(is_contents_heading(text) for _, _, text, _ in visual_rows),
         '引言': any(_INTRO.fullmatch(text) for text in headings),
         '主体': any(node['kind'] == 'Section' and node['attrs'].get('level', 1) == 1 and
                     any(child['kind'] == 'Heading' and any(body_start <= (_source(span) or {}).get('page_index', -1) < body_end for span in child['provenance']) and not _INTRO.fullmatch(chapter_title(child['text'])) and

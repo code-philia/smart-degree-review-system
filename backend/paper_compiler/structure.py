@@ -40,6 +40,11 @@ def is_conclusion_heading(text):
     return bool(_CONCLUSION.fullmatch(title))
 
 
+def is_contents_heading(text):
+    title = re.sub(r'\s+', '', unicodedata.normalize('NFKC', text)).casefold()
+    return title in {'目录', '目次', 'contents', 'tableofcontents'}
+
+
 def is_bibliography_heading(text):
     title = re.sub(r'\s+', '', unnumbered_section_title(text)).removesuffix(':')
     return bool(_BIBLIOGRAPHY_TITLE.fullmatch(title))
@@ -158,8 +163,7 @@ def _grammar_rows(pages):
             if not ((key and key[0] == 'chapter')
                     or _INTRO.fullmatch(heading) or _BODY.fullmatch(heading) or is_conclusion_heading(row['text'])
                     or is_bibliography_heading(row['text'])
-                    or text in {'摘要', '中文摘要', '英文摘要', 'abstract', '目录', '目次',
-                                'contents', 'tableofcontents'}):
+                    or is_contents_heading(text) or text in {'摘要', '中文摘要', '英文摘要', 'abstract'}):
                 continue
             matches = groups.setdefault(text, [])
             group = next((group for group in matches
@@ -185,8 +189,7 @@ def _contents_page(page):
     examine fragments sharing a physical baseline.
     """
     rows = _rows(page, with_source=True)
-    if any(re.sub(r'\s+', '', row['text']).lower() in
-           {'目录', '目次', 'contents', 'tableofcontents'} for row in rows):
+    if any(is_contents_heading(row['text']) for row in rows):
         return True
     if not any(_LEADER.search(row['text']) for row in rows):
         return False

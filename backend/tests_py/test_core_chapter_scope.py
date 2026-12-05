@@ -4,8 +4,34 @@ import pymupdf
 import pytest
 
 from fast_local_detector import load_ir
+from paper_compiler import frontend
 from paper_compiler.local_checks import detect_ir
 from test_paper_structure_compilation import thesis
+
+
+@pytest.mark.parametrize('heading', ['⽬', '章'])
+def test_split_contents_title_uses_its_visible_chinese_glyphs(tmp_path, monkeypatch, heading):
+    pdf = tmp_path / 'split-contents.pdf'
+    with pymupdf.open(thesis(tmp_path, missing='目录')) as doc:
+        toc = doc.new_page(pno=4)
+        toc.insert_text((265, 120), '目', fontname='china-s', fontsize=16)
+        toc.insert_text((311, 120), '录', fontname='china-s', fontsize=16)
+        doc.save(pdf)
+
+    observe = frontend._observe
+
+    def observe_compatibility_glyph(path):
+        pages = observe(path)
+        # PyMuPDF's built-in test font maps both glyphs to 目 on extraction.
+        first, second = pages[4]['lines']
+        assert (first['text'], second['text']) == ('目', '录')
+        first['text'] = heading
+        return pages
+
+    monkeypatch.setattr(frontend, '_observe', observe_compatibility_glyph)
+    ir = load_ir(pdf, allow_incomplete_structure=True)
+    findings = {item['token'] for item in detect_ir(ir, [34])['34']['findings']}
+    assert ('目录' not in findings) is (heading == '⽬')
 
 
 def test_small_organization_diagram_label_does_not_end_the_body(tmp_path):

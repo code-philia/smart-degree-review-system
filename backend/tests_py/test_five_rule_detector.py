@@ -11,6 +11,25 @@ def line(page, text, y=100, x0=60):
 
 
 class FiveRuleDetectorTests(unittest.TestCase):
+    def test_numbered_bibliography_title_with_bold_overprints(self):
+        body = [line(1, '第1章 绪论'), line(1, '已有研究见文献[1]及文献[9]。', 140)]
+        references = [line(2, '[1] Chen. First published work. 2023.', 154),
+                      line(2, '[2] Wu. Second published work. 2025.', 178)]
+        for overprinted in (True, False):
+            with self.subTest(overprinted=overprinted):
+                offsets = (0, -.2, .2) if overprinted else (0, -100, 100)
+                headings = [Line(2, '参考⽂献', (265 + dx, 98, 329 + dx, 120), 600, 800)
+                            for dx in offsets]
+                result = detect_lines(body + headings + references, [22, 24])
+                if overprinted:
+                    self.assertEqual(result['22']['status'], 'completed')
+                    self.assertEqual([item['token'] for item in result['22']['findings']], ['9'])
+                    self.assertEqual(result['24']['status'], 'completed')
+                    self.assertEqual([item['token'] for item in result['24']['findings']], ['2'])
+                else:
+                    self.assertEqual(result['22']['status'], 'unsupported')
+                    self.assertEqual(result['24']['status'], 'unsupported')
+
     def test_rule_6_finds_three_consecutive_copied_abstract_lines(self):
         copied = [
             '随着移动网络和云计算技术快速发展各种设备可以在移动网络下互联',
