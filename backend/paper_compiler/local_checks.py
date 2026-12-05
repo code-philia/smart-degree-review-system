@@ -583,6 +583,45 @@ def _native_math_terminal_glyph(source, offset, page, equation_number, relation)
     return False
 
 
+_CASE_VALUE = r'[+−-]?\d+(?:\.\d+)?\s*[,;，；]'
+_CASE_OPEN_VALUE = re.compile(r'[{｛⎧⎨]\s*' + _CASE_VALUE)
+_CASE_BRANCH_VALUE = re.compile(_CASE_VALUE)
+
+
+def _multiline_case_terminal(box, block, lines, width, equation_number, relation):
+    """Require a braced group, aligned branch columns and an adjacent equation."""
+    height = box[3] - box[1]
+    block_lines = [row for row in lines if row[4] == block]
+
+    def midpoint(rect):
+        return (rect[1] + rect[3]) / 2
+
+    def same_row(first, second):
+        return min(first[3], second[3]) - max(first[1], second[1]) >= height * .4
+
+    lower_values = [rect for rect, text, *_ in block_lines
+                    if _CASE_BRANCH_VALUE.fullmatch(text) and same_row(rect, box)
+                    and 0 <= box[0] - rect[2] <= 3 * height]
+    for lower in lower_values:
+        for upper, text, *_ in block_lines:
+            if (not _CASE_OPEN_VALUE.fullmatch(text) or abs(upper[2] - lower[2]) > height
+                    or not .6 * height <= midpoint(lower) - midpoint(upper) <= 5 * height):
+                continue
+            if not any(same_row(rect, upper) and abs(rect[0] - box[0]) <= height
+                       and rect[0] >= upper[2] and re.search(r'[\u3400-\u9fff]', text)
+                       for rect, text, *_ in block_lines):
+                continue
+            low, high = midpoint(upper) - height / 2, midpoint(lower) + height / 2
+            if not any(rect[0] >= max(box[2], width * .72) and low <= midpoint(rect) <= high
+                       and equation_number.fullmatch(text) for rect, text, *_ in block_lines):
+                continue
+            if any(0 <= upper[0] - rect[2] <= 2 * height and low <= midpoint(rect) <= high
+                   and relation.search(text) and not re.search(r'[\u3400-\u9fff]', text)
+                   for rect, text, *_ in lines):
+                return True
+    return False
+
+
 def _display_math_periods(ir):
     """Only proven native display-math terminal dots, never whole paragraphs."""
     pages = {p['page_index']: p for p in ir['layout']['pages']}
@@ -644,6 +683,10 @@ def _display_math_periods(ir):
                 result.add((node_id, dot))
                 continue
             if tags and condition and branch and left_relation:
+                result.add((node_id, dot))
+                continue
+            if (re.search(r'[\u3400-\u9fff]', text) and box[0] >= width * .25
+                    and _multiline_case_terminal(box, block, lines, width, equation_number, relation)):
                 result.add((node_id, dot))
                 continue
             # A numbered optimization can split the objective and a short

@@ -145,6 +145,29 @@ class DisplayMathPeriodScopeTests(unittest.TestCase):
         ])
         self.assertEqual(findings(ir), [])
 
+    def test_multiline_piecewise_formula_keeps_terminal_period_in_its_last_branch(self):
+        ir = native_ir([
+            ('𝑎𝑖𝑗=', [173, 590, 197, 603], 22),
+            ('{1,', [201, 573, 216, 595], 23),
+            ('活动甲需要使用活动乙输出的信息,', [231, 582, 415, 596], 23),
+            ('0,', [207, 597, 216, 610], 23),
+            ('不存在经过证据确认的该项信息依赖.', [226, 596, 421, 609], 23),
+            ('(3-3)', [492, 590, 516, 602], 23),
+            ('下一段正文确实用了英文句号.', [103, 618, 296, 632], 24),
+        ])
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [618])
+
+    def test_unrelated_paragraph_cannot_borrow_multiline_case_structure(self):
+        ir = native_ir([
+            ('𝑎𝑖𝑗=', [173, 590, 197, 603], 22),
+            ('{1,', [201, 573, 216, 595], 23),
+            ('活动甲需要使用活动乙输出的信息,', [231, 582, 415, 596], 23),
+            ('0,', [207, 597, 216, 610], 23),
+            ('不存在经过证据确认的该项信息依赖.', [226, 596, 421, 609], 24),
+            ('(3-3)', [492, 590, 516, 602], 23),
+        ])
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [596])
+
     def test_numbered_optimization_annotation_terminal_dot_is_formula(self):
         ir = native_ir([
             ('max', [143, 270, 164, 282], 3),
