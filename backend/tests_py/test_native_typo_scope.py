@@ -1,11 +1,13 @@
 """Native PDF provenance gates typo input; these fixtures never perform OCR."""
 from copy import deepcopy
+from io import BytesIO
 import socket
 import subprocess
 import urllib.request
 
 import pymupdf
 import pytest
+from PIL import Image, ImageDraw
 
 from native_typo_scope import filter_native_typo_ir
 from paper_compiler.frontend import _build_source_tree, _observe
@@ -81,6 +83,51 @@ def test_native_body_with_a_large_diagram_retains_its_real_typo(tmp_path):
     assert "系统尚未完成布署" in result
     assert audit["eligible_pages"] == [1]
     assert audit["scanned_pages"] == []
+
+
+def faint_background():
+    color = Image.new("RGB", (90, 120), "black")
+    mask = Image.new("L", color.size)
+    ImageDraw.Draw(mask).line((10, 100, 80, 20), fill=25, width=3)
+    buffers = [BytesIO(), BytesIO()]
+    for bitmap, buffer in zip((color, mask), buffers):
+        bitmap.save(buffer, format="PNG")
+    return tuple(buffer.getvalue() for buffer in buffers)
+
+
+def test_repeated_translucent_background_keeps_only_visible_native_prose(tmp_path):
+    color, mask = faint_background()
+    with pymupdf.open() as document:
+        first = document.new_page(width=600, height=800)
+        xref = first.insert_image(first.rect, stream=color, mask=mask)
+        first.insert_text((60, 80), "Chapter 1 Introduction", fontsize=18)
+        text(first, "正文仍须检查布署用字。")
+        text(first, "底图上的隐藏文字。", y=180, render_mode=3)
+        first.insert_image((40, 260, 550, 650), stream=raster(), keep_proportion=False)
+        text(first, "图片内的文字仍须跳过。", y=330)
+        second = document.new_page(width=600, height=800)
+        second.insert_image(second.rect, xref=xref)
+        text(second, "下一页的原生正文。")
+        result, audit = run_scope(document, tmp_path)
+    assert "正文仍须检查布署用字" in result
+    assert "下一页的原生正文" in result
+    assert "隐藏文字" not in result and "图片内的文字" not in result
+    assert audit["eligible_pages"] == [1, 2]
+    assert audit["scanned_pages"] == []
+
+
+def test_repeated_translucent_foreground_is_not_exempted(tmp_path):
+    color, mask = faint_background()
+    with pymupdf.open() as document:
+        xref = 0
+        for i in range(2):
+            page = body_page(document)
+            text(page, "前景图覆盖的正文。")
+            xref = (page.insert_image(page.rect, xref=xref) if xref else
+                    page.insert_image(page.rect, stream=color, mask=mask))
+        result, audit = run_scope(document, tmp_path)
+    assert "前景图覆盖" not in result
+    assert audit["scanned_pages"] == [1, 2]
 
 
 def test_adjacent_native_superscript_does_not_remove_a_body_line(tmp_path):

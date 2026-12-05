@@ -4,6 +4,8 @@ This module reads PDF drawing provenance only. It never renders/recognizes text,
 uses OCR, changes the compiler IR, or treats an existing PDF text layer as proof
 of native text. A raster union covering 80% of a page is conservatively a scan:
 the entire page is skipped even when it has a visible or invisible text overlay.
+A repeated full-page background with a verified faint soft mask does not count
+toward raster coverage when painted before the page's other content.
 On a mixed page, only visible native source lines outside every raster region
 are retained. Ordinary body text beside a raster figure remains eligible; text
 inside the figure is outside the supported scope. Unsupported/ambiguous source
@@ -124,7 +126,52 @@ def _line_status(page, text, box):
     return None
 
 
-def _observe_page(page):
+def _faint_soft_mask(document, image):
+    xref = image["xref"]
+    ref_type, ref = document.xref_get_key(xref, "SMask")
+    if ref_type != "xref" or document.xref_get_key(xref, "Mask")[0] != "null":
+        return False
+    mask_xref = int(ref.split()[0])
+    if (document.xref_get_key(mask_xref, "Decode")[0] != "null"
+            or document.xref_get_key(mask_xref, "BitsPerComponent")[1] != "8"):
+        return False
+    # Validate dimensions before decoding. An unknown or opaque mask keeps the
+    # original conservative image scope.
+    size = image["width"], image["height"]
+    if size[0] * size[1] > 4_000_000 or any(
+            document.xref_get_key(mask_xref, key) != ("int", str(value))
+            for key, value in zip(("Width", "Height"), size)):
+        return False
+    try:
+        mask = pymupdf.Pixmap(document, mask_xref)
+        return (mask.n == 1 and not mask.alpha and (mask.width, mask.height) == size
+                and max(mask.samples) <= 25)
+    except (KeyError, OSError, RuntimeError, ValueError):
+        return False
+
+
+def _faint_background_box(page, images, image_pages, checked_masks):
+    if not images or pymupdf.Rect(images[0]).get_area() < .95 * page.rect.get_area():
+        return None
+    operations = page.get_bboxlog()
+    if not operations or operations[0][0] != "fill-image":
+        return None
+    first = tuple(pymupdf.Rect(operations[0][1]) & page.rect)
+    if images[0] != first or images.count(first) != 1:
+        return None
+    placements = page.get_image_info(xrefs=True)
+    if not placements or tuple(pymupdf.Rect(placements[0]["bbox"]) & page.rect) != first:
+        return None
+    image = placements[0]
+    xref = image["xref"]
+    if not xref or image_pages[xref] < 2:
+        return None
+    if xref not in checked_masks:
+        checked_masks[xref] = _faint_soft_mask(page.parent, image)
+    return first if checked_masks[xref] else None
+
+
+def _observe_page(page, image_pages, checked_masks):
     # Compiler provenance is explicitly unrotated; inspect in that same frame.
     page.set_rotation(0)
     width, height = float(page.rect.width), float(page.rect.height)
@@ -136,7 +183,10 @@ def _observe_page(page):
     # Image-info placements do not include active PDF/Form clipping. Reuse the
     # existing native SVG display-list reader; its conservative fallback keeps
     # unknown image regions. This is geometric parsing, never text recognition.
+    background = _faint_background_box(page, images, image_pages, checked_masks)
     images = list(visible_images(page, tuple(images)))
+    if background is not None and images.count(background) == 1:
+        images.remove(background)
     glyphs, dedup = [], set()
     for span in page.get_texttrace():
         visible = span.get("type") in (0, 1) and float(span.get("opacity", 0)) > 0
@@ -196,7 +246,9 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
         if not pdf:
             raise ValueError('native PDF source is unavailable')
         with pymupdf.open(pdf) as document:
-            pages = [_observe_page(page) for page in document]
+            image_pages = Counter(xref for page in document for xref in {row[0] for row in page.get_images()})
+            checked_masks = {}
+            pages = [_observe_page(page, image_pages, checked_masks) for page in document]
     except (OSError, RuntimeError, ValueError):
         pages = []
         source_status = "unavailable"
