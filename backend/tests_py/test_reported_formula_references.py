@@ -25,6 +25,22 @@ def test_full_width_display_equation_proves_its_number_without_promoting_prose()
     assert [finding['token'] for finding in result['findings']] == ['5-99']
 
 
+def test_standalone_arithmetic_with_a_chinese_label_proves_its_equation_number():
+    lines = [
+        line(1, '第1章 绪论', 40),
+        line(1, '(2-1)', 95, left=480),
+        line(2, '数值按式（3-1）计算。', 390),
+        line(2, '二期样本占比 = （25 + 75）/ 250 × 100% = 40% （3-1）', 425, left=130, right=520),
+        line(2, '按原始记录核查每组分子。', 457),
+        line(2, '另按式（3-2）、式（3-3）计算。', 478),
+        line(2, '当前口径的样本占比 = 40%（详见原记录）（3-2）', 500, left=130, right=520),
+        line(2, '口径列表占比 = 40%–50% （3-3）', 528, left=130, right=520),
+    ]
+    result = detect_lines(lines, [18])['18']
+    assert result['status'] == 'completed'
+    assert [finding['token'] for finding in result['findings']] == ['3-2', '3-3']
+
+
 @pytest.mark.parametrize('source', [
     '见 Li 与 Zhang[16] 的2017年作者稿第12–13页，式(24)–(26)',
     '所引文献第69–72页，式(29)–(30)',

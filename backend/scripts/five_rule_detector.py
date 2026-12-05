@@ -59,6 +59,10 @@ _FORMULA_MATH_SYNTAX = re.compile(
     r'[\u0300-\u036f∑∫√−×÷\U0001d400-\U0001d7ff]|(?:\b\d+|\))\s*[+*/-]\s*(?:\w|\()')
 _FORMULA_RATIO = re.compile(rf'[{_FORMULA_VARIABLE}\d)]\s*/\s*[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_PROSE = re.compile(r'[\u3400-\u9fff]|[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2}')
+_LABELLED_ARITHMETIC = re.compile(
+    r'[\u3400-\u9fff][\u3400-\u9fffA-Za-z0-9_ ]{0,31}\s*[=≈]\s*'
+    r'(?P<calculation>[0-9.\s()%+*/×÷^=≈−-]+)')
+_ARITHMETIC_OPERATION = re.compile(r'[\d)%]\s*(?:[+*/×÷^]|\s[-−]\s)\s*[\d(]')
 _FORMULA_RELATION = '=≈≡'
 _FORMULA_LABEL_SPACES = '\u2000\u2001\u2002\u2003'
 _FORMULA_WRAP_OPERATORS = '+−-×*/⋅·'
@@ -474,17 +478,22 @@ def _rule_18(body: list[Line]) -> dict:
                          and _FORMULA_MATH_SYNTAX.search(expression))
         # Some typeset equations center the expression and its number together.
         # Require a narrow, centered line with an explicit mathematical expression.
-        centered_equation = (line.page_width * .25 < x0 < x1 < line.page_width * .75
-                             and abs((x0 + x1) / 2 - line.page_width / 2) <= line.page_width * .075
-                             and equation_expression
+        centered = (line.page_width * .25 < x0 < x1 < line.page_width * .75
+                    and abs((x0 + x1) / 2 - line.page_width / 2) <= line.page_width * .075)
+        centered_equation = (centered and equation_expression
                              and (_FORMULA_MATH_SYNTAX.search(expression) or _FORMULA_RATIO.search(expression)))
+        # A named metric can be the entire left side of an arithmetic display.
+        # Require an indented or centered line and a calculation with no trailing prose.
+        labelled_arithmetic = ((centered or (x0 > line.page_width * .2 and x1 > line.page_width * .8))
+                               and (labelled := _LABELLED_ARITHMETIC.fullmatch(normalize('NFKC', expression)))
+                               and _ARITHMETIC_OPERATION.search(labelled['calculation']))
         # A wide typographic gap identifies a tag even on a short continuation fragment.
         separated_tag = (prefix.rstrip(' \t').endswith(tuple(_FORMULA_LABEL_SPACES))
                          and x0 > line.page_width * .15
                          and not _FORMULA_PROSE.search(expression)
                          and _FORMULA_MATH_SYNTAX.search(expression))
         label_start = len(line.text) - len(line.text.lstrip()) + trailing.start()
-        if (centered_equation or wide_equation or (formula_like and x1 > line.page_width * .7)
+        if (centered_equation or wide_equation or labelled_arithmetic or (formula_like and x1 > line.page_width * .7)
                 or separated_tag or _native_numbered_formula(line, label_start, by_page[line.page])):
             displayed.add(_formula_key(trailing.group(1)))
         elif index and _wrapped_display_equation(body[index - 1], line, label_start):
