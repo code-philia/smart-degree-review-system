@@ -56,10 +56,6 @@ def is_conclusion_heading(text):
     return bool(_CONCLUSION.fullmatch(title))
 
 
-def is_introduction_heading(text):
-    return bool(_INTRO.fullmatch(unnumbered_section_title(text)))
-
-
 def is_contents_heading(text):
     title = re.sub(r'\s+', '', unicodedata.normalize('NFKC', text)).casefold()
     return title in {'目录', '目次', 'contents', 'tableofcontents'}
@@ -89,9 +85,9 @@ def _standalone_reference_heading(row, rows):
 
 def section_display_name(name, profile):
     """Keep internal grammar keys stable while naming abstract languages clearly."""
-    if name == '英文摘要' or (name == '摘要' and profile == 'english-thesis'):
+    if name == '英文摘要':
         return '英文摘要（Abstract）'
-    if name == '摘要' and profile == 'chinese-thesis':
+    if name == '摘要' and profile in {'chinese-thesis', 'english-thesis'}:
         return '中文摘要'
     return name
 
@@ -353,7 +349,7 @@ def abstract_sections(pages, profile):
             current = None
             scope += 1
             continue
-        if (profile == 'chinese-thesis' and current and page.get('images')
+        if (profile != 'research-article' and current and page.get('images')
                 and current.get('keyword_page_index') == index - 1
                 and current['keyword_language'] == 'zh'
                 and _abstract_statuses([current], profile).get('摘要', {}).get('status') == 'complete'):
@@ -451,7 +447,7 @@ def _abstract_statuses(sections, profile, recovered_image_abstract=None):
         han = len(re.findall(r'[\u3400-\u9fff]', prose))
         words = len(re.findall(r'\b[A-Za-z]+\b', prose))
         english = section['label'] in {'英文摘要', 'abstract'} or (words > 0 and words > han * 2)
-        name = '英文摘要' if english and profile == 'chinese-thesis' else '摘要'
+        name = '英文摘要' if english and profile != 'research-article' else '摘要'
         issues = []
         if not re.search(r'[\u3400-\u9fff]|[A-Za-z]', prose):
             issues.append('未识别到摘要正文')
@@ -643,14 +639,13 @@ def assess_structure(pages, identity):
     chinese = len(re.findall(r'[\u3400-\u9fff]', joined)) > len(re.findall(r'[A-Za-z]+', joined))
     profile = ('chinese-thesis' if chinese else 'english-thesis') if is_thesis else 'research-article'
     abstracts = abstract_sections(pages, profile)
-    chinese_abstract = '摘要' in abstracts
-    english_abstract = '英文摘要' in abstracts if profile == 'chinese-thesis' else chinese_abstract
+    primary_abstract = '摘要' in abstracts
+    english_abstract = '英文摘要' in abstracts if is_thesis else primary_abstract
     keywords = keywords or any(value['has_keywords'] for value in abstracts.values())
-    observed = {'摘要': chinese_abstract if profile == 'chinese-thesis' else chinese_abstract or english_abstract,
+    observed = {'摘要': primary_abstract,
                 '英文摘要': english_abstract, '关键词': keywords, '目录': bool(contents_pages),
                 '引言': bool(intro), '主体': body, '结论': bool(conclusion), '参考文献': bool(references)}
-    required = (['摘要', '英文摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'] if profile == 'chinese-thesis' else
-                ['摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'] if profile == 'english-thesis' else
+    required = (['摘要', '英文摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'] if is_thesis else
                 ['摘要', '引言', '主体', '结论', '参考文献'])
     missing = [name for name in required if not observed[name]]
     incomplete = [name for name in required if abstracts.get(name, {}).get('status') == 'incomplete']

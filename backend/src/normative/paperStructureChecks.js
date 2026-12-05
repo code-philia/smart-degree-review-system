@@ -2,8 +2,8 @@ const { summarizeRuleRuns } = require('./localFiveRulePaperLintService');
 
 const CORE_RULE_ID = 'required_section_completeness_check';
 function sectionName(name, profile) {
-  if (name === '英文摘要' || name === '摘要' && profile === 'english-thesis') return '英文摘要（Abstract）';
-  return name === '摘要' && profile === 'chinese-thesis' ? '中文摘要' : name;
+  if (name === '英文摘要') return '英文摘要（Abstract）';
+  return name === '摘要' && ['chinese-thesis', 'english-thesis'].includes(profile) ? '中文摘要' : name;
 }
 
 function dedupeCorePrerequisites(ruleRuns, selectedRuleIds) {
@@ -70,10 +70,12 @@ function unavailableRuleRuns(admission, selectedRuleIds) {
   const s = admission.structure;
   const issue = name => s.missing_sections.includes(name) ? `缺少${sectionName(name, s.profile)}`
     : s.incomplete_sections.includes(name) ? `${sectionName(name, s.profile)}不完整` : null;
-  const keywordIssue = issue('摘要') || (s.abstract_sections?.['摘要']?.has_keywords === false
-    || s.missing_sections.includes('关键词') ? `未识别到${sectionName('摘要', s.profile)}中的非空关键词` : null);
-  const abstracts = ['摘要', ...(s.profile === 'chinese-thesis' ? ['英文摘要'] : [])];
+  const primaryAbstract = s.profile === 'english-thesis' ? '英文摘要' : '摘要';
+  const keywordIssue = issue(primaryAbstract) || (s.abstract_sections?.[primaryAbstract]?.has_keywords === false
+    || s.missing_sections.includes('关键词') ? `未识别到${sectionName(primaryAbstract, s.profile)}中的非空关键词` : null);
+  const abstracts = s.required_sections.filter(name => name === '摘要' || name === '英文摘要');
   const pairIssue = abstracts.map(issue).find(Boolean);
+  const objectAbstracts = s.profile === 'english-thesis' ? [primaryAbstract] : abstracts;
   const keywordsIssue = pairIssue || abstracts.map(name => s.abstract_sections?.[name]?.has_keywords === false
     ? `未识别到${sectionName(name, s.profile)}中的非空关键词` : null).find(Boolean);
   const requirements = {
@@ -85,11 +87,11 @@ function unavailableRuleRuns(admission, selectedRuleIds) {
     sjtu_rule_32: [issue('参考文献'), '外部文献存在性', ['参考文献']],
     reference_verification_check: [issue('参考文献'), '引用文献是否不存在', ['参考文献']],
     sjtu_rule_33: [issue('参考文献'), '引用文献完整性', ['参考文献']],
-    keyword_count_check: [keywordIssue, '该摘要的关键词数量', ['摘要', '关键词']],
-    abstract_object_number_check: [pairIssue, '完整摘要中的图表公式文献编号', abstracts],
+    keyword_count_check: [keywordIssue, '该摘要的关键词数量', [primaryAbstract, '关键词']],
+    abstract_object_number_check: [objectAbstracts.map(issue).find(Boolean), '完整摘要中的图表公式文献编号', objectAbstracts],
     bilingual_abstract_consistency_check: [pairIssue, '中英文摘要内容一致性', abstracts],
     bilingual_keywords_correspondence_check: [keywordsIssue, '中英文关键词语义对应', [...abstracts, '关键词']],
-    abstract_numeric_consistency_check: [issue('摘要') || issue('主体'), '摘要数值声明与正文实验结果一致性', ['摘要', '主体']],
+    abstract_numeric_consistency_check: [issue(primaryAbstract) || issue('主体'), '摘要数值声明与正文实验结果一致性', [primaryAbstract, '主体']],
     typo_detection_check: [issue('主体'), '正文错别字', ['主体']],
     chapter_new_page_check: [issue('主体'), '章标题另起页', ['主体']],
   };
@@ -108,4 +110,4 @@ function unavailableRuleRuns(admission, selectedRuleIds) {
   });
 }
 
-module.exports = { CORE_RULE_ID, coreStructureRun, mergeCoreRuns, attachCoreStructure, unavailableRuleRuns, dedupeCorePrerequisites };
+module.exports = { CORE_RULE_ID, sectionName, coreStructureRun, mergeCoreRuns, attachCoreStructure, unavailableRuleRuns, dedupeCorePrerequisites };

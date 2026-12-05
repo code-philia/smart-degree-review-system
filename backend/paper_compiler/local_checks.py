@@ -426,7 +426,7 @@ def core_parts(ir, *, abstracts=None):
         '原创性声明': '原创性声明' in declarations,
         '使用授权说明': '使用授权说明' in declarations,
         '摘要': abstracts.get('摘要', {}).get('status') == 'complete',
-        '英文摘要': profile != 'chinese-thesis' or abstracts.get('英文摘要', {}).get('status') == 'complete',
+        '英文摘要': profile == 'research-article' or abstracts.get('英文摘要', {}).get('status') == 'complete',
         '关键词': any(value['has_keywords'] for value in abstracts.values()) or any(re.match(r'^(?:关键词|关键字|keywords?)(?:[:：]|$)', text) for text in texts),
         '目录': 'ToC' in kinds or any(is_contents_heading(text) for _, _, text, _ in visual_rows),
         '引言': any(_INTRO.fullmatch(text) for text in headings),

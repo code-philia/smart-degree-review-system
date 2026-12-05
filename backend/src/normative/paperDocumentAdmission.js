@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { runPaperLintProcess } = require('./paperLintProcess');
 const { summarizeRuleRuns } = require('./localFiveRulePaperLintService');
+const { sectionName } = require('./paperStructureChecks');
 const { documentCheckText, documentCheckTitle } = require('../../../shared/paper-lint-presentation.mjs');
 
 const DOCUMENT_CHECK_ID = 'document_type_check';
@@ -11,15 +12,13 @@ const THESIS_ONLY_MESSAGES = new Map([
   ['thesis_proposal_not_thesis', '系统只支持学位论文，不支持开题报告检测。'],
   ['research_article_not_thesis', '系统只支持学位论文，不支持会议期刊论文检测。'],
 ]);
-const REQUIRED_SECTIONS = {
-  'chinese-thesis': ['摘要', '英文摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'],
-  'english-thesis': ['摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'],
-};
+const THESIS_PROFILES = new Set(['chinese-thesis', 'english-thesis']);
+const REQUIRED_SECTIONS = ['摘要', '英文摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'];
 
 function hasCompiledStructureProof(result) {
   const structure = result.structure;
-  const required = REQUIRED_SECTIONS[structure?.profile];
-  if (result.compiled !== true || !required
+  const required = REQUIRED_SECTIONS;
+  if (result.compiled !== true || !THESIS_PROFILES.has(structure?.profile)
     || !Array.isArray(structure.required_sections)
     || structure.required_sections.length !== required.length
     || !required.every(name => structure.required_sections.includes(name))) return false;
@@ -86,8 +85,7 @@ function documentRejectionResult(assessment, selectedRuleIds) {
   const affectedSections = [...new Set([assessment.missing_sections, assessment.incomplete_sections]
     .flatMap(sections => Array.isArray(sections) ? sections : [])
     .filter(section => typeof section === 'string' && section.trim()))]
-    .map(section => section === '英文摘要' || (section === '摘要' && assessment.profile === 'english-thesis')
-      ? '英文摘要（Abstract）' : section === '摘要' && assessment.profile === 'chinese-thesis' ? '中文摘要' : section);
+    .map(section => sectionName(section, assessment.structure?.profile || assessment.profile));
   const message = documentCheckText(unsupportedDocumentMessage || (unsupportedLanguage ? '该论文不是中文或英文的学位论文' : structureError
     ? `${assessment.reason} Paper Model 编译失败，所有论文规则均未检测。`
     : compilationError ? 'Paper Model 编译校验未完成，所有论文规则均未检测。'

@@ -7,7 +7,7 @@ const { mergePaperLintResults } = require('../src/normative/reviewPilotPaperLint
 const required = ['摘要', '英文摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'];
 function assessment(missing = [], incomplete = [], profile = 'chinese-thesis') {
   return { status: 'accepted', stage: missing.length || incomplete.length ? 'partial' : 'complete',
-    structure: { profile, required_sections: profile === 'chinese-thesis' ? required : required.filter(x => x !== '英文摘要'),
+    structure: { profile, required_sections: required,
       missing_sections: missing, incomplete_sections: incomplete,
       observed_sections: Object.fromEntries(required.map(name => [name, !missing.includes(name)])),
       abstract_sections: Object.fromEntries(['摘要','英文摘要'].filter(x=>!missing.includes(x)).map(name=>[name,
@@ -57,10 +57,17 @@ it('marks only checks lacking their required evidence as unavailable', () => {
   expect(unavailableRuleRuns(assessment([], ['摘要']), ids)[0].message).toContain('关键词');
 });
 
-it('does not prescribe a Chinese abstract to an English thesis', () => {
+it('requires both abstracts for an English thesis and preserves independently runnable rules', () => {
   const valid = assessment([], [], 'english-thesis');
   expect(unavailableRuleRuns(valid, ['keyword_count_check'])).toEqual([]);
-  expect(coreStructureRun(assessment(['摘要'], [], 'english-thesis')).findings[0].message).toContain('英文摘要（Abstract）');
+  const missingChinese = assessment(['摘要'], [], 'english-thesis');
+  expect(coreStructureRun(missingChinese).findings[0].message).toContain('缺少中文摘要');
+  const bilingual = ['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check'];
+  const runs = unavailableRuleRuns(missingChinese, ['keyword_count_check', 'abstract_object_number_check',
+    'abstract_numeric_consistency_check', ...bilingual]);
+  expect(runs.map(run => run.rule_id)).toEqual(bilingual);
+  expect(runs.every(run => run.execution_status === 'unsupported' && run.message.includes('缺少中文摘要'))).toBe(true);
+  expect(coreStructureRun(assessment(['英文摘要'], [], 'english-thesis')).findings[0].message).toContain('缺少英文摘要（Abstract）');
 });
 
 it('provides a structured prerequisite for numeric execution-warning adapters', () => {

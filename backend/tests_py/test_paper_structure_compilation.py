@@ -322,6 +322,10 @@ def english_terminal_thesis(tmp_path, title, *, placement='chapter', split=False
     path = tmp_path / 'english-terminal-chapter.pdf'
     prose = 'We study a reproducible analysis method and evaluate its experimental results. ' * 14
     with pymupdf.open() as doc:
+        chinese = doc.new_page()
+        chinese.insert_text((50, 100), '中文摘要', fontsize=16, fontname='china-s')
+        chinese.insert_text((50, 150), '本文研究可复现的分析方法，并核对实验结果。', fontname='china-s')
+        chinese.insert_text((50, 205), '关键词：分析；实验；可复现性', fontname='china-s')
         for heading in ['Abstract', 'Contents', 'CHAPTER 1 Introduction', 'CHAPTER 2 Methods']:
             page = doc.new_page()
             page.insert_text((50, 100), heading, fontsize=16)

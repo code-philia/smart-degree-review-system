@@ -21,7 +21,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from paper_model_bilingual_rules import extract_bilingual_facts, has_single_english_abstract, _json_object
+from paper_model_bilingual_rules import extract_bilingual_facts, _json_object
 from pdf_evidence_locations import quote_rects as _quote_rects, quote_location, evidence_document
 from paper_compiler.frontend import build_paper
 from paper_compiler.campus_requests import campus_request
@@ -3087,10 +3087,6 @@ def _run_semantic_rule_impl(ir, facts, rule_id, run_id=None, on_chunk_complete=N
         return run_typo_rule_from_ir(ir, **options)
     if rule_id == NUMERIC_RULE:
         return run_numeric_consistency_rule(ir, run_id=run_id)
-    if rule_id in BILINGUAL_RULES and facts.get('single_english_abstract'):
-        return {'rule_run_id': f'run_{rule_id}', 'rule_id': rule_id, 'severity': 'warning',
-                'execution_status': 'completed', 'evidence_mode': 'native', 'outcome': 'not_applicable',
-                'message': None, 'findings': []}
     if rule_id == 'bilingual_abstract_consistency_check' and facts.get('chinese_abstract') and facts.get('english_abstract'):
         return _run_aligned_abstract(ir, facts)
     prompt = prompt_for(rule_id, facts)
@@ -3172,7 +3168,6 @@ def run(pdf: Path, rule_ids: list[str], run_id=None, on_rule_complete=None,
                      allow_incomplete_structure=allow_incomplete_structure)
     facts = extract_bilingual_facts(ir) if any(rule in BILINGUAL_RULES for rule in rule_ids) else {}
     if facts:
-        facts['single_english_abstract'] = has_single_english_abstract(ir, facts)
         from bilingual_terminology_context import retrieve_terminology_context
         facts['terminology_context'] = retrieve_terminology_context(ir, facts)
     with ThreadPoolExecutor(max_workers=4) as pool:

@@ -446,7 +446,7 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                                and not source_structure._LEADER.search(text))
             named_heading=bool(len(text)<70 and line['font_size']>=normal*1.22 and not re.search(r'[。.!?]$',text))
             source_position = page['page_index'], tuple(line['bbox'])
-            abstract_heading = (re.fullmatch(r'Abstract|摘要', text, re.I)
+            abstract_heading = (re.fullmatch(r'Abstract|(?:中文|英文)?摘要', text, re.I)
                                 or source_position in recovered_abstract_headings)
             if source_position in image_abstract_starts:
                 section_stack=[(1,add('Abstract',None,'front'))];mode='abstract';paragraph=None

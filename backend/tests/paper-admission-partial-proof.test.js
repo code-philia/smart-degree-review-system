@@ -33,6 +33,12 @@ it.each([
   expect(await assessPaperDocument('unused.pdf', buffer)).toEqual(payload);
 });
 
+it('accepts an English thesis with a required but missing Chinese abstract as partial', async () => {
+  payload = proof(['摘要']);
+  payload.structure.profile = 'english-thesis';
+  expect(await assessPaperDocument('unused.pdf', buffer)).toEqual(payload);
+});
+
 it.each([
   p => { p.compiled = false; },
   p => { p.sha256 = '0'.repeat(64); },

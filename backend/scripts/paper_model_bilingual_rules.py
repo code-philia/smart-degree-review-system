@@ -9,8 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paper_compiler.frontend import build_paper
 from paper_compiler.local_checks import keyword_row_fragments, keyword_row_text
-from paper_compiler.structure import (abstract_sections, english_chapter_prefix,
-                                     is_introduction_heading, _contents_page)
+from paper_compiler.structure import english_chapter_prefix
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _KEYWORD_LABEL = r"关键词|关键字|key\s*words?|index\s+terms"
@@ -44,32 +43,6 @@ def _join_wrapped_keyword_lines(parts: list[str], *, remove_wrap_hyphen: bool = 
 
 def load_paper_model(pdf_path: Path) -> dict[str, Any]:
     return build_paper(pdf_path, include_citations=False)
-
-
-def has_single_english_abstract(ir, facts):
-    """Require positive English evidence and readable front matter before skipping a comparison."""
-    structure = ir.get('metadata', {}).get('document_admission', {}).get('structure', {})
-    if (structure.get('profile') != 'english-thesis' or not facts.get('english_abstract')
-            or not facts.get('english_keywords') or facts.get('chinese_abstract') or facts.get('chinese_keywords')):
-        return False
-    pages = ir['layout']['pages']
-    abstract = facts.get('locations', {}).get('english_abstract') or {}
-    after_abstract = abstract.get('page_number')
-    if not after_abstract:
-        return False
-    body_index = next((index for index in range(after_abstract, len(pages))
-                       if any(is_introduction_heading(line['text']) for line in pages[index]['lines'])
-                       and not _contents_page(pages[index])), None)
-    if body_index is None:
-        return False
-    front = pages[:body_index]
-    for page in front:
-        # A scan or an unreadable native front-matter page could contain the counterpart.
-        if (not any(re.search(r'[A-Za-z\u3400-\u9fff]', line['text']) for line in page['lines'])
-                or any((x1-x0)*(y1-y0) > page['width']*page['height']*.5
-                       for x0, y0, x1, y1 in page.get('images', []))):
-            return False
-    return '摘要' not in abstract_sections(front, 'chinese-thesis')
 
 
 def _node_text(node: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str:
@@ -168,7 +141,7 @@ def extract_bilingual_facts(ir):
             previous_box = flat[previous_body][1].get("bbox")
             numbered = bool(box and previous_box and box[3] - box[1] >
                             (previous_box[3] - previous_box[1]) * 1.2)
-        return (value in {"目录", "目次", "contents", "tableofcontents", "摘要", "abstract"}
+        return (value in {"目录", "目次", "contents", "tableofcontents", "摘要", "中文摘要", "英文摘要", "abstract"}
                 or value in {'introduction','绪论','引言','references','bibliography','参考文献','acknowledgements','致谢'}
                 or metadata(text) or numbered
                 or bool(english_chapter_prefix(text) or re.match(r"^第[一二三四五六七八九十百\d]+章", text)))
@@ -352,7 +325,8 @@ def extract_bilingual_facts(ir):
     def heading_end(index, label):
         value = compact(text_at(index))
         end = index
-        if value != label:
+        aliases = {'摘要', '中文摘要'} if label == '摘要' else {'abstract', '英文摘要'}
+        if value not in aliases:
             if not (label == "摘要" and value == "摘" and index + 1 < len(flat)
                     and compact(text_at(index + 1)) == "要"
                     and flat[index + 1][0].get("page_index") == flat[index][0].get("page_index")):

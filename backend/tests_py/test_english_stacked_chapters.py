@@ -15,7 +15,8 @@ PROSE = 'We analyze a document processing method and compare its accuracy across
 
 
 def english_thesis(path: Path, *, visible_conclusion=True, chapter_separator=None,
-                   conclusion_title=None, chapter_numbers=(1, 2, 3), native_intro=True):
+                   conclusion_title=None, chapter_numbers=(1, 2, 3), native_intro=True,
+                   chinese_abstract=True, chinese_abstract_title='摘要'):
     with pymupdf.open() as doc:
         def text_page(heading):
             page = doc.new_page()
@@ -25,6 +26,11 @@ def english_thesis(path: Path, *, visible_conclusion=True, chapter_separator=Non
             return page
 
         text_page('A Thesis')
+        if chinese_abstract:
+            page = doc.new_page()
+            page.insert_text((56, 120), chinese_abstract_title, fontsize=16, fontname='china-s')
+            page.insert_text((56, 165), '本文比较不同样本中的文档处理方法，并验证识别准确率。', fontname='china-s')
+            page.insert_text((56, 205), '关键词：文档处理；准确率', fontname='china-s')
         abstract = text_page('Abstract')
         abstract.insert_text((56, 355), 'Keywords: processing; analysis', fontsize=10)
         toc = doc.new_page()
@@ -123,15 +129,22 @@ def test_roman_chapter_toc_entries_cannot_supply_missing_body_titles(tmp_path):
     assert {'引言', '结论'} <= {item['token'] for item in detect_ir(ir, [34])['34']['findings']}
 
 
-def test_single_english_abstract_skips_bilingual_rules_instead_of_reporting_failure(tmp_path):
-    pdf = english_thesis(tmp_path / 'single-abstract.pdf', chapter_separator=':')
-    result = run(pdf, sorted(BILINGUAL_RULES))
-    assert all(rule['execution_status'] == 'completed' and rule['outcome'] == 'not_applicable'
-               and not rule['findings'] for rule in result['rule_runs'])
+def test_english_thesis_requires_a_chinese_abstract(tmp_path):
+    pdf = english_thesis(tmp_path / 'single-abstract.pdf', chapter_separator=':', chinese_abstract=False)
+    ir = build_paper(pdf, include_citations=False, allow_incomplete_structure=True)
+    admission = ir['metadata']['document_admission']
+    assert admission['stage'] == 'partial' and admission['structure']['profile'] == 'english-thesis'
+    assert admission['structure']['missing_sections'] == ['摘要']
+    assert admission['structure']['abstract_sections']['英文摘要']['status'] == 'complete'
+    findings = detect_ir(ir, [34])['34']['findings']
+    assert any(item['message'].startswith('缺少中文摘要') for item in findings)
+    assert all('缺少英文摘要' not in item['message'] for item in findings)
+    result = run(pdf, sorted(BILINGUAL_RULES), allow_incomplete_structure=True)
+    assert all(rule['outcome'] == 'inconclusive' and not rule['findings'] for rule in result['rule_runs'])
 
 
 def test_scan_in_english_front_matter_does_not_prove_the_second_abstract_is_absent(tmp_path):
-    original = english_thesis(tmp_path / 'original.pdf', chapter_separator=':')
+    original = english_thesis(tmp_path / 'original.pdf', chapter_separator=':', chinese_abstract=False)
     scanned = tmp_path / 'possible-scanned-abstract.pdf'
     with pymupdf.open(original) as doc:
         page = doc.new_page(pno=2)
@@ -140,20 +153,13 @@ def test_scan_in_english_front_matter_does_not_prove_the_second_abstract_is_abse
         page.insert_image(page.rect, pixmap=raster)
         doc.save(scanned)
 
-    result = run(scanned, sorted(BILINGUAL_RULES))
+    result = run(scanned, sorted(BILINGUAL_RULES), allow_incomplete_structure=True)
     assert all(rule['outcome'] == 'inconclusive' for rule in result['rule_runs'])
 
 
-def test_english_thesis_with_two_abstracts_still_runs_both_comparisons(tmp_path, monkeypatch):
-    original = english_thesis(tmp_path / 'original.pdf', chapter_separator=':')
-    bilingual = tmp_path / 'both-abstracts.pdf'
-    with pymupdf.open(original) as doc:
-        page = doc.new_page(pno=1)
-        page.insert_text((56, 120), '摘要', fontsize=16, fontname='china-s')
-        page.insert_text((56, 165), '本文比较不同样本中的文档处理方法，并验证识别准确率。', fontname='china-s')
-        page.insert_text((56, 205), '关键词：文档处理；准确率', fontname='china-s')
-        doc.save(bilingual)
-
+@pytest.mark.parametrize('title', ['摘要', '中文摘要'])
+def test_english_thesis_with_two_abstracts_still_runs_both_comparisons(tmp_path, monkeypatch, title):
+    bilingual = english_thesis(tmp_path / 'both-abstracts.pdf', chapter_separator=':', chinese_abstract_title=title)
     compared = []
 
     def compare_keywords(prompt, facts):
