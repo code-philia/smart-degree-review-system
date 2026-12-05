@@ -592,16 +592,21 @@ def assess_structure(pages, identity):
                     or not 0 <= below[1] - box[3] <= size * 3
                     or not size * .7 <= subsection.get('font_size', 0) < size):
                 return None
-            return int(number[1]), box[0]
+            center_offset = (box[0] + box[2] - pages[index].get('width', 595)) / 2
+            return int(number[1]), box[0], center_offset
 
         opening = opening_chapter(*intro_source)
         if opening:
+            opening_number, opening_left, opening_center_offset = opening
             end = next((opening_chapter(*rows[order]) for order, _ in conclusion if order == body_end), None)
+            tolerance = intro_style[0]
+            # Centered titles have different left edges when their lengths differ.
             body = any(first_body < order < body_end and index > intro_source[0]
                        and not _INTRO.fullmatch(heading) and not is_conclusion_heading(text)
                        and len(heading) <= 80 and (peer := opening_chapter(index, text))
-                       and opening[0] < peer[0] and (not end or peer[0] < end[0])
-                       and abs(peer[1] - opening[1]) <= intro_style[0]
+                       and opening_number < peer[0] and (not end or peer[0] < end[0])
+                       and (abs(peer[1] - opening_left) <= tolerance
+                            or max(abs(peer[2]), abs(opening_center_offset)) <= tolerance)
                        for order, index, text, heading in headings)
     # A required section may not select its own grammar: deleting Contents must
     # never downgrade a thesis, and adding Contents must not upgrade an article.

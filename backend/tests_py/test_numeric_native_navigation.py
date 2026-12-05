@@ -499,3 +499,26 @@ def test_no_outline_recovers_spelled_english_chapters_and_ignores_running_number
     assert summary['parent_id'] == seasonal['parent_id'] == results['section_id']
     assert any('0.4 percentage' in block['text'] and block['section_id'] == seasonal['section_id']
                for block in model['blocks'])
+
+
+def test_native_numbered_headings_just_below_verified_running_header_are_body(monkeypatch):
+    rows = [
+        *chapters()[:3],
+        row(3, '学位论文 第二章 材料测试', x=70, y=44, size=10, font='SimSun'),
+        row(3, '第二章 基于多组试件的材料表面与力学性能', x=73, y=80, right=522),
+        row(3, '研究', x=280, y=111, right=315),
+        row(3, '2.1 测试条件', y=165, size=14),
+        row(4, '学位论文 第二章 材料测试', x=70, y=44, size=10, font='SimSun'),
+        row(4, '2.2 实验结果', y=74, size=12, font='SimHei'),
+        row(4, '实验显示平均强度为96 MPa。', y=118, size=12, font='SimSun'),
+    ]
+    ir = native_ir(monkeypatch, rows)
+    for item in ir['nodes']:
+        if item.get('text') == '学位论文 第二章 材料测试':
+            item['attrs']['role'] = 'running_header'
+    attach_navigation('unused.pdf', ir)
+    model = navigation_model(ir)
+    _, chapter, methods, experiment = model['sections'].values()
+    assert chapter['title'].endswith('性能 研究')
+    assert methods['parent_id'] == experiment['parent_id'] == chapter['section_id']
+    assert any('96 MPa' in block['text'] and block['section_id'] == experiment['section_id'] for block in model['blocks'])

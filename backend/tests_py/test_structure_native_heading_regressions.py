@@ -159,3 +159,33 @@ def test_split_bilingual_bibliography_title_still_supplies_reference_evidence():
     pages[-1]['lines'][:1] = [left, line('References', x=243)]
 
     assert assess_document_pages(pages)['structure']['observed_sections']['参考文献'] is True
+
+
+def thesis_with_centered_unnumbered_chapter_titles():
+    pages = thesis_with_unnumbered_chapter_titles()
+    for index, width in [(4, 34), (5, 174), (6, 82)]:
+        page = pages[index]
+        box = page['lines'][1]['bbox']
+        box[0], box[2] = (page['width'] - width) / 2, (page['width'] + width) / 2
+        page['lines'].insert(1, line("学位论文页眉", x=360, y=72, size=10.5, bold=False))
+    return pages
+
+
+def test_centered_unnumbered_chapter_titles_use_their_physical_centers():
+    assessment = assess_document_pages(thesis_with_centered_unnumbered_chapter_titles())
+    assert assessment["stage"] == "complete"
+    assert assessment["structure"]["observed_sections"]["主体"] is True
+
+
+@pytest.mark.parametrize("evidence", ["metadata_only", "off_center", "same_chapter"])
+def test_centered_unnumbered_body_still_requires_a_peer_opening(evidence):
+    pages = thesis_with_centered_unnumbered_chapter_titles()
+    rows = pages[5]["lines"]
+    if evidence == "metadata_only":
+        rows[2:4] = [line("0 静态程序的语义建模", x=210, y=72, size=10.5, bold=False)]
+    elif evidence == "off_center":
+        rows[2]["bbox"][0::2] = [120, 294]
+    else:
+        rows[3]["text"] = "1.1 模型构建"
+
+    assert assess_document_pages(pages)["missing_sections"] == ["主体"]

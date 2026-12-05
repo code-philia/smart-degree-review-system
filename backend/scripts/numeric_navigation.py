@@ -188,6 +188,15 @@ def _attach_native_navigation(ir):
                 owners[lid] = node['id']
     candidates, ends, toc_lines, toc_pages = [], [], [], []
     for pnum, page in sorted(pages.items()):
+        height, width = page.get('height', 0), page.get('width', 0)
+        header_bottom = max((line['bbox'][3] for line in page.get('lines', [])
+                             if line.get('bbox') and line['bbox'][3] < height * .105
+                             and nodes.get(owners.get(line['id']), {}).get('attrs', {}).get('role') == 'running_header'),
+                            default=0)
+
+        def centered(rows, size):
+            return abs((rows[0]['bbox'][0] + rows[-1]['bbox'][2] - width) / 2) <= size
+
         rows = [row for row in _native_rows(page)
                 if not any(nodes.get(owners.get(l['id']), {}).get('attrs', {}).get('role')
                            in {'running_header', 'running_footer', 'page_number'} for l in row['lines'])]
@@ -200,11 +209,17 @@ def _attach_native_navigation(ir):
             if _LEADER.search(text):
                 toc_lines.extend({'node_id': owners.get(l['id']), 'line_id': l['id'], 'page': pnum, 'text': l['text']} for l in row['lines'])
                 continue
-            if visible_toc or not page.get('height', 0) * .105 <= y <= page.get('height', 0) * .9 or not _heading_row(row, body_size):
-                continue
-            if _END_TITLE.fullmatch(text.strip()) and size >= body_size + .8:
-                ends.append({'page': pnum, 'y': y})
             numbered = _numbered(text)
+            end_heading = _END_TITLE.fullmatch(text.strip())
+            # A distinct, compiler-recognized running header proves that a
+            # source heading close below it is no longer in the header band.
+            below_header = (header_bottom and (numbered or end_heading)
+                            and max(height * .08, header_bottom + body_size) <= y)
+            if (visible_toc or y > height * .9 or (y < height * .105 and not below_header)
+                    or not _heading_row(row, body_size)):
+                continue
+            if end_heading and size >= body_size + .8:
+                ends.append({'page': pnum, 'y': y})
             if numbered is None:
                 continue
             number, title = numbered
@@ -212,7 +227,10 @@ def _attach_native_navigation(ir):
             # Native lines can split a long heading onto the next visual row.
             for next_row in rows[i+1:i+3]:
                 gap = next_row['y'] - max(l['bbox'][1] for l in group)
-                if not (size * .7 <= gap <= size * 1.9 and abs(next_row['size'] - size) <= .7
+                centered_chapter_wrap = (len(number) == 1 and centered(row['lines'], size)
+                                         and centered(next_row['lines'], size))
+                max_gap = size * (2.1 if centered_chapter_wrap else 1.9)
+                if not (size * .7 <= gap <= max_gap and abs(next_row['size'] - size) <= .7
                         and _heading_row(next_row, body_size) and _numbered(next_row['text']) is None
                         and _title_text(next_row['text'])):
                     break
