@@ -980,6 +980,55 @@ def _diagram_dimension_lines(body: list[Line]) -> set[Line]:
     return result
 
 
+_TABLE_INTERVAL_HEADER = re.compile(
+    r'(?:(?:分数|分值|评分|得分|数值|取值|参数|置信|测量|数据)?(?:区间|范围)'
+    r'|(?:(?:scores?|values?|confidence|measurement|parameters?)\s+)?(?:intervals?|ranges?))', re.I)
+_TABLE_INTERVAL_CELL = re.compile(r'\[\s*(\d{1,8})\s*[,，]\s*(\d{1,8})\s*\]')
+
+
+def _table_interval_lines(body: list[Line]) -> set[Line]:
+    """Exclude separately extracted data cells in a native numeric-interval column."""
+    by_page = defaultdict(list)
+    for line in body:
+        by_page[line.page].append(line)
+    result = set()
+    for page_lines in by_page.values():
+        headers = [line for line in page_lines if _TABLE_INTERVAL_HEADER.fullmatch(line.text.strip())]
+        if not headers:
+            continue
+        intervals = []
+        for line in page_lines:
+            matched = _TABLE_INTERVAL_CELL.fullmatch(line.text.strip().translate(_BRACKET_TRANSLATION))
+            if (matched and int(matched[1]) <= int(matched[2])
+                    and not line.citation_links and not line.superscript_ranges):
+                intervals.append(line)
+        intervals.sort(key=lambda line: line.bbox[1])
+
+        def has_neighbor(cell):
+            x0, y0, x1, y1 = cell.bbox
+            return any((other.bbox[2] < x0 - 3 or other.bbox[0] > x1 + 3)
+                       and min(y1, other.bbox[3]) - max(y0, other.bbox[1]) >= (y1 - y0) / 2
+                       for other in page_lines)
+
+        for header in headers:
+            if not has_neighbor(header):
+                continue
+            x0, y0, x1, y1 = header.bbox
+            height = y1 - y0
+            top, column = y0, []
+            for cell in intervals:
+                left, y, right, _ = cell.bbox
+                if y <= top or abs(left + right - x0 - x1) > 2 * height:
+                    continue
+                if y - top > 2.6 * height or not has_neighbor(cell):
+                    break
+                column.append(cell)
+                top = y
+            if len(column) >= 2:
+                result.update(column)
+    return result
+
+
 def _period_citation_numbers(line: Line, labels: set[int]) -> set[int]:
     """Recover existing references from a clearly citation-like period-space list.
 
@@ -1017,15 +1066,18 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
         reason = '未可靠识别编号参考文献表'
         return _result(reason=reason), _result(reason=reason)
     labels = {number for number, _ in entries}
-    citation_style = _body_citation_style(body, labels)
     dimension_lines = _diagram_dimension_lines(body)
+    interval_lines = _table_interval_lines(body)
+    reference_body = [line for line in body if line not in interval_lines and line not in dimension_lines]
+    citation_style = _body_citation_style(reference_body, labels)
     citations = set()
     missing_targets = []
     occurrences = ((line, number, marker, span, ())
-                   for line in body
-                   if line not in dimension_lines
+                   for line in reference_body
                    for number, marker, span in _citation_numbers(line, max(labels), citation_style))
-    for line, number, marker, text_range, parts in list(occurrences) + list(_continued_citations(body, max(labels), citation_style)):
+    wrapped = (item for item in _continued_citations(body, max(labels), citation_style)
+               if not interval_lines.intersection(item[4]))
+    for line, number, marker, text_range, parts in list(occurrences) + list(wrapped):
         citations.add(number)
         if number not in labels:
             finding = _finding(22, line, f'正文引用 {marker} 无对应参考文献',
@@ -1045,9 +1097,8 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
                 finding['text_excerpt'] = ' '.join(part.text for part in parts)[:220]
                 finding['location']['text_excerpt'] = finding['text_excerpt']
             missing_targets.append(finding)
-    for line in body:
-        if line not in dimension_lines:
-            citations.update(_period_citation_numbers(line, labels))
+    for line in reference_body:
+        citations.update(_period_citation_numbers(line, labels))
     uncited = [_finding(24, line, f'参考文献 [{number}] 未在全文引用', token=str(number))
                for number, line in entries if number not in citations]
     return _result(missing_targets), _result(uncited)

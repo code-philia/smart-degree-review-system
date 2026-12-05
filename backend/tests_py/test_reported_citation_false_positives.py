@@ -84,6 +84,25 @@ def test_table_reference_column_remains_in_citation_scope(reference_page):
     assert [f['token'] for f in result['24']['findings']] == ['5']
 
 
+def test_aligned_score_intervals_are_not_citations_but_the_adjacent_column_is():
+    def cell(text, x, y, width=46):
+        return Line(1, text, (x, y, x + width, y + 12), 600, 800)
+
+    lines = [line(1, '第1章 绪论', 50),
+             cell('评分等级', 85, 142), cell('分数区间', 222, 142), cell('参考文献', 440, 142),
+             cell('低', 85, 162), cell('[26, 50]', 222, 162), cell('[1]', 440, 162),
+             cell('中等', 85, 182), cell('[51, 75]', 222, 182), cell('[11, 90]', 440, 182),
+             cell('高', 85, 202), cell('[76, 100]', 222, 202), cell('[1]', 440, 202),
+             line(1, '后续正文另见文献[51, 77]。', 265),
+             line(2, '参考文献', 50), line(2, '[1] Author. First work.', 100),
+             line(2, '[11] Author. Second work.', 120), line(2, '[26] Author. Unused work.', 140),
+             line(2, '[50] Author. Unused work.', 160), line(2, '[51] Author. Work cited in prose.', 180),
+             line(2, '[63] Author. Last work.', 200)]
+    result = detect_lines(lines, [22, 24])
+    assert [f['token'] for f in result['22']['findings']] == ['90', '77']
+    assert [f['token'] for f in result['24']['findings']] == ['26', '50', '63']
+
+
 def test_native_citation_destination_recovers_bare_number_only(tmp_path):
     path = tmp_path / 'linked-citation.pdf'
     pdf = pymupdf.open()
