@@ -202,3 +202,35 @@ def test_mass_normalized_measurement_differs_from_a_matching_untyped_or_percenta
     ]
     assert n._locator_source_unit('平均饱和吸附量为0.61 mg/g。', len('平均饱和吸附量为0.61')) == 'mg/g'
     assert n._locator_source_unit('去除率为0.61%。', len('去除率为0.61')) != 'mg/g'
+
+def test_material_experiment_inputs_and_uncertainty_are_not_independent_results():
+    abstract = (
+        '研究了纤维含量分别为12、18和24 wt.%时复合材料的阻尼性能；'
+        '对合金进行540℃、0 h、2 h和4 h预时效处理。'
+        '时效4 h后残余相转变为单相。'
+        '随着纤维含量由12 wt.%增至24 wt.%，抗拉强度逐步提高。'
+        '其中质量分数为24 wt.%的复合材料的均匀延伸率（5.0 ± 0.3 %）相较于纯铝提升了85%，'
+        '强度基本不变（220.5 ± 3.1 MPa）。'
+        '18 wt.% 复合材料在-60～15℃范围内呈现阻尼损耗因子约为0.06，较纯铝提高约42%。'
+    )
+    candidates, _ = n.numeric_candidates(abstract)
+    assert [row['value'] for row in candidates if row.get('role') != 'comparison_condition'] == [
+        '5', '85', '220.5', '0.06', '42',
+    ]
+    assert {row['value'] for row in n._percentage_obligations({
+        'abstract': abstract, 'numeric_candidates': candidates,
+    })} == {'5', '85', '42'}
+
+
+def test_explicit_measured_composition_duration_and_temperature_remain_results():
+    abstract = ('实测样品的纤维含量为23 wt.%，设备连续运行时间为5 h。'
+                '表面温度降至-50～12℃。阻尼损耗因子为0.07。')
+    assert [row[0] for row in measurement_rows(abstract) if row[2] is None] == ['23', '5', '50', '12', '0.07']
+
+
+def test_percentage_units_bind_to_both_parts_of_an_uncertainty_pair():
+    abstract = '均匀延伸率为5.0 ± 0.3 %，抗拉强度为240 MPa。'
+    context = {'abstract': abstract, 'abstract_spans': n.abstract_spans(abstract)}
+    declaration = {'text': '均匀延伸率为5.0 ± 0.3 %', 'abstract_span_id': 'a1', 'number': '5.0 ± 0.3'}
+    assert n._grounded_percentage_values(declaration, context, '%') == {'5', '0.3'}
+    assert n._grounded_percentage_values(declaration, context, 'wt%') == set()

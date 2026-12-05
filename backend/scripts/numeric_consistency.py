@@ -1241,10 +1241,51 @@ _CARBONIZATION_SETTING = re.compile(
     rf'(?:经(?:过)?|在|于)\s*(?P<value>{_NUMBER.pattern})\s*{_CELSIUS}\s*'
     r'(?:下\s*)?碳\s*化\s*(?:后|获得|得到|制得|制备|处理)')
 
+_COMPOSITION_UNIT = r'(?:wt|vol)\.?\s*[%％]'
+_COMPOSITION_VALUE = rf'{_NUMBER.pattern}(?:\s*{_COMPOSITION_UNIT})?'
+_COMPOSITION_LEVELS = rf'{_COMPOSITION_VALUE}(?:\s*(?:[、,，]|以及|和|与|及|and\b)\s*{_COMPOSITION_VALUE})*'
+_MATERIAL_COMPOSITION_SETTINGS = (
+    re.compile(rf'(?P<values>{_COMPOSITION_LEVELS})\s*{_COMPOSITION_UNIT}\s*(?:时|条件下)', re.I),
+    re.compile(rf'(?:随着|随)[^，；。]{{0,24}}?(?:含量|质量分数|体积分数)\s*(?:由|从)\s*'
+               rf'(?P<values>{_COMPOSITION_VALUE}\s*(?:增至|升至|降至|增大到|降低到)\s*'
+               rf'{_NUMBER.pattern}\s*{_COMPOSITION_UNIT})', re.I),
+    re.compile(rf'(?P<values>{_NUMBER.pattern})\s*{_COMPOSITION_UNIT}\s*'
+               r'(?=(?:的)?\s*(?:[A-Za-z][A-Za-z0-9–\-]*\s*)?(?:复合材料|合金|试样|样品|试件|composites?\b|specimens?\b))', re.I),
+)
+_AGING_STEP = r'(?:预\s*时\s*效|时\s*效|退\s*火|固\s*化|烧\s*结)'
+_AGING_DURATION = rf'{_NUMBER.pattern}\s*(?:小时|h(?:ours?)?(?![A-Za-z0-9_]))'
+_MATERIAL_PROCESS_SETTINGS = (
+    re.compile(rf'(?P<values>(?:{_NUMBER.pattern}\s*{_CELSIUS}\s*[、,，]\s*)?'
+               rf'{_AGING_DURATION}(?:\s*(?:[、,，]|以及|和|及|与)\s*{_AGING_DURATION})*)\s*{_AGING_STEP}'),
+    re.compile(rf'{_AGING_STEP}\s*(?P<values>{_AGING_DURATION})\s*(?:之)?后'),
+    re.compile(rf'(?:在|于)\s*(?P<values>[+−-]?{_NUMBER.pattern}\s*[~～∼—–至到]\s*[+−-]?{_NUMBER.pattern})'
+               rf'\s*{_CELSIUS}\s*(?:温度)?(?:范围内|区间内|条件下|工况下)'),
+)
+_UNCERTAINTY_TAIL = re.compile(rf'\s*(?:±|\+/\s*-)\s*(?P<values>{_NUMBER.pattern})')
+_REPORTING_UNCERTAINTY = re.compile(
+    rf'{_NUMBER.pattern}(?:\s*[%％])?{_UNCERTAINTY_TAIL.pattern}\s*(?:[%％]|[kMG]?Pa\b)')
+_REPORTED_DIMENSIONLESS_FACTOR = re.compile(
+    r'(?:损\s*耗\s*因\s*[子数]|阻\s*尼\s*(?:比|系\s*数)|\b(?:loss factor|damping ratio|damping coefficient))'
+    r'\s*(?:分别|均)?\s*(?:(?:约(?:为)?|为|达到?|降至|升至|[=＝:：])|(?:is|was|were|of|about|approximately)\b)\s*'
+    rf'(?P<values>{_NUMBER.pattern})(?![.\d])', re.I)
+
+
+def _numeric_field_offsets(source, patterns):
+    return {number.span() for pattern in patterns for field in pattern.finditer(source)
+            for number in _NUMBER.finditer(source, *field.span('values'))}
+
+
+def _percentage_measurement_at(text, number_end):
+    unit = _PERCENT_UNIT.match(text, number_end)
+    if not unit and (uncertainty := _UNCERTAINTY_TAIL.match(text, number_end)):
+        unit = _PERCENT_UNIT.match(text, uncertainty.end())
+    return unit
+
 
 def _preparation_settings(source):
     """Identify explicitly stated preparation inputs by their original offsets."""
     settings = {match.span('value') for match in _CARBONIZATION_SETTING.finditer(source)}
+    settings.update(_numeric_field_offsets(source, (*_MATERIAL_COMPOSITION_SETTINGS, *_MATERIAL_PROCESS_SETTINGS)))
     for recipe in _PREPARATION_RECIPE.finditer(source):
         for field in re.finditer(r'[^、，,]+', recipe['fields']):
             if _PREPARATION_MEASUREMENT.search(field[0]):
@@ -1455,8 +1496,10 @@ def numeric_candidates(text):
     for span in abstract_spans(text):
         source = span['text']
         design_counts = experimental_setup_count_spans(source)
+        uncertainty_parts = _numeric_field_offsets(source, (_REPORTING_UNCERTAINTY,))
         reported_values = {number.span() for measurement in reported_statistic.finditer(source)
                            for number in _NUMBER.finditer(source, *measurement.span('values'))}
+        reported_values.update(_numeric_field_offsets(source, (_REPORTED_DIMENSIONLESS_FACTOR,)))
         range_years = {number.span() for window in year_range.finditer(source)
                        for number in _NUMBER.finditer(source, *window.span())}
         coefficients = _coefficient_tokens(source)
@@ -1573,7 +1616,9 @@ def numeric_candidates(text):
                 or clock_unit.match(after) and re.match(r'\s*(?:秒|分钟)\s*(?:滚动\s*时域\s*机制|级\s*节拍)', after)
             )
             measured_unit = (_MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after)
-                             or _PERCENT_UNIT.match(after) or compound_unit
+                             or _percentage_measurement_at(after, 0) or compound_unit
+                             or _REPORTING_UNCERTAINTY.match(source, match.start())
+                             or match.span() in uncertainty_parts
                              or data_unit or scientific_unit or native_unit or contextual_unit)
             # A measured interval's right endpoint is not an identifier suffix.
             # Require a source-admitted left endpoint, an explicit unit, and no
@@ -1664,6 +1709,8 @@ def numeric_candidates(text):
                     row.update(role='comparison_condition', condition_kind='experimental_design_count')
                 elif match.span() in preparation_settings:
                     row.update(role='comparison_condition', condition_kind='sample_preparation')
+                elif match.span() in uncertainty_parts:
+                    row.update(role='comparison_condition', condition_kind='measurement_uncertainty')
                 elif _simulation_effect_condition(before, after):
                     row.update(role='comparison_condition', condition_kind='simulation_effect')
                 elif (match.span() in settings or match.span() in thermal_settings or protocol_duration
@@ -2517,7 +2564,7 @@ def _percentage_unit_key(unit):
 
 
 def _source_percentage_unit(text, number_end):
-    literal = _PERCENT_UNIT.match(text, number_end) or _PERCENTAGE_WORD_UNIT.match(text, number_end)
+    literal = _percentage_measurement_at(text, number_end) or _PERCENTAGE_WORD_UNIT.match(text, number_end)
     if not literal and (interval := _INTERVAL_TAIL.match(text, number_end)):
         literal = _PERCENT_UNIT.match(text, interval.end()) or _PERCENTAGE_WORD_UNIT.match(text, interval.end())
     if literal:
@@ -2543,7 +2590,7 @@ def _grounded_percentage_values(declaration, context, unit):
 
 def _percentage_obligations(context):
     return [row for row in context.get('numeric_candidates', [])
-            if row.get('role') != 'comparison_condition' and _PERCENT_UNIT.match(context['abstract'], row['end'])]
+            if row.get('role') != 'comparison_condition' and _percentage_measurement_at(context['abstract'], row['end'])]
 
 
 _PERCENT_LOCATOR_SEPARATOR = re.compile(r'[，；;。！？]|(?<!\d),|,(?!\d)')
@@ -2567,8 +2614,8 @@ def _locator_percent_occurrence_quotes(context):
         start = span['start']
         for index, token in enumerate(tokens):
             local_start = token['start'] - start
-            local_end = _PERCENT_UNIT.match(source, token['end'] - start).end()
-            previous_end = (_PERCENT_UNIT.match(source, tokens[index - 1]['end'] - start).end() if index else 0)
+            local_end = _percentage_measurement_at(source, token['end'] - start).end()
+            previous_end = (_percentage_measurement_at(source, tokens[index - 1]['end'] - start).end() if index else 0)
             next_start = tokens[index + 1]['start'] - start if index + 1 < len(tokens) else len(source)
             left_breaks = list(_PERCENT_LOCATOR_SEPARATOR.finditer(source, previous_end, local_start))
             left = left_breaks[-1].end() if left_breaks else previous_end
@@ -2626,7 +2673,8 @@ def _missing_percentage_occurrences(declarations, context):
         if not isinstance(row, dict) or not isinstance(row.get('text'), str):
             continue
         source_id = row.get('abstract_span_id')
-        values = percentage_values(row['text'])
+        values = {number_value(number) for number in _NUMBER.finditer(row['text'])
+                  if _percentage_measurement_at(row['text'], number.end())}
         if source_id:
             values &= numeric_values(str(row.get('number', '')))
         if not values:
@@ -2716,6 +2764,11 @@ def validate_structure(data, context, model, *, check_coverage=True):
                     locations = _source_quote_locations(d['text'], span)
                     quoted = [c for c in matching if any(start <= c['start'] < end for start, end in locations)]
                     require(any(c.get('condition_kind') not in setup_kinds for c in quoted or matching),
+                            'numeric value is not a candidate in declaration source')
+                if all(c.get('condition_kind') == 'measurement_uncertainty' for c in matching):
+                    require(any(number_value(next(_NUMBER.finditer(pair[0]))) in represented
+                                and number_value(_NUMBER.match(pair['values'])) == value
+                                for pair in _REPORTING_UNCERTAINTY.finditer(d['text'])),
                             'numeric value is not a candidate in declaration source')
                 units = {c.get('unit') for c in matching}
                 if declared_unit or units <= _NATIVE_RESULT_UNITS:
@@ -5425,7 +5478,7 @@ def _full_text_locator_witnesses(targets, context, model, allowed_native):
         aliases_in_claim = [{lexical(item) for item in group} for group in METRIC_ALIASES
                             if any(len(lexical(item)) >= 3 and lexical(item) in key for item in group)]
         unit = token.get('unit')
-        if _PERCENT_UNIT.match(context['abstract'], token['end']):
+        if _percentage_measurement_at(context['abstract'], token['end']):
             unit = '%'
         ranked = []
         for block, scope, heading, clause, table, grouped_scope, recap in source_rows:
@@ -6509,7 +6562,7 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
     existing_ids = {row['id'] for row in completed['declarations'] + completed['contributions']}
     occurrence_quotes = _locator_percent_occurrence_quotes(context)
     repeated_occurrence_offsets = {item['start'] for item in uncovered if 'start' in item
-                                   and _PERCENT_UNIT.match(context['abstract'], by_offset[item['start']]['end'])}
+                                   and _percentage_measurement_at(context['abstract'], by_offset[item['start']]['end'])}
     chapter_context = structure_input(context)
     parent_chapters = {section['section_id']: section['main_chapter_id'] for section in context['sections']
                        if section['parent_id'] is not None}
