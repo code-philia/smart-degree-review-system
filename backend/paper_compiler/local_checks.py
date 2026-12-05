@@ -2,7 +2,7 @@
 import re
 from statistics import median
 from .structure import (abstract_sections, is_conclusion_heading, is_contents_heading, section_display_name,
-                        strip_duplicate_chapter_prefix, _contents_page)
+                        strip_duplicate_chapter_prefix, unnumbered_section_title, _contents_page)
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
 _CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+(?:[.．](?!\d))?|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
@@ -400,7 +400,7 @@ def core_parts(ir, *, abstracts=None):
     profile = ir.get('metadata', {}).get('document_admission', {}).get('structure', {}).get('profile', 'chinese-thesis')
     texts = [compact(text) for _, _, text, _ in visual_rows]
     def chapter_title(text):
-        return _CHAPTER.sub('', strip_duplicate_chapter_prefix(compact(text)))
+        return compact(unnumbered_section_title(text))
 
     introductions = [(page, box) for page, box, text, _ in visual_rows
                      if _INTRO.fullmatch(chapter_title(text))]
@@ -417,7 +417,7 @@ def core_parts(ir, *, abstracts=None):
     bibliography = [page for page, _, text, node in visual_rows if page >= body_start
                     and node['kind'] == 'Heading' and compact(text) in {'参考文献', 'references', 'bibliography'}]
     body_end = min(conclusions + bibliography, default=len(ir['layout']['pages']))
-    headings = [chapter_title(text) for text in texts]
+    headings = [chapter_title(text) for _, _, text, _ in visual_rows]
     kinds = {node['kind'] for node in ir['nodes']}
     declarations = set().union(*_declaration_titles(ir, visual_rows).values())
     by_id = {node['id']: node for node in ir['nodes']}

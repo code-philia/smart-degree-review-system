@@ -3,7 +3,11 @@ import re
 import unicodedata
 from statistics import median
 
-_NUMBER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+[章篇节]|chapter\s*\d+(?:[.．](?!\d))?|[ivxlcdm]+\.\s*|\d+(?:[.．]\d+)*[.．、]?)[\s:：-]*', re.I)
+_NUMBER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+[章篇节]|[ivxlcdm]+\.\s*|\d+(?:[.．]\d+)*[.．、]?)[\s:：-]*', re.I)
+_ROMAN_NUMBER = r'(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})'
+_ENGLISH_CHAPTER_PREFIX = re.compile(
+    rf'^chapter\s+(?P<number>\d+|{_ROMAN_NUMBER})(?=$|[\s:：\-–—]|[.．](?!\d))'
+    r'(?:\s*[:：\-–—.．]\s*|\s+)?', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:contextualization|thesis\s+overview))?)$', re.I)
 _CONCLUSION_COMPOSITE_TITLES = (
     r'(?:讨论[与和及]总结|(?:研究)?结论[与和及]相关建议|'
@@ -14,7 +18,7 @@ _CONCLUSION_COMPOSITE_TITLES = (
 _CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究(?:成果)?|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|研究展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{_CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _BODY = re.compile(r'^(?:相关工作|研究方法|方法|实验(?:评估|结果|分析)?|结果(?:与讨论)?|背景|related\s+work|background|methods?|methodology|experiments?(?:\s+and\s+evaluation)?|evaluation|results?(?:\s+and\s+discussion)?|discussion)$', re.I)
 _LEADER = re.compile(r'(?:\.\s*){3,}|…|·{3,}')
-_BARE_CHAPTER = re.compile(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+)$', re.I)
+_BARE_CHAPTER = re.compile(r'^第\s*[一二三四五六七八九十百\d\s]+章$')
 _BIBLIOGRAPHY_TITLE = re.compile(
     r'(?:references|bibliography|(?:参考文献|參考文獻)'
     r'(?:[:/·—-]?(?:references?|bibliography)|\((?:references?|bibliography)\))?)$', re.I)
@@ -28,8 +32,20 @@ def strip_duplicate_chapter_prefix(text):
     return text
 
 
+def english_chapter_prefix(text):
+    """Recognize an English top-level chapter label with Arabic or Roman numbering."""
+    return _ENGLISH_CHAPTER_PREFIX.match(text)
+
+
+def _is_bare_chapter_heading(text):
+    return bool(_BARE_CHAPTER.fullmatch(text) or
+                ((chapter := english_chapter_prefix(text)) and chapter.end() == len(text)))
+
+
 def unnumbered_section_title(text):
     title = unicodedata.normalize('NFKC', text).strip()
+    if chapter := english_chapter_prefix(title):
+        return title[chapter.end():].strip()
     return _NUMBER.sub('', strip_duplicate_chapter_prefix(title)).strip()
 
 
@@ -38,6 +54,10 @@ def is_conclusion_heading(text):
     if re.search(r'[\u3400-\u9fff]', title):
         title = re.sub(r'\s+', '', title)
     return bool(_CONCLUSION.fullmatch(title))
+
+
+def is_introduction_heading(text):
+    return bool(_INTRO.fullmatch(unnumbered_section_title(text)))
 
 
 def is_contents_heading(text):
@@ -77,7 +97,9 @@ def section_display_name(name, profile):
 
 
 def _section_key(text):
-    chapter = re.match(r'^(第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+)', text, re.I)
+    if chapter := english_chapter_prefix(text):
+        return 'chapter', 'chapter' + chapter['number'].lower(), 1
+    chapter = re.match(r'^第\s*[一二三四五六七八九十百\d\s]+章', text)
     if chapter:
         return 'chapter', re.sub(r'\s+', '', chapter[0]).lower(), 1
     section = re.match(r'^(\d+(?:\.\d+)*|[ivxlcdm]+\.)(?:\s|[.、]|$)', text, re.I)
@@ -93,7 +115,7 @@ def _rows(page, *, with_source=False):
     values = []
     for index, line in enumerate(lines):
         text = line['text'].strip()
-        if _BARE_CHAPTER.fullmatch(text) and line.get('bbox'):
+        if _is_bare_chapter_heading(text) and line.get('bbox'):
             for right in lines[index + 1:index + 5]:
                 other = right['text'].strip()
                 if not other or len(other) > 80 or not right.get('bbox'):
@@ -158,7 +180,7 @@ def _grammar_rows(pages):
                     or box[1] >= page.get('height', 842) * .15 or len(row['text']) > 120):
                 continue
             text = re.sub(r'\s+', '', row['text']).lower()
-            heading = _NUMBER.sub('', row['text']).strip()
+            heading = unnumbered_section_title(row['text'])
             key = _section_key(row['text'])
             if not ((key and key[0] == 'chapter')
                     or _INTRO.fullmatch(heading) or _BODY.fullmatch(heading) or is_conclusion_heading(row['text'])
@@ -235,7 +257,7 @@ def has_bilingual_abstract_bodies(pages):
         compact = {re.sub(r'\s+', '', text).lower() for text in texts}
         if _contents_page(page):
             continue
-        if any(_INTRO.fullmatch(_NUMBER.sub('', text).strip()) for text in texts):
+        if any(_INTRO.fullmatch(unnumbered_section_title(text)) for text in texts):
             break
         if not compact & {'摘要', '中文摘要', '英文摘要', 'abstract'}:
             continue
@@ -342,8 +364,8 @@ def abstract_sections(pages, profile):
             text = source['text']
             compact = re.sub(r'\s+', '', text).lower()
             size, box = source.get('font_size', 0), source.get('bbox', [])
-            heading = _NUMBER.sub('', text).strip()
-            chapter = re.match(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+\b)(?:\s|[:：]|$)', text, re.I)
+            heading = unnumbered_section_title(text)
+            chapter = english_chapter_prefix(text) or re.match(r'^第\s*[一二三四五六七八九十百\d\s]+章', text)
             chapter_heading = (chapter and len(text) <= 100 and not re.search(r'[，。；;!?！？]', text)
                                and (_BODY.fullmatch(heading) or is_conclusion_heading(text)
                                     or source.get('is_heading') or source.get('is_bold')
@@ -472,13 +494,13 @@ def assess_structure(pages, identity):
     for index, text in rows:
         if (index, text) not in styles:
             prefix = next((line['text'].strip() for line in pages[index].get('lines', [])
-                           if _BARE_CHAPTER.fullmatch(line['text'].strip()) and text.startswith(line['text'].strip())), None)
+                           if _is_bare_chapter_heading(line['text'].strip()) and text.startswith(line['text'].strip())), None)
             if prefix:
                 styles[index, text] = styles.get((index, prefix), (0, False))
     compact = lambda text: re.sub(r'\s+', '', text).lower()
     contents_pages = {index for index, page in enumerate(pages) if _contents_page(page)}
     def heading_text(text):
-        value = _NUMBER.sub('', strip_duplicate_chapter_prefix(text)).strip()
+        value = unnumbered_section_title(text)
         return re.sub(r'\s+', '', value) if re.search(r'[\u3400-\u9fff]', value) else value
     source_rows = [(order, index, text) for order, (index, text) in enumerate(rows) if index not in contents_pages]
     headings = [(order, index, text, heading_text(text)) for order, index, text in source_rows
@@ -613,8 +635,7 @@ def assess_structure(pages, identity):
                        for order, index, text, heading in headings)
     # A required section may not select its own grammar: deleting Contents must
     # never downgrade a thesis, and adding Contents must not upgrade an article.
-    chapter_cue = any(re.match(r'^(?:第\s*[一二三四五六七八九十百\d\s]+章|chapter\s*\d+\b)', text, re.I)
-                      for _, _, text in source_rows)
+    chapter_cue = any((key := _section_key(text)) and key[0] == 'chapter' for _, _, text in source_rows)
     degree_cue = any(index < 8 and re.search(r'指导教师|博士生|硕士生|博士研究生|硕士研究生|submitted.*degree|degree\s+of\s+(?:doctor|master)', text, re.I)
                      for index, text in rows)
     is_thesis = identity['signals']['academic_cover'] or chapter_cue or degree_cue

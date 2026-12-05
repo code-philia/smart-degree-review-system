@@ -3,7 +3,10 @@
 from pathlib import Path
 
 import pymupdf
+import pytest
 
+import run_bilingual_semantic_lint as semantic
+from run_bilingual_semantic_lint import BILINGUAL_RULES, run
 from paper_compiler.frontend import build_paper
 from paper_compiler.local_checks import detect_ir
 
@@ -11,7 +14,8 @@ from paper_compiler.local_checks import detect_ir
 PROSE = 'We analyze a document processing method and compare its accuracy across different samples.'
 
 
-def english_thesis(path: Path, *, visible_conclusion=True, chapter_separator=None, conclusion_title=None):
+def english_thesis(path: Path, *, visible_conclusion=True, chapter_separator=None,
+                   conclusion_title=None, chapter_numbers=(1, 2, 3), native_intro=True):
     with pymupdf.open() as doc:
         def text_page(heading):
             page = doc.new_page()
@@ -33,19 +37,20 @@ def english_thesis(path: Path, *, visible_conclusion=True, chapter_separator=Non
             if chapter_separator is None:
                 page.insert_text((56, 229), f'Chapter {number}', fontsize=20 if displayed else 8)
                 page.insert_text((56, 295), title, fontsize=25 if displayed else 9)
-            else:
-                page.insert_text((56, 229), f'Chapter {number}{chapter_separator} {title}', fontsize=20)
+            elif displayed:
+                page.insert_text((56, 229), f'Chapter {number}{chapter_separator} {title}', fontsize=20,
+                                 fontname='china-s' if '—' in chapter_separator else 'helv')
             if subsection:
                 page.insert_text((56, 355), subsection, fontsize=14)
             for i in range(8):
                 page.insert_text((56, 380 + 20 * i), PROSE, fontsize=10)
 
         if chapter_separator is None:
-            chapter(1, 'Introduction and Thesis Overview', '1.1 Scope')
+            chapter(chapter_numbers[0], 'Introduction and Thesis Overview', '1.1 Scope', displayed=native_intro)
         else:
-            chapter(1, 'Introduction', '1.1 Research Background')
-        chapter(2, 'Comparative Study', '2.1 Background')
-        chapter(3, conclusion_title or ('Thesis Conclusion' if chapter_separator is None else 'Conclusion'),
+            chapter(chapter_numbers[0], 'Introduction', '1.1 Research Background', displayed=native_intro)
+        chapter(chapter_numbers[1], 'Comparative Study', '2.1 Background')
+        chapter(chapter_numbers[2], conclusion_title or ('Thesis Conclusion' if chapter_separator is None else 'Conclusion'),
                 displayed=visible_conclusion)
         text_page('References')
         doc.save(path)
@@ -98,3 +103,70 @@ def test_decimal_chapter_label_does_not_supply_a_top_level_intro(tmp_path):
     ir = build_paper(pdf, include_citations=False, allow_incomplete_structure=True)
     assert '引言' in ir['metadata']['document_admission']['structure']['missing_sections']
     assert '引言' in {item['token'] for item in detect_ir(ir, [34])['34']['findings']}
+
+
+@pytest.mark.parametrize('separator', [' -', ':', '.', ' —'])
+def test_roman_numbered_english_body_chapters_supply_core_sections(tmp_path, separator):
+    pdf = english_thesis(tmp_path / 'roman.pdf', chapter_separator=separator,
+                         chapter_numbers=('I', 'II', 'III'))
+    ir = build_paper(pdf, include_citations=False, allow_incomplete_structure=True)
+    assert ir['metadata']['document_admission']['stage'] == 'complete'
+    findings = {item['token'] for item in detect_ir(ir, [34])['34']['findings']}
+    assert not findings & {'引言', '主体', '结论'}
+
+
+def test_roman_chapter_toc_entries_cannot_supply_missing_body_titles(tmp_path):
+    pdf = english_thesis(tmp_path / 'roman-missing.pdf', chapter_separator=' -',
+                         chapter_numbers=('I', 'II', 'III'), native_intro=False, visible_conclusion=False)
+    ir = build_paper(pdf, include_citations=False, allow_incomplete_structure=True)
+    assert {'引言', '结论'} <= set(ir['metadata']['document_admission']['structure']['missing_sections'])
+    assert {'引言', '结论'} <= {item['token'] for item in detect_ir(ir, [34])['34']['findings']}
+
+
+def test_single_english_abstract_skips_bilingual_rules_instead_of_reporting_failure(tmp_path):
+    pdf = english_thesis(tmp_path / 'single-abstract.pdf', chapter_separator=':')
+    result = run(pdf, sorted(BILINGUAL_RULES))
+    assert all(rule['execution_status'] == 'completed' and rule['outcome'] == 'not_applicable'
+               and not rule['findings'] for rule in result['rule_runs'])
+
+
+def test_scan_in_english_front_matter_does_not_prove_the_second_abstract_is_absent(tmp_path):
+    original = english_thesis(tmp_path / 'original.pdf', chapter_separator=':')
+    scanned = tmp_path / 'possible-scanned-abstract.pdf'
+    with pymupdf.open(original) as doc:
+        page = doc.new_page(pno=2)
+        raster = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 10, 10), False)
+        raster.clear_with(176)
+        page.insert_image(page.rect, pixmap=raster)
+        doc.save(scanned)
+
+    result = run(scanned, sorted(BILINGUAL_RULES))
+    assert all(rule['outcome'] == 'inconclusive' for rule in result['rule_runs'])
+
+
+def test_english_thesis_with_two_abstracts_still_runs_both_comparisons(tmp_path, monkeypatch):
+    original = english_thesis(tmp_path / 'original.pdf', chapter_separator=':')
+    bilingual = tmp_path / 'both-abstracts.pdf'
+    with pymupdf.open(original) as doc:
+        page = doc.new_page(pno=1)
+        page.insert_text((56, 120), '摘要', fontsize=16, fontname='china-s')
+        page.insert_text((56, 165), '本文比较不同样本中的文档处理方法，并验证识别准确率。', fontname='china-s')
+        page.insert_text((56, 205), '关键词：文档处理；准确率', fontname='china-s')
+        doc.save(bilingual)
+
+    compared = []
+
+    def compare_keywords(prompt, facts):
+        assert facts['chinese_keywords'] and facts['english_keywords']
+        compared.append('keywords')
+        return {'outcome': 'consistent'}, {}
+
+    def compare_abstracts(ir, facts):
+        assert facts['chinese_abstract'] and facts['english_abstract']
+        compared.append('abstracts')
+        return {'execution_status': 'completed', 'outcome': 'passed', 'findings': []}
+
+    monkeypatch.setattr(semantic, '_request_keyword_json', compare_keywords)
+    monkeypatch.setattr(semantic, '_run_aligned_abstract', compare_abstracts)
+    run(bilingual, sorted(BILINGUAL_RULES))
+    assert sorted(compared) == ['abstracts', 'keywords']

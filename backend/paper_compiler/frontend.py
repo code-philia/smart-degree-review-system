@@ -17,7 +17,6 @@ from .structure import _contents_page, is_bibliography_heading, unnumbered_secti
 FRONTEND_VERSION='pdf-source-frontend/1.7'
 ENTRY=re.compile(r'^\s*(?:[\[［](\d{1,4})[\]］]|(\d{1,4})[.、．])\s*')
 NUMBERED_HEADING=re.compile(r'^(?:(第[一二三四五六七八九十百\d]+章)\s*|((?:\d+\.)*\d+)\s+)(\S.{0,65})$')
-ENGLISH_CHAPTER=re.compile(r'^Chapter\s+\d+(?:\s*[:：]\s*|[.．](?!\d)\s*|\s+)\S.{0,65}$',re.I)
 BACK_HEADING=re.compile(r'^(?:致\s*谢|Acknowledg(?:e)?ments?|附录(?:[A-Z一二三\d]+)?(?:[.、:：\-—]?\S.{0,65})?|Appendix(?:[A-Z\d])?(?:[:.\-—]?\S.{0,65})?|攻读.*(?:成果|论文|专利)(?:目录|清单)?|学术论文(?:和|与|及)科研成果(?:目录)?|发表论文(?:和|与|及)参加科研情况说明|作者在学期间(?:取得的)?(?:学术|科研)成果|(?:作者(?:简介|简历)|个人简历)(?:及.*(?:成果|论文|专利)(?:目录)?)?|符号(?:与|和|及)标记[（(]附录[A-Z一二三\d]+[）)])\s*$',re.I)
 
 
@@ -442,7 +441,9 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
                 intro_title = _split_intro_title(page, position, normal)
                 if intro_title:
                     heading = NUMBERED_HEADING.fullmatch(re.sub(r'\s+', '', text) + ' ' + intro_title['text'].strip())
-            english_heading=ENGLISH_CHAPTER.fullmatch(text)
+            english_chapter = source_structure.english_chapter_prefix(text)
+            english_heading = (english_chapter and 1 <= len(text[english_chapter.end():]) <= 66
+                               and not source_structure._LEADER.search(text))
             named_heading=bool(len(text)<70 and line['font_size']>=normal*1.22 and not re.search(r'[。.!?]$',text))
             source_position = page['page_index'], tuple(line['bbox'])
             abstract_heading = (re.fullmatch(r'Abstract|摘要', text, re.I)
@@ -450,15 +451,17 @@ def _build_source_tree(pdf: Path, *, client=None, layout_cache=None, include_cit
             if source_position in image_abstract_starts:
                 section_stack=[(1,add('Abstract',None,'front'))];mode='abstract';paragraph=None
                 previous_line=None
-            if mode=='front' and not title_added and not heading and not abstract_heading and not re.fullmatch(r'目录|Contents',text,re.I):
+            contents_heading = source_structure.is_contents_heading(text)
+            if mode=='front' and not title_added and not heading and not abstract_heading and not contents_heading:
                 add('Title',line['text'],'front',lines=[(page,line)]);title_added=True;previous_line=None;continue
             if abstract_heading:
                 section_stack=[(1,add('Abstract',None,'front'))];mode='abstract';paragraph=None
                 add('Heading',line['text'],section_stack[-1][1],lines=[(page,line)]);previous_line=None;continue
-            if re.fullmatch(r'Contents|目录',text,re.I):
+            if contents_heading:
                 section_stack=[(1,add('ToC',None,'front'))];mode='toc';paragraph=None
                 add('Heading',line['text'],section_stack[-1][1],lines=[(page,line)]);previous_line=None;continue
-            english_title=bool(re.fullmatch(r'Chapter\s+\d+[:：]?|Introduction(?:\s+and\s+.{1,50})?|Conclusions?',text,re.I))
+            english_title=(english_chapter and english_chapter.end() == len(text)
+                           or re.fullmatch(r'Introduction(?:\s+and\s+.{1,50})?|Conclusions?', text, re.I))
             if heading or english_heading or (named_heading and (mode not in {'toc','abstract'} or english_title)):
                 level=1 if not heading or heading.group(1) else heading.group(2).count('.')+1
                 number=(heading.group(1) or heading.group(2)) if heading else ''
