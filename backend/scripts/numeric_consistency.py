@@ -752,6 +752,13 @@ def _comparison_condition(before, after):
     return reserve or baseline or formulation_input or operating_input or humidity_input or consistency_criterion
 
 
+def _simulation_effect_condition(before, after):
+    return (
+        re.search(r'(?:真实|预设|设定的?)\s*(?:相对|绝对)?\s*效应\s*(?:为|等于|[=＝])\s*[+−－-]?\s*$', before)
+        and re.match(r'\s*[%％]\s*(?:的\s*)?(?:小|中|大|零)?\s*效应\s*(?:情景|场景|条件)\s*下', after)
+    )
+
+
 def _signed_coefficient(value, sign):
     return '-' + value if value != '0' and sign in {'-', '−', '－'} else value
 
@@ -1321,6 +1328,7 @@ _REPORTED_DETERMINATION_SCORES = re.compile(
 
 def numeric_candidates(text):
     """Classify source tokens before asking the locator to construct claims."""
+    from numeric_design_counts import experimental_setup_count_spans
     candidates, excluded = [], []
     numbered_item = re.compile(r'\.\s+(?:揭示|实现|提出|构建|设计|发现|验证|分析|开发|获得|介绍|建立)')
     procedure = re.compile(r'(?:每(?:人|次|组)实验|每名(?:被试|参与者))\s*(?:依次|按顺序)?\s*(?:完成|进行|接受)')
@@ -1346,12 +1354,20 @@ def numeric_candidates(text):
                           rf'(?P<values>{extent}(?:\s*[×x]\s*{extent}){{2,}})')
     score_context = re.compile(r'评\s*分|得\s*分|总\s*分|分\s*数|满\s*意\s*度|量\s*表|rating|scores?', re.I)
     reported_statistic = re.compile(
-        r'(?:发\s*生\s*概\s*率|相\s*关\s*系\s*数)\s*(?:均|分别)?\s*'
-        r'(?:约?为|达(?:到)?|不低于|不高于|高于|低于|等于|[=＝]|[:：])\s*[-+−]?\s*$', re.I)
+        r'(?:发\s*生\s*概\s*率|错\s*误\s*(?:概\s*)?率|相\s*关\s*系\s*数)\s*(?:均|分别)?\s*'
+        r'(?:约?为|达(?:到)?|不低于|不高于|高于|低于|等于|[=＝]|[:：])\s*'
+        r'(?P<values>[+−-]?\s*(?:0(?:\.\d+)?|1(?:\.0+)?)(?![\d.])'
+        r'(?:\s*[~～–—至-]\s*[+−-]?\s*(?:0(?:\.\d+)?|1(?:\.0+)?)(?![\d.]))?)')
+    year_range = re.compile(r'(?<![\d.])(?:19|20)\d{2}\s*(?:年\s*)?[–—~～至-]\s*(?:19|20)\d{2}\s*年')
     metric = re.compile(r'准确率|精度|误差|提升|降低|减少|增加|时延|延迟|耗时|吞吐|性能|距离|次数|加速|召回|得分|分数|比例|Pass@|accuracy|latency|speedup|error|score', re.I)
     rating_reading = _defined_rating_reading(text)
     for span in abstract_spans(text):
         source = span['text']
+        design_counts = experimental_setup_count_spans(source)
+        reported_values = {number.span() for measurement in reported_statistic.finditer(source)
+                           for number in _NUMBER.finditer(source, *measurement.span('values'))}
+        range_years = {number.span() for window in year_range.finditer(source)
+                       for number in _NUMBER.finditer(source, *window.span())}
         coefficients = _coefficient_tokens(source)
         fit_scores = {value.span() for scores in _REPORTED_DETERMINATION_SCORES.finditer(source)
                       for value in _NUMBER.finditer(source, *scores.span('values'))}
@@ -1450,8 +1466,7 @@ def numeric_candidates(text):
                                  or bool(clock_unit.match(after) and procedure.search(before)
                                          and not re.search(r'(?:测得|耗时|时延|降至|增加至)', before[-32:])))
             statistical_qualifier = bool(p_value.search(before) and Decimal(match.group().replace(',', '')) <= 1)
-            measured_statistic = bool(reported_statistic.search(before)
-                                      and Decimal(match.group().replace(',', '')) <= 1)
+            measured_statistic = match.span() in reported_values
             measured_workdays = bool(re.match(r'\s*工\s*作\s*日', after)
                                        and re.search(r'周\s*期|工\s*期|耗\s*时|时\s*长|交\s*付', source))
             observation_day = re.search(r'第\s*$', before) and re.match(r'\s*(?:天|日|周|小时|次|轮|回合)', after)
@@ -1482,7 +1497,7 @@ def numeric_candidates(text):
                 and not re.search(r'(?:(?<![A-Za-z0-9_])[A-Za-z]|[=<>+*/^])\s*-$', before))
             if match.span() in contextual_exclusions:
                 reason = contextual_exclusions[match.span()]
-            elif re.match(r'\s*年', after):
+            elif match.span() in range_years or re.match(r'\s*年', after):
                 reason = 'year'
             elif re.search(r'第\s*$', before) and re.match(r'\s*[章节部分项]', after):
                 reason = 'section_or_ordinal'
@@ -1514,7 +1529,8 @@ def numeric_candidates(text):
                     unicodedata.normalize('NFKC', before), re.I)):
                 reason = 'identifier_or_metric_index'
             elif (match.span() not in coefficients and match.span() not in atomic_percent_parts
-                    and not (negative_measure or interval_endpoint) and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
+                    and not (negative_measure or interval_endpoint or measured_statistic)
+                    and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
                   or (re.search(r'[A-Za-z]\s+$', before) and re.match(r'\s*-\s*\d+[A-Za-z]', after)))):
                 reason = 'identifier_or_metric_index'
             elif count_unit == 'k Token' and not native_unit:
@@ -1522,7 +1538,7 @@ def numeric_candidates(text):
             elif not (match.span() in coefficients or match.span() in fit_scores or match.span() in thermal_settings
                       or match.span() in rating_values or match.span() in rating_context
                       or protocol_duration or fixed_condition or measured_statistic or measured_workdays
-                      or match.span() in process_settings or match.span() in settings
+                      or match.span() in process_settings or match.span() in settings or match.span() in design_counts
                       or measured_unit or match.span() in contextual_units or metric.search(source) or additional_metric
                       or (classification and re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?)', match.group())
                           and not re.match(r'[A-Za-z0-9_]', after))
@@ -1546,6 +1562,10 @@ def numeric_candidates(text):
                     row['signed_coefficient'] = coefficients[match.span()]
                 if match.span() in rating_context:
                     row.update(role='comparison_condition', condition_kind='rating_measurement_context')
+                elif match.span() in design_counts:
+                    row.update(role='comparison_condition', condition_kind='experimental_design_count')
+                elif _simulation_effect_condition(before, after):
+                    row.update(role='comparison_condition', condition_kind='simulation_effect')
                 elif (match.span() in settings or match.span() in thermal_settings or protocol_duration
                         or statistical_qualifier or fixed_condition or observation_day or analysis_cutoff
                         or match.span() in process_settings
@@ -2587,6 +2607,13 @@ def validate_structure(data, context, model, *, check_coverage=True):
             declared_unit = _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(d['unit'].strip()))
             for value in represented:
                 matching = [c for c in scoped if c['value'] == value]
+                setup_kinds = {'simulation_effect', 'experimental_design_count'}
+                if any(c.get('condition_kind') in setup_kinds for c in matching):
+                    span = next(span for span in context['abstract_spans'] if span['id'] == sid)
+                    locations = _source_quote_locations(d['text'], span)
+                    quoted = [c for c in matching if any(start <= c['start'] < end for start, end in locations)]
+                    require(any(c.get('condition_kind') not in setup_kinds for c in quoted or matching),
+                            'numeric value is not a candidate in declaration source')
                 units = {c.get('unit') for c in matching}
                 if declared_unit or units <= _NATIVE_RESULT_UNITS:
                     require(declared_unit in units, 'numeric unit is not a candidate in declaration source')
@@ -2748,6 +2775,8 @@ _SUBARRAY_CHANNEL_COMPARISON = re.compile(
 
 
 def retrieval_signals(declaration, block):
+    from numeric_literal_percent import literal_percent_witness
+
     text = lexical(block['text'])
     original_metric = declaration.get('metric', '')
     metric = lexical(original_metric)
@@ -2767,6 +2796,10 @@ def retrieval_signals(declaration, block):
     if matches:
         score += 6
         signals.append({'kind': 'metric', 'terms': matches, 'weight': 6})
+    if block['block_type'] == 'Paragraph' and literal_percent_witness(declaration, block['text']):
+        score += 24
+        signals.append({'kind': 'metric', 'terms': [original_metric], 'weight': 24})
+        signals.append({'kind': 'literal_percentage_measurement', 'weight': 24})
     if (block['block_type'] == 'Paragraph' and declaration.get('unit') in {'%', '％'}
             and re.fullmatch(r'子阵级(?:的)?控制通道(?:压缩|减少|缩减)(?:率|比例)', metric)
             and _SUBARRAY_CHANNEL_COMPARISON.search(normalized(block['text']))
@@ -5109,6 +5142,19 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered, *, sco
     for error in unresolved:
         identifier = error.get('declaration_id')
         reason = error.get('reason', '')
+        if reason == 'missing metric' and declarations.get(identifier):
+            # A locator may emit blank rows for descriptive or setup-only
+            # spans. Retire only completely empty, source-bound placeholders;
+            # unrelated missing result coverage must remain unresolved.
+            if all(isinstance(row.get('abstract_span_id'), str)
+                   and row['abstract_span_id'] in required_by_span
+                   and not required_by_span[row['abstract_span_id']]
+                   and all(row.get(field) == '' for field in ('number', 'metric', 'unit'))
+                   and isinstance(row.get('text'), str)
+                   and grounded_quote(row['text'], spans[row['abstract_span_id']])
+                   for row in declarations[identifier]):
+                rejected.append(identifier)
+            continue
         unit_error = reason == 'numeric unit is not a candidate in declaration source'
         mapping_error = reason.startswith(('mapped experiment classification lacks supporting source text',
                                            'experiment is not a descendant of chapter'))
@@ -5370,7 +5416,8 @@ def _source_supported_locator_scope(experiments, model, allowed_native):
         section = sections.get(sid)
         parent_id = section.get('parent_id') if section else None
         if (sid not in allowed_native and parent_id and _has_native_heading(model, section)
-                and re.search(r'影响|效应|结果|分布|指标|性能|effect|results?|performance', section['title'], re.I)):
+                and re.search(r'影响|效应|结果|分布|指标|性能|评价|评估|effect|results?|performance|evaluation|assessment',
+                              section['title'], re.I)):
             while parent_id in sections and sections[parent_id].get('parent_id') is not None:
                 parent = sections[parent_id]
                 if parent_id in allowed_native and _has_native_heading(model, parent):
@@ -7352,9 +7399,11 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
             result['message'] = '前置条件未全部通过，未执行数值一致性检测。'
             return result
         params['stage'] = 'numeric_verifier'
+        from numeric_literal_percent import bind_aggregate_percentage
         from numeric_statistical_evidence import timed_group_result_scope
 
         for declaration in structure['declarations']:
+            bind_aggregate_percentage(declaration)
             if scope := timed_group_result_scope(declaration):
                 declaration['condition'] = scope['condition']
         candidates, retrieval = retrieve_candidates(structure['declarations'], structure['mappings'], model)

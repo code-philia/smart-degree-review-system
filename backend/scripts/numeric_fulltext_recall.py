@@ -60,7 +60,7 @@ def add_fulltext_candidates(declaration, current, model):
         context_kinds = {signal['kind'] for signal in context_signals}
         if 'metric' not in context_kinds and 'sample_count' not in kinds:
             return None
-        if has_identity and not (identities & context_kinds):
+        if has_identity and not (identities & context_kinds or 'literal_percentage_measurement' in kinds):
             return None
         if not (any(_RESULT_SECTION.search(title) for title in titles)
                 or _AUTHORED_RESULT.search(source['text'])):

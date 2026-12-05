@@ -448,3 +448,30 @@ def test_chinese_black_heading_keeps_toc_header_table_formula_and_parent_guards(
     ir = native_ir(monkeypatch, chapters() + noise)
     attach_navigation('unused.pdf', ir)
     assert len(ir['numeric_navigation']['sections']) == 2
+
+
+def test_unresolved_bookmarks_fall_back_to_native_body_headings(monkeypatch):
+    outline = [(1, 'OLE_LINK1', 1), (1, 'OLE_LINK2', 3)]
+    rows = [
+        row(1, '目录'),
+        row(1, '第2章 融合模型 ................................. 3', y=192),
+        *chapters(),
+        row(3, '2.1 实证分析', y=215, size=14),
+        row(3, '2023 −155,40', y=250, size=14),
+        row(3, '实证分析中报告的资本回报率为11.73%。', y=285, size=12, font='SimSun'),
+    ]
+    ir = native_ir(monkeypatch, rows, outline)
+    original = copy.deepcopy(ir)
+
+    attach_navigation('unused.pdf', ir)
+
+    assert ir['numeric_navigation']['source'] == 'native_numbered_headings'
+    assert ir['numeric_navigation']['toc_visible_page'] == 1
+    model = navigation_model(ir)
+    intro, chapter, result = model['sections'].values()
+    assert (intro['page'], chapter['page'], result['page']) == (2, 3, 3)
+    assert result['title'] == '2.1 实证分析'
+    assert result['parent_id'] == chapter['section_id']
+    witness = next(block for block in model['blocks'] if '11.73%' in block['text'])
+    assert witness['section_id'] == result['section_id']
+    assert ir['nodes'] == original['nodes'] and ir['layout'] == original['layout']

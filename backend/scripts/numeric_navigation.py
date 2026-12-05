@@ -413,7 +413,8 @@ def attach_navigation(pdf, ir):
         if active_root:
             admitted.append(item)
     if not admitted:
-        return ir
+        # Some PDFs carry internal anchors as bookmarks but no usable outline.
+        return _attach_native_navigation(ir)
     # Preserve every resolved top-level boundary, including bibliography/end matter.
     end_boundaries = [{'page': x['page'], 'y': x['y']} for x in resolved if x['level'] == 1 and x['section_id'] not in {a['section_id'] for a in admitted} and x['page'] >= admitted[0]['page']]
     toc_lines = []
