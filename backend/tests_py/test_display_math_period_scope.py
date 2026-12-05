@@ -168,6 +168,35 @@ class DisplayMathPeriodScopeTests(unittest.TestCase):
         ])
         self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [596])
 
+    def split_typographic_case(self, *, tail_block=7, brace_font='txexs', close=True, tag=True):
+        rows = [
+            ('𝑧(ℎ) =', [188, 165, 221, 177], 4),
+            ('conﬁrmed,', [231, 148, 285, 160], 7),
+            ('𝑃(ℎ),', [315, 148, 370, 160], 7),
+            ('rejected,', [231, 165, 275, 177], 7),
+            ('¬𝑃(ℎ) ∧ 𝑁(ℎ),', [315, 165, 389, 177], 7),
+            ('inconclusive,', [231, 182, 298, 194], 7),
+            ('其他情况.', [315, 182, 378, 194], tail_block),
+            ('\uf8f1\uf8f4\uf8f2', [224, 143, 230, 166], 8),
+            ('\uf8f4\uf8f3' if close else '\uf8f4', [224, 172, 230, 199], 8),
+            ('在正文中须根据原文核实.', [80, 210, 271, 222], 10),
+        ]
+        if tag:
+            rows.append(('(4.16)', [489, 165, 523, 177], 6))
+        ir = native_ir(rows)
+        for fragment in ir['layout']['pages'][0]['lines'][7:9]:
+            fragment['chars'] = [{'text': g, 'font': brace_font} for g in fragment['text']]
+        return ir
+
+    def test_piecewise_text_states_with_a_split_tex_brace_and_tag(self):
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(self.split_typographic_case())], [210])
+
+    def test_partial_or_unrelated_fragments_do_not_protect_prose_periods(self):
+        for options in ({'tail_block': 9}, {'brace_font': 'UnknownFont'}, {'close': False}, {'tag': False}):
+            with self.subTest(options=options):
+                self.assertEqual([f['location']['bounding_rect']['y1']
+                                  for f in findings(self.split_typographic_case(**options))], [182, 210])
+
     def test_numbered_optimization_annotation_terminal_dot_is_formula(self):
         ir = native_ir([
             ('max', [143, 270, 164, 282], 3),

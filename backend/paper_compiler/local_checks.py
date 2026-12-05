@@ -1,5 +1,6 @@
 """Six native-text checks over the shared Paper Model / Paper IR. No network."""
 import re
+import unicodedata
 from statistics import median
 from .structure import (abstract_sections, is_conclusion_heading, is_contents_heading, section_display_name,
                         strip_duplicate_chapter_prefix, unnumbered_section_title, _contents_page)
@@ -622,6 +623,69 @@ def _multiline_case_terminal(box, block, lines, width, equation_number, relation
     return False
 
 
+_BRACE_GLYPHS = re.compile(r'[⎧⎨⎩⎪\uf8f1-\uf8f4]+')
+_BRACE_SHAPE = re.compile(r'⎧⎪*⎨⎪*⎩')
+_TEX_BRACE_FONT = re.compile(r'(?:[A-Z]{6}\+)?txexs?', re.I)
+_TEX_BRACE_GLYPHS = str.maketrans('\uf8f1\uf8f2\uf8f3\uf8f4', '⎧⎨⎩⎪')
+_CASE_LABEL_VALUE = re.compile(r'(?:[A-Za-z][A-Za-z0-9_-]{0,24}|[+−-]?\d+(?:\.\d+)?)\s*[,;，；]')
+
+
+def _native_case_braces(page):
+    """Group the vertical pieces of a native left brace, including TeX glyphs."""
+    fragments = {}
+    for line in page['lines']:
+        glyphs = re.sub(r'\s+', '', line['text'])
+        if not _BRACE_GLYPHS.fullmatch(glyphs) or line.get('block_id') is None:
+            continue
+        if re.search(r'[\uf8f1-\uf8f4]', glyphs):
+            chars = [c for c in line.get('chars', []) if c.get('text', '').strip()]
+            if not chars or any(not _TEX_BRACE_FONT.fullmatch(c.get('font') or '') for c in chars):
+                continue
+            glyphs = glyphs.translate(_TEX_BRACE_GLYPHS)
+        fragments.setdefault(line['block_id'], []).append((line['bbox'], glyphs))
+    for parts in fragments.values():
+        parts.sort(key=lambda part: part[0][1])
+        boxes = [box for box, _ in parts]
+        if (_BRACE_SHAPE.fullmatch(''.join(glyphs for _, glyphs in parts))
+                and all(abs(box[0] - boxes[0][0]) <= 2 and abs(box[2] - boxes[0][2]) <= 2 for box in boxes)
+                and all(current[1] - previous[3] <= previous[3] - previous[1]
+                        for previous, current in zip(boxes, boxes[1:]))):
+            yield boxes[0][0], boxes[0][1], max(box[2] for box in boxes), max(box[3] for box in boxes)
+
+
+def _split_brace_case_terminal(box, block, lines, width, braces, equation_number, relation):
+    """Identify the final condition of a numbered equation with separate branch labels."""
+    height = box[3] - box[1]
+
+    def center(rect):
+        return (rect[1] + rect[3]) / 2
+
+    def same_row(left, right):
+        return min(left[3], right[3]) - max(left[1], right[1]) >= .4 * height
+
+    for brace in braces:
+        if not (brace[2] < box[0] and brace[1] < box[1] < box[3] <= brace[3]
+                and brace[3] - box[3] <= height):
+            continue
+        rows = [(rect, text) for rect, text, _, _, owner in lines if owner == block
+                and brace[1] <= center(rect) <= brace[3]]
+        values = [rect for rect, text in rows if 0 <= rect[0] - brace[2] <= height and rect[2] < box[0]
+                  and _CASE_LABEL_VALUE.fullmatch(unicodedata.normalize('NFKC', text))]
+        if not any(same_row(rect, box) for rect in values):
+            continue
+        if not any(rect[1] < box[1] - height / 2 and any(same_row(rect, condition) and
+                    abs(condition[0] - box[0]) <= height / 2 and text.endswith((',', ';', '，', '；'))
+                    for condition, text in rows) for rect in values):
+            continue
+        left = [rect for rect, text, *_ in lines if 0 <= brace[0] - rect[2] <= 2 * height
+                and abs(center(rect) - center(brace)) <= height and relation.fullmatch(text[-1:])
+                and not re.search(r'[\u3400-\u9fff]', text)]
+        if any(rect[0] >= max(box[2], width * .72) and equation_number.fullmatch(text)
+               and any(same_row(rect, lhs) for lhs in left) for rect, text, *_ in lines):
+            return True
+    return False
+
+
 def _display_math_periods(ir):
     """Only proven native display-math terminal dots, never whole paragraphs."""
     pages = {p['page_index']: p for p in ir['layout']['pages']}
@@ -659,6 +723,7 @@ def _display_math_periods(ir):
     result = set()
     for page, lines in by_page.items():
         width = pages[page]['width']
+        case_braces = tuple(_native_case_braces(pages[page]))
         for box, text, node_id, dot, block in lines:
             if (not text.endswith('.') or re.search(r'[。！？!?]|\.(?!\d)', text[:-1])):
                 continue
@@ -686,7 +751,8 @@ def _display_math_periods(ir):
                 result.add((node_id, dot))
                 continue
             if (re.search(r'[\u3400-\u9fff]', text) and box[0] >= width * .25
-                    and _multiline_case_terminal(box, block, lines, width, equation_number, relation)):
+                    and (_multiline_case_terminal(box, block, lines, width, equation_number, relation)
+                         or _split_brace_case_terminal(box, block, lines, width, case_braces, equation_number, relation))):
                 result.add((node_id, dot))
                 continue
             # A numbered optimization can split the objective and a short
