@@ -793,10 +793,12 @@ def _marker_size_ratio(line: Line, match: re.Match[str]) -> float | None:
     return median(marker_sizes) / median(body_sizes)
 
 
-def _body_citation_style(body: list[Line], labels: set[int]) -> float | None:
+def _body_citation_style(body: list[Line], labels: set[int], record_codes: dict[Line, tuple[int, int]]) -> float | None:
     ratios = []
     for line in body:
         for match in _CITATION.finditer(line.text):
+            if match.span() == record_codes.get(line):
+                continue
             number = match.group(1)
             if number.isdigit() and int(number) in labels:
                 ratio = _marker_size_ratio(line, match)
@@ -984,6 +986,16 @@ _TABLE_INTERVAL_HEADER = re.compile(
     r'(?:(?:分数|分值|评分|得分|数值|取值|参数|置信|测量|数据)?(?:区间|范围)'
     r'|(?:(?:scores?|values?|confidence|measurement|parameters?)\s+)?(?:intervals?|ranges?))', re.I)
 _TABLE_INTERVAL_CELL = re.compile(r'\[\s*(\d{1,8})\s*[,，]\s*(\d{1,8})\s*\]')
+_DEFECT_SUMMARY_HEADER = re.compile(
+    r'(?:缺陷|故障|问题|异常)\s*(?:摘要|描述|明细|记录|标题)|'
+    r'(?:defect|issue|fault|bug)\s+(?:summary|description|title)', re.I)
+_DEFECT_RECORD_CODE = re.compile(
+    r'\s*\[[A-Z][A-Z0-9_-]{1,15}\]\s*(?P<code>\[0\d{2,7}\])(?=\s*[^\W\d_])')
+
+
+def _overlaps_row(cell: Line, other: Line) -> bool:
+    y0, y1 = cell.bbox[1], cell.bbox[3]
+    return min(y1, other.bbox[3]) - max(y0, other.bbox[1]) >= (y1 - y0) / 2
 
 
 def _table_interval_lines(body: list[Line]) -> set[Line]:
@@ -1005,9 +1017,8 @@ def _table_interval_lines(body: list[Line]) -> set[Line]:
         intervals.sort(key=lambda line: line.bbox[1])
 
         def has_neighbor(cell):
-            x0, y0, x1, y1 = cell.bbox
-            return any((other.bbox[2] < x0 - 3 or other.bbox[0] > x1 + 3)
-                       and min(y1, other.bbox[3]) - max(y0, other.bbox[1]) >= (y1 - y0) / 2
+            return any((other.bbox[2] < cell.bbox[0] - 3 or other.bbox[0] > cell.bbox[2] + 3)
+                       and _overlaps_row(cell, other)
                        for other in page_lines)
 
         for header in headers:
@@ -1026,6 +1037,45 @@ def _table_interval_lines(body: list[Line]) -> set[Line]:
                 top = y
             if len(column) >= 2:
                 result.update(column)
+    return result
+
+
+def _defect_record_code_spans(body: list[Line]) -> dict[Line, tuple[int, int]]:
+    """Recognize tagged issue codes in a numbered table without excluding the whole cell."""
+    by_page = defaultdict(list)
+    for line in body:
+        by_page[line.page].append(line)
+    result = {}
+    for page_lines in by_page.values():
+        candidates = {line: match.span('code') for line in page_lines
+                      if (match := _DEFECT_RECORD_CODE.match(line.text.translate(_BRACKET_TRANSLATION)))}
+        if not candidates:
+            continue
+        headers = [line for line in page_lines if _DEFECT_SUMMARY_HEADER.fullmatch(line.text.strip())]
+        row_numbers = [line for line in page_lines if re.fullmatch(r'\d{1,6}', line.text.strip())]
+        for header in headers:
+            x0, top, _, bottom = header.bbox
+            height = bottom - top
+            aligned = sorted((line for line in page_lines if line.bbox[1] > top
+                              and abs(line.bbox[0] - x0) <= height / 2), key=lambda line: line.bbox[1])
+            column = []
+            for line in aligned:
+                gap = line.bbox[1] - top
+                if gap > 3 * height:
+                    break
+                if any(index.bbox[2] <= line.bbox[0] - 3 and _overlaps_row(line, index) for index in row_numbers):
+                    column.append(line)
+                elif not column or gap > 1.5 * height:
+                    break
+                # A wrapped description can continue without an index.
+                # Only its numbered row may contribute a record code.
+                top = line.bbox[1]
+            if len(column) < 2:
+                continue
+            for line in column:
+                if (span := candidates.get(line)) and not any(start < span[1] and end > span[0]
+                        for start, end in (*line.citation_links, *line.superscript_ranges)):
+                    result[line] = span
     return result
 
 
@@ -1069,7 +1119,8 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
     dimension_lines = _diagram_dimension_lines(body)
     interval_lines = _table_interval_lines(body)
     reference_body = [line for line in body if line not in interval_lines and line not in dimension_lines]
-    citation_style = _body_citation_style(reference_body, labels)
+    record_codes = _defect_record_code_spans(reference_body)
+    citation_style = _body_citation_style(reference_body, labels, record_codes)
     citations = set()
     missing_targets = []
     occurrences = ((line, number, marker, span, ())
@@ -1078,6 +1129,8 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
     wrapped = (item for item in _continued_citations(body, max(labels), citation_style)
                if not interval_lines.intersection(item[4]))
     for line, number, marker, text_range, parts in list(occurrences) + list(wrapped):
+        if not parts and tuple(text_range) == record_codes.get(line):
+            continue
         citations.add(number)
         if number not in labels:
             finding = _finding(22, line, f'正文引用 {marker} 无对应参考文献',

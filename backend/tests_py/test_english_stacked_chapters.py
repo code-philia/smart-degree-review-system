@@ -71,6 +71,31 @@ def test_stacked_english_chapter_headings_preserve_peer_body_and_conclusion(tmp_
     assert not findings & {'引言', '主体', '结论'}
 
 
+@pytest.mark.parametrize('native_body', [True, False])
+def test_stacked_background_intro_scopes_only_native_body_chapters(tmp_path, native_body):
+    original = english_thesis(tmp_path / 'original.pdf')
+    pdf = tmp_path / 'background-intro.pdf'
+    with pymupdf.open(original) as doc:
+        intro = doc[4]
+        intro.add_redact_annot(pymupdf.Rect(52, 255, 560, 305))
+        intro.apply_redactions()
+        intro.insert_text((56, 310.5), 'Introduction and Background', fontsize=25)
+        body = doc[5]
+        if not native_body:
+            body.add_redact_annot(pymupdf.Rect(52, 195, 560, 320))
+            body.apply_redactions()
+        body.insert_text((92, 345), 'Introduction', fontsize=14)
+        body.insert_text((92, 550), 'Summary', fontsize=14)
+        doc.save(pdf)
+
+    ir = build_paper(pdf, include_citations=False, allow_incomplete_structure=True)
+    admission = ir['metadata']['document_admission']
+    findings = {item['token'] for item in detect_ir(ir, [34])['34']['findings']}
+    expected_missing = [] if native_body else ['主体']
+    assert admission['structure']['missing_sections'] == expected_missing
+    assert findings & {'引言', '主体', '结论'} == set(expected_missing)
+
+
 def test_small_stacked_labels_do_not_supply_a_missing_english_conclusion(tmp_path):
     ir = build_paper(english_thesis(tmp_path / 'stacked.pdf', visible_conclusion=False),
                      include_citations=False, allow_incomplete_structure=True)

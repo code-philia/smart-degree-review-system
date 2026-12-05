@@ -103,6 +103,30 @@ def test_aligned_score_intervals_are_not_citations_but_the_adjacent_column_is():
     assert [f['token'] for f in result['24']['findings']] == ['26', '50', '63']
 
 
+@pytest.mark.parametrize('marked_reference', [False, True])
+def test_appendix_defect_record_codes_do_not_hide_real_citations(marked_reference):
+    description = '[MOD] [0189] Control response failed; see [5].'
+    first = description.index('[0189]')
+    raised = ((first, first + len('[0189]')),) if marked_reference else ()
+    lines = [line(1, '第1章 绪论', 50), line(1, '已有研究[1]，亦见文献[0077]。', 100),
+             line(2, '参考文献', 50), line(2, '[1] Author. First work.', 100),
+             line(2, '[5] Author. Work cited by the appendix.', 120), line(2, '[12] Author. Unused work.', 140),
+             line(3, '附录1 缺陷记录', 50),
+             Line(3, '序号', (80, 100, 110, 112), 600, 800),
+             Line(3, '缺陷摘要', (185, 100, 230, 112), 600, 800),
+             Line(3, '1', (80, 120, 90, 132), 600, 800),
+             Line(3, 'An earlier defect description', (185, 120, 465, 132), 600, 800),
+             Line(3, 'continues on the next line.', (185, 132, 465, 144), 600, 800),
+             Line(3, '2', (80, 151, 90, 163), 600, 800),
+             Line(3, description, (185, 151, 465, 163), 600, 800, superscript_ranges=raised),
+             Line(3, '3', (80, 171, 90, 183), 600, 800),
+             Line(3, '[MOD] [0012] Status flag delayed.', (185, 171, 465, 183), 600, 800),
+             line(3, '附录正文参见文献[0115]。', 215)]
+    result = detect_lines(lines, [22, 24])
+    assert [f['token'] for f in result['22']['findings']] == (['77', '189', '115'] if marked_reference else ['77', '115'])
+    assert [f['token'] for f in result['24']['findings']] == ['12']
+
+
 def test_native_citation_destination_recovers_bare_number_only(tmp_path):
     path = tmp_path / 'linked-citation.pdf'
     pdf = pymupdf.open()

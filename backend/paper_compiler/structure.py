@@ -8,7 +8,7 @@ _ROMAN_NUMBER = r'(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|i
 _ENGLISH_CHAPTER_PREFIX = re.compile(
     rf'^chapter\s+(?P<number>\d+|{_ROMAN_NUMBER})(?=$|[\s:：\-–—]|[.．](?!\d))'
     r'(?:\s*[:：\-–—.．]\s*|\s+)?', re.I)
-_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:contextualization|thesis\s+overview))?)$', re.I)
+_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview))?)$', re.I)
 _CONCLUSION_COMPOSITE_TITLES = (
     r'(?:讨论[与和及]总结|(?:研究)?结论[与和及]相关建议|'
     r'(?:全文)?讨论[与和及]结论|'
@@ -128,7 +128,7 @@ def _rows(page, *, with_source=False):
                 stacked_english_title = (text.lower().startswith('chapter') and normal_size
                                          and size > normal_size * 1.3 and size <= other_size <= size * 1.35
                                          and abs(a[0] - b[0]) <= size * .3
-                                         and 0 < b[1] - a[3] <= size * 2.25)
+                                         and 0 < b[1] - a[3] <= size * 2.5)
                 if ((peer_style and (same_row or next_row)) or stacked_english_title) and not _LEADER.search(other):
                     text += ' ' + other
                     break

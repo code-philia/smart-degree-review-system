@@ -398,7 +398,8 @@ def _achievement_directory(ir, visual_rows):
 def core_parts(ir, *, abstracts=None):
     visual_rows = rows(ir)
     abstracts = current_abstract_sections(ir, visual_rows) if abstracts is None else abstracts
-    profile = ir.get('metadata', {}).get('document_admission', {}).get('structure', {}).get('profile', 'chinese-thesis')
+    structure = ir.get('metadata', {}).get('document_admission', {}).get('structure', {})
+    profile = structure.get('profile', 'chinese-thesis')
     texts = [compact(text) for _, _, text, _ in visual_rows]
     def chapter_title(text):
         return compact(unnumbered_section_title(text))
@@ -431,7 +432,9 @@ def core_parts(ir, *, abstracts=None):
         '关键词': any(value['has_keywords'] for value in abstracts.values()) or any(re.match(r'^(?:关键词|关键字|keywords?)(?:[:：]|$)', text) for text in texts),
         '目录': 'ToC' in kinds or any(is_contents_heading(text) for _, _, text, _ in visual_rows),
         '引言': any(_INTRO.fullmatch(text) for text in headings),
-        '主体': any(node['kind'] == 'Section' and node['attrs'].get('level', 1) == 1 and
+        # Admission can bind split source headings that still occupy separate IR nodes.
+        '主体': structure.get('observed_sections', {}).get('主体') is True or
+                any(node['kind'] == 'Section' and node['attrs'].get('level', 1) == 1 and
                     any(child['kind'] == 'Heading' and any(body_start <= (_source(span) or {}).get('page_index', -1) < body_end for span in child['provenance']) and not _INTRO.fullmatch(chapter_title(child['text'])) and
                         not is_conclusion_heading(child['text'])
                         for child in (by_id[nid] for nid in node['children'])) for node in ir['nodes']),
