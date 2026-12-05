@@ -11,7 +11,9 @@ from paper_compiler.frontend import build_paper
 from paper_compiler.local_checks import keyword_row_fragments, keyword_row_text
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
-_KEYWORDS = re.compile(r"^\s*(关键词|关键字|key\s*words?|index\s+terms)\s*[:：]\s*(.*)$", re.I)
+_KEYWORD_LABEL = r"关键词|关键字|key\s*words?|index\s+terms"
+_KEYWORDS = re.compile(rf"^\s*({_KEYWORD_LABEL})\s*[:：]\s*(.*)$", re.I)
+_KEYWORD_LABEL_FRAGMENT = re.compile(rf"(?:{_KEYWORD_LABEL}|key|index)", re.I)
 _SEPARATOR = re.compile(r"\s*[,，;；、]\s*")
 
 
@@ -69,13 +71,19 @@ def _keyword_layout_lines(lines):
     replacements, consumed = {}, set()
     indices = {id(line): index for index, line in enumerate(lines)}
     for line in lines:
-        if not _KEYWORDS.match(str(line.get("text", "")).strip()) or not line.get("bbox"):
+        text = str(line.get("text", "")).strip()
+        if not line.get("bbox") or not (_KEYWORDS.match(text) or _KEYWORD_LABEL_FRAGMENT.fullmatch(text)):
             continue
         parts = keyword_row_fragments(line, lines, _KEYWORDS.match)
         if len(parts) < 2:
             continue
+        # Justified PDF text can expose "Key", "words:" and the terms as
+        # separate fragments. Accept the row only after the label is complete.
+        row = _joined_keyword_row(parts)
+        if not _KEYWORDS.match(row["text"].strip()):
+            continue
         joined = [indices[id(part)] for part in parts]
-        replacements[min(joined)] = _joined_keyword_row(parts)
+        replacements[min(joined)] = row
         consumed.update(joined)
     return [replacements[i] if i in replacements else line
             for i, line in enumerate(lines) if i in replacements or i not in consumed]

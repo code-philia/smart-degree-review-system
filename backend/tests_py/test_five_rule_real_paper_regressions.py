@@ -67,6 +67,44 @@ class RealPaperRegressionTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual([item['token'] for item in result['findings']], ['4-9'])
 
+    def test_spaced_labels_on_fragmented_equations_normalize_math_italic_suffixes(self):
+        lines = [line(1, 'Chapter 2 Methods', 60),
+                 Line(1, '𝑞𝑡 + 𝜀𝑡\u2001(2𝑎)', (200, 180, 277, 195), 600, 800),
+                 Line(1, '𝑞𝑡 + 𝜈𝑡\u2001(2𝑏)', (200, 210, 277, 225), 600, 800),
+                 line(1, 'The study uses three cohorts\u2001(2c)', 240),
+                 line(1, '(2-1)', 270, 490),
+                 line(2, 'Equation (2a) and equation (2b) give the estimates. See equation (2c).', 120)]
+        result = detect_lines(lines, [18])['18']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['token'] for item in result['findings']], ['2c'])
+
+    def test_model_qualified_local_equation_number_requires_matching_display_label(self):
+        lines = [line(1, 'Chapter 3 Methods', 60),
+                 Line(1, 'Model 3, eq. (2)', (288, 115, 359, 127), 600, 800),
+                 Line(1, 'Model 3, eq. (9)', (288, 140, 359, 152), 600, 800),
+                 Line(1, 'Model 4, eq. (2)', (288, 165, 359, 177), 600, 800),
+                 line(1, 'For our separate calculation see equation (2).', 190),
+                 line(2, '(3.2)', 225, 490)]
+        result = detect_lines(lines, [18])['18']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['text_excerpt'] for item in result['findings']],
+                         ['Model 3, eq. (9)', 'Model 4, eq. (2)',
+                          'For our separate calculation see equation (2).'])
+
+    def test_math_font_fragments_can_identify_numbered_display_equations(self):
+        lines = [line(1, '第4章 方法', 60),
+                 line(1, '依据式（4-8）、式（4-9）和式（4-10）计算，另见式（4-11）。', 120),
+                 line(1, '(4-1)', 150, 490),
+                 Line(1, 'in =', (292, 186, 320, 218), 600, 800),
+                 Line(1, 'Ƹ Ǜǎ푖ႅ（4-8）', (334, 181, 409, 232), 600, 800, math_ranges=((0, 7),)),
+                 Line(1, 'ƻ푖 = min 1, Ǚ푖（4-9）', (252, 270, 378, 315), 600, 800,
+                      math_ranges=((0, 2), (12, 14))),
+                 Line(1, '采用另一组样本（4-10）', (247, 330, 380, 350), 600, 800),
+                 Line(1, 'Ƹ Ǜǎ푖ႅ（4-11）', (334, 375, 409, 425), 600, 800, math_ranges=((0, 7),))]
+        result = detect_lines(lines, [18])['18']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['token'] for item in result['findings']], ['4-10', '4-11'])
+
     def test_malformed_numeric_bracket_does_not_crash_detection(self):
         lines = [line(1, '第1章 绪论', 60),
                  line(1, '范围[1-3-5]不是文献引用，已有研究[1]。', 100),

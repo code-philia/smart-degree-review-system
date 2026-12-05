@@ -13,6 +13,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
+from unicodedata import normalize
 
 import pymupdf
 
@@ -47,8 +48,9 @@ _STORED_VARIABLE = re.compile(r'^[A-Za-z_]\w{0,12}\s*[(（](?:HBM|DRAM|SRAM|BRAM
 _FORMULA_REFERENCE = re.compile(r'(?:公式[\s:：]*|(?<![公方模形范样类])式\s*|equation[\s:：]*|eq\.?[\s:：]*)[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]', re.I)
 # Bare English references require chapter numbering; EQ1 and equation 4x are also code/data.
 _BARE_EN_FORMULA_REFERENCE = re.compile(r'\b(?:equations?|eqs?\.?)[\s:：]*(\d+(?:\s*[.．–—－−-]\s*\d+)+[a-z]?)(?!\w|[.．–—－−-]\s*\d|[–—－−-]\s*$)', re.I)
-_DISPLAY_FORMULA = re.compile(r'^[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]$', re.I)
-_DISPLAY_FORMULA_TAIL = re.compile(r'[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]\s*$', re.I)
+_DISPLAY_FORMULA_NUMBER = r'\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z\U0001d400-\U0001d6a5]?'
+_DISPLAY_FORMULA_TAIL = re.compile(rf'[（(]\s*({_DISPLAY_FORMULA_NUMBER})\s*[)）]\s*$', re.I)
+_MODEL_FORMULA_PREFIX = re.compile(r'\bmodel\s+(\d+)\s*[,，:：]\s*$', re.I)
 _FORMULA_VARIABLE = r'A-Za-z\u0370-\u03ff\U0001d400-\U0001d7ff'
 _FORMULA_LEFT_HAND_SIDE = re.compile(
     rf'^[{_FORMULA_VARIABLE}][{_FORMULA_VARIABLE}\d_\u0300-\u036f]*'
@@ -57,6 +59,8 @@ _FORMULA_MATH_SYNTAX = re.compile(
     r'[\u0300-\u036f∑∫√−×÷\U0001d400-\U0001d7ff]|(?:\b\d+|\))\s*[+*/-]\s*(?:\w|\()')
 _FORMULA_RATIO = re.compile(rf'[{_FORMULA_VARIABLE}\d)]\s*/\s*[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_PROSE = re.compile(r'[\u3400-\u9fff]|[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2}')
+_FORMULA_RELATION = '=≈≡'
+_FORMULA_LABEL_SPACES = '\u2000\u2001\u2002\u2003'
 _FORMULA_WRAP_OPERATORS = '+−-×*/⋅·'
 _FORMULA_TERM_START = re.compile(rf'^[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_SOURCE_CITATION = r'[\[［][0-9,，\s–—－-]+[\]］]'
@@ -100,6 +104,7 @@ class Line:
     span_sizes: tuple[tuple[int, int, float], ...] = ()
     citation_links: tuple[tuple[int, int], ...] = ()
     superscript_ranges: tuple[tuple[int, int], ...] = ()
+    math_ranges: tuple[tuple[int, int], ...] = ()
 
 
 def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
@@ -127,6 +132,7 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                         cursor = 0
                         span_sizes = []
                         superscript_ranges = []
+                        math_ranges = []
                         for span in raw['spans']:
                             start = max(0, cursor - left_trim)
                             end = min(len(content), cursor + len(span['text']) - left_trim)
@@ -134,6 +140,8 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                                 span_sizes.append((start, end, float(span['size'])))
                                 if span.get('flags', 0) & pymupdf.TEXT_FONT_SUPERSCRIPT:
                                     superscript_ranges.append((start, end))
+                                if 'math' in span.get('font', '').casefold():
+                                    math_ranges.append((start, end))
                             cursor += len(span['text'])
                         citation_links = []
                         if citation_rects:
@@ -149,7 +157,8 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                                     citation_links.append((match.start(), match.end()))
                         lines.append(Line(page_number, content, tuple(raw['bbox']),
                                           page.rect.width, page.rect.height, tuple(span_sizes),
-                                          tuple(citation_links), tuple(superscript_ranges)))
+                                          tuple(citation_links), tuple(superscript_ranges),
+                                          tuple(math_ranges)))
         return lines, len(pdf)
 
 
@@ -323,7 +332,7 @@ def _rule_6(abstract: list[Line], body: list[Line]) -> dict:
 
 
 def _formula_key(number: str) -> str:
-    return re.sub(r'\s+', '', number).translate(str.maketrans({'．': '.', '-': '.', '–': '.', '—': '.', '－': '.', '−': '.'})).casefold()
+    return re.sub(r'\s+', '', normalize('NFKC', number)).translate(str.maketrans({'-': '.', '–': '.', '—': '.', '−': '.'})).casefold()
 
 
 def _formula_targets(number: str) -> list[str]:
@@ -410,19 +419,40 @@ def _wrapped_display_equation(previous: Line, line: Line, label_start: int) -> b
                 and (_FORMULA_MATH_SYNTAX.search(suffix) or _FORMULA_RATIO.search(suffix)))
 
 
+def _native_numbered_formula(line: Line, label_start: int, page_lines: list[Line]) -> bool:
+    """Ground an attached label when PDF glyph codes obscure the equation."""
+    expression = line.text[:label_start].rstrip()
+    x0, y0, x1, y1 = line.bbox
+    if (not line.math_ranges or x0 < line.page_width * .25
+            or x1 - x0 > line.page_width * .35 or _FORMULA_PROSE.search(expression)):
+        return False
+    if sum(len(expression[start:end].strip()) for start, end in line.math_ranges) < 2:
+        return False
+    if any(symbol in expression for symbol in _FORMULA_RELATION):
+        return True
+    # A preceding expression and its label can belong to different native text lines.
+    return any(0 <= x0 - fragment.bbox[2] <= line.page_width * .05
+               and y0 <= (fragment.bbox[1] + fragment.bbox[3]) / 2 <= y1
+               and fragment.text.rstrip().endswith(tuple(_FORMULA_RELATION))
+               and not _FORMULA_PROSE.search(fragment.text) for fragment in page_lines)
+
+
 def _rule_18(body: list[Line]) -> dict:
     displayed = set()
+    by_page = defaultdict(list)
+    for line in body:
+        by_page[line.page].append(line)
     for index, line in enumerate(body):
         content = line.text.strip()
-        marker = _DISPLAY_FORMULA.match(content)
-        if marker and (line.bbox[0] > line.page_width * .55
-                       or (len(content) < 20 and re.search(r'[.．–—－−-]', marker.group(1)))):
-            displayed.add(_formula_key(marker.group(1)))
-            continue
         trailing = _DISPLAY_FORMULA_TAIL.search(content)
         if not trailing:
             continue
-        expression = content[:trailing.start()].rstrip()
+        if trailing.start() == 0 and (line.bbox[0] > line.page_width * .55
+                                     or (len(content) < 20 and '.' in _formula_key(trailing.group(1)))):
+            displayed.add(_formula_key(trailing.group(1)))
+            continue
+        prefix = content[:trailing.start()]
+        expression = prefix.rstrip()
         formula_like = line.bbox[0] > line.page_width * .45 or (
             line.bbox[0] > line.page_width * .25
             and bool(re.search(r'[=+−×∙∑<>≤≥]', expression)))
@@ -439,10 +469,16 @@ def _rule_18(body: list[Line]) -> dict:
                              and abs((x0 + x1) / 2 - line.page_width / 2) <= line.page_width * .075
                              and equation_expression
                              and (_FORMULA_MATH_SYNTAX.search(expression) or _FORMULA_RATIO.search(expression)))
-        if centered_equation or wide_equation or (formula_like and x1 > line.page_width * .7):
+        # A wide typographic gap identifies a tag even on a short continuation fragment.
+        separated_tag = (prefix.rstrip(' \t').endswith(tuple(_FORMULA_LABEL_SPACES))
+                         and x0 > line.page_width * .15
+                         and not _FORMULA_PROSE.search(expression)
+                         and _FORMULA_MATH_SYNTAX.search(expression))
+        label_start = len(line.text) - len(line.text.lstrip()) + trailing.start()
+        if (centered_equation or wide_equation or (formula_like and x1 > line.page_width * .7)
+                or separated_tag or _native_numbered_formula(line, label_start, by_page[line.page])):
             displayed.add(_formula_key(trailing.group(1)))
-        elif index and _wrapped_display_equation(
-                body[index - 1], line, len(line.text) - len(line.text.lstrip()) + trailing.start()):
+        elif index and _wrapped_display_equation(body[index - 1], line, label_start):
             displayed.add(_formula_key(trailing.group(1)))
     displayed_groups = {key[:-1] for key in displayed if key[-1].isalpha()}
     findings = []
@@ -471,8 +507,12 @@ def _rule_18(body: list[Line]) -> dict:
                 return _result(reason='有公式引用，但未可靠识别独立公式编号')
             number = re.sub(r'\s+', '', match.group(1)).replace('．', '.')
             targets = _formula_targets(number)
+            model = (_MODEL_FORMULA_PREFIX.search(reference_context[:formula_start])
+                     if match.group(0).lower().startswith('eq') else None)
             for target in targets:
                 if target in displayed or target in displayed_groups:
+                    continue
+                if model and '.' not in target and f'{model.group(1)}.{target}' in displayed:
                     continue
                 token = number if len(targets) == 1 else target
                 findings.append(_finding(18, line, f'公式引用 {number} 的目标 {target} 在公式编号中不存在',

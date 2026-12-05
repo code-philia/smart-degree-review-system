@@ -12,13 +12,20 @@ VERSION = 'numeric-navigation/1.4'
 
 
 def title_key(text):
+    if chapter := _CHAPTER.fullmatch(text.strip()):
+        return re.sub(r'\s+', '', chapter[3]).casefold().strip(':：.、')
     text = re.sub(r'\s+', '', text).casefold()
     text = re.sub(r'^(?:第[一二三四五六七八九十百\d]+章|chapter\d+|\d+(?:\.\d+)*[.:：]?)', '', text)
     return text.strip(':：.、')
 
 
 
-_CHAPTER = re.compile(r'^(?:第\s*([一二三四五六七八九十百\d]+)\s*章|chapter\s+(\d+))\s*[:：.、]?\s*(.*)$', re.I)
+_ENGLISH_CHAPTERS = dict(zip(
+    'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(),
+    range(1, 21)))
+_CHAPTER = re.compile(
+    r'^(?:第\s*([一二三四五六七八九十百\d]+)\s*章|chapter\s+(\d+|(?:'
+    + '|'.join(_ENGLISH_CHAPTERS) + r')\b))\s*[:：.、]?\s*(.*)$', re.I)
 _SUBSECTION = re.compile(r'^(\d+(?:\.\d+){1,3})(?:\s+|(?=[\u3400-\u9fff“‘「『\x22\x27]))(.*)$')
 _LEADER = re.compile(r'(?:\.\s*){3,}|…{2,}|⋯')
 _FIGURE_TABLE_LIST_ENTRY = re.compile(r'^\s*(?:[图表]\s*|(?:fig(?:ure)?\.?|table)\s+)\d', re.I)
@@ -28,6 +35,8 @@ _END_TITLE = re.compile(r'^(?:参考文献|致谢|附录(?:\s*[A-Z一二三四�
 def _chapter_number(value):
     if value.isdecimal():
         return int(value)
+    if value.casefold() in _ENGLISH_CHAPTERS:
+        return _ENGLISH_CHAPTERS[value.casefold()]
     digits = dict(zip('一二三四五六七八九', range(1, 10)))
     if value == '十':
         return 10

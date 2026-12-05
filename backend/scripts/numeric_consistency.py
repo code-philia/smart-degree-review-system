@@ -711,6 +711,15 @@ _GENE_EXPRESSION_TOTALS = re.compile(
     rf'{_OBSERVED_COUNT_VERB}\s*(?P<count>{_NUMBER.pattern})\s*个\s*差异表达基因\s*[，,]\s*其中\s*'
     rf'(?P<up>{_NUMBER.pattern})\s*个\s*上调\s*(?:、|，|和|与|及)\s*(?P<down>{_NUMBER.pattern})\s*个\s*下调'
 )
+_OBSERVED_SCREENING_ENDPOINT = re.compile(
+    r'候\s*选[^，,。；;！？]{1,26}?(?:由|从)[^，,。；;！？]{1,24}?'
+    rf'(?:收\s*敛|缩\s*减|筛\s*减)\s*至\s*(?P<count>{_NUMBER.pattern})\s*个\s*'
+    r'(?:并\s*)?进\s*入\s*(?:实\s*验|实\s*测)?\s*验\s*证'
+)
+_OBSERVED_ACTIVITY_SUBTOTAL = re.compile(
+    rf'其\s*中\s*(?P<count>{_NUMBER.pattern})\s*个\s*(?:具\s*备|具\s*有|表\s*现\s*出)\s*'
+    r'[^，,。；;！？\d]{0,22}?活\s*性'
+)
 _PROJECTED_COUNT = re.compile(r'(?:若|假设|预计|计划|预期|拟(?:采用|开展|进行|实施|在|用|对|通过))[^。！？；;]*$')
 _RESIDUE_POSITION_RANGE = re.compile(
     r'(?:[NC]\s*端|第)\s*(?P<start>\d+)\s*[~～–—-]\s*(?P<end>\d+)\s*(?:位|aa\s*片段)', re.I
@@ -877,9 +886,12 @@ _RMSE_TEMPERATURE_LIST = re.compile(
     rf'(?:\s*(?:以及|和|与|、)\s*{_NUMBER.pattern})+)\s*{_CELSIUS}', re.I
 )
 _PERCENTAGE_POINT_RESULTS = re.compile(
-    rf'(?:提高|提升|降低|减少|下降|上升|增加|相差)\s*(?:了|约)?\s*(?P<values>{_NUMBER.pattern}'
-    rf'(?:\s*(?:以及|和|与|、)\s*{_NUMBER.pattern})*)\s*个?\s*百分点'
+    rf'(?:提高|提升|降低|减少|下降|上升|增加|相差|高出|低于|平均差距)\s*(?:了|约|为)?\s*(?P<values>{_NUMBER.pattern}'
+    rf'(?:\s*(?:以及|和|与|、)\s*{_NUMBER.pattern})*)\s*{_PERCENTAGE_POINT_WORD}'
 )
+_REPORTED_MULTIPLIER_RANGE = re.compile(
+    r'(?:均?为|是|达到|相当于)\s*(?:前者|原来|对照组|基准值)?\s*(?:的\s*)?'
+    rf'(?P<values>{_NUMBER.pattern}\s*[-–—~～至]\s*{_NUMBER.pattern})\s*倍(?![半体数率频])')
 _VALIDATION_SETUP = re.compile(r'(?:采用|选取|使用)[^。！？]{0,60}?工况[^。！？]{0,24}?(?:验证|校验)')
 _VALIDATION_COHORT = re.compile(
     r'(?<![\d.])(?P<count>\d+)\s*组\s*工况\s*的\s*(?:(?:总体|整体)?平均\s*)?RMSE', re.I
@@ -907,6 +919,10 @@ _TEST_TEMPERATURE_CONDITION = re.compile(
     rf'(?(introduced)|(?=\s*(?:(?:条件|工况|范围)?(?:下(?!降)|内|时)|'
     rf'[^，,。；;！？]{{0,32}}?{_NUMBER.pattern}{_PERCENT_UNIT.pattern})))'
 )
+_TEST_TEMPERATURE_CONDITION_SERIES = re.compile(
+    rf'(?:在|于|当)\s*(?P<values>{_NUMBER.pattern}\s*{_CELSIUS}'
+    rf'(?:\s*(?:、|以及|和|及|与)\s*{_NUMBER.pattern}\s*{_CELSIUS})+)'
+    r'\s*(?:条件|工况)?(?:下(?!降)|时)')
 _STANDARD_TEST_RECIPE = re.compile(
     r'(?:试\s*验|实\s*验|检\s*测|测\s*定)\s*(?:(?:方\s*法|条\s*件)\s*)?[（(]\s*'
     rf'(?P<values>{_NUMBER.pattern}{_PERCENT_UNIT.pattern}\s*(?:[\u3400-\u9fff]\s*){{0,8}}?'
@@ -988,10 +1004,13 @@ def _observed_cardinal_values(text):
     """Retain result counts as native atoms, including a written Chinese digit."""
     written_digits = dict(zip('一二三四五六七八九', map(str, range(1, 10)))) | {'两': '2'}
     counts = {}
-    for pattern, groups in ((_OBSERVED_OUTPUT_COUNT, ('count',)),
-                            (_GENE_EXPRESSION_TOTALS, ('count', 'up', 'down'))):
+    for pattern, groups in ((_OBSERVED_OUTPUT_COUNT, ('count',)), (_OBSERVED_SCREENING_ENDPOINT, ('count',)),
+                            (_GENE_EXPRESSION_TOTALS, ('count', 'up', 'down')),
+                            (_OBSERVED_ACTIVITY_SUBTOTAL, ('count',))):
         for match in pattern.finditer(text):
             if _PROJECTED_COUNT.search(text[:match.start()]):
+                continue
+            if pattern is _OBSERVED_ACTIVITY_SUBTOTAL and not any(end < match.start() for _, end in counts):
                 continue
             for group in groups:
                 counts[match.span(group)] = match[group]
@@ -1199,6 +1218,11 @@ def _contextual_measurements(source):
         if not _HYPOTHETICAL_RESULT.match(source.lstrip()):
             for number in _NUMBER.finditer(source, *match.span('values')):
                 units[number.span()] = '个百分点'
+    for match in _REPORTED_MULTIPLIER_RANGE.finditer(source):
+        clause = re.split(r'[。；;！？]', source[:match.start()])[-1]
+        if not _HYPOTHETICAL_RESULT.match(clause.lstrip()):
+            for number in _NUMBER.finditer(source, *match.span('values')):
+                units[number.span()] = '倍'
     for match in _OBSERVED_GENE_EXPRESSION.finditer(source):
         if not re.search(r'(?:若|假设|预计|计划)[^，。！？；;]*$', source[:match.start()]):
             for number in _NUMBER.finditer(source, *match.span('counts')):
@@ -1245,7 +1269,8 @@ def _contextual_measurements(source):
 def _validation_settings(source):
     settings = {item.span('count') for pattern in (_VALIDATION_COHORT, _ALLOCATION_PLAN_SCOPE)
                 for item in pattern.finditer(source)}
-    for pattern in (_ASSIGNED_PERCENTAGE_GROUP, _STANDARD_TEST_RECIPE, _TEST_INLET_PPM, _TEST_TEMPERATURE_CONDITION):
+    for pattern in (_ASSIGNED_PERCENTAGE_GROUP, _STANDARD_TEST_RECIPE, _TEST_INLET_PPM,
+                    _TEST_TEMPERATURE_CONDITION, _TEST_TEMPERATURE_CONDITION_SERIES):
         for setup in pattern.finditer(source):
             settings.update(number.span() for number in _NUMBER.finditer(source, *setup.span('values')))
     if _VALIDATION_SETUP.search(source):
@@ -1308,6 +1333,12 @@ _OBSERVATION_TIME_PREFIX = re.compile(r'连续\s*(?:运行|运转|工作|试验|
 _OBSERVATION_TIME_CONDITION = re.compile(r'(?:在|于)\s*\d+(?:\.\d+)?\s*(?:°\s*C|℃|摄氏度)|条件下|工况下', re.I)
 _OBSERVATION_TIME_OUTCOME = re.compile(
     r'^[，,、]\s*.{0,30}(?:去除率|选择性|穿透(?:容量|硫容)|处理效率|响应率|准确率|保持|达到|测得)', re.I | re.S)
+_COMPLETION_DURATION = re.compile(
+    rf'(?:在|于)\s*(?P<temperature>{_NUMBER.pattern})\s*{_CELSIUS}\s*下\s*'
+    rf'(?:(?:反\s*应|运\s*行|处\s*理)\s*)?(?P<duration>{_NUMBER.pattern})'
+    r'\s*(?:h(?:ours?)?|小\s*时)(?![A-Za-z0-9_])\s*(?:内|(?:后\s*)?(?:即|便|就|已))\s*'
+    r'完成(?!\s*(?:了\s*)?(?:测\s*定|测\s*量|记\s*录|采\s*集|取\s*样|实\s*验|试\s*验))', re.I
+)
 
 
 def _observed_duration_is_context(before, after, unit):
@@ -1374,6 +1405,10 @@ def numeric_candidates(text):
         contextual_units, contextual_exclusions = _contextual_measurements(source)
         contextual_units.update(dict.fromkeys(operating_state_tokens(source), '种'))
         settings = _validation_settings(source) | _deposition_temperature_settings(source)
+        completion_readings = [reading for reading in _COMPLETION_DURATION.finditer(source)
+                               if not _PROJECTED_COUNT.search(source[:reading.start()])]
+        completion_durations = {reading.span('duration') for reading in completion_readings}
+        settings.update(reading.span('temperature') for reading in completion_readings)
         settings.update(number.span() for window in _OPTICAL_ACQUISITION_BAND.finditer(source)
                         for number in _NUMBER.finditer(source, *window.span('limits')))
         rating_values = set()
@@ -1455,7 +1490,7 @@ def numeric_candidates(text):
                     native_unit = trailing_unit
             literal_unit = _canonical_result_unit(native_unit)
             observed_duration_context = _observed_duration_is_context(before, after, native_unit)
-            if (literal_unit == 'h' and not observed_duration_context
+            if (literal_unit == 'h' and not observed_duration_context and match.span() not in completion_durations
                     and not re.search(r'(?:运行时[长间]|持续时间|工作时长|续航(?:时长|时间)?|历时|耗时)\s*(?:为|达到?|约)?\s*$', before)):
                 native_unit = None
                 literal_unit = None

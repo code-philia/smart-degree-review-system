@@ -59,3 +59,16 @@ def test_explicit_group_share_keeps_the_reported_denominator():
     assert literal_percent_witness(declaration, '两项核心故障合计10套，占不合格品的83%。')
     assert not literal_percent_witness(declaration, '两项核心故障合计10套，占全部产品的83%。')
     assert not literal_percent_witness(declaration, '单项核心故障合计10套，占不合格品的83%。')
+
+
+def test_decimal_multiplier_and_percentage_point_readings_keep_both_amounts():
+    text = '零售平台的货币化率在各年均为前者的1.5-2.9倍。平均差距11.8个\n百分点。节庆季度比可比季度高出0.34个百分点。'
+    candidates, _ = numeric.numeric_candidates(text)
+    assert {row['value'] for row in candidates if row.get('role') is None} == {'1.5', '2.9', '11.8', '0.34'}
+
+
+def test_coordinated_temperatures_all_belong_to_the_experimental_conditions():
+    text = '在50 ℃、60 ℃和65 ℃下对结晶样品的降解活性分别较对照提高3倍、14倍和22倍。熔解温度达到90℃。'
+    candidates, _ = numeric.numeric_candidates(text)
+    assert {row['value'] for row in candidates if row.get('role') == 'comparison_condition'} == {'50', '60', '65'}
+    assert {row['value'] for row in candidates if row.get('role') is None} == {'3', '14', '22', '90'}

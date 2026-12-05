@@ -19,3 +19,19 @@ def test_observation_interval_stays_attached_to_the_assessed_outcome():
 def test_idle_clock_setting_does_not_become_a_duration_measurement():
     candidates, _ = n.numeric_candidates('静置设备，观察周期默认6 h。')
     assert not any(c['value']=='6' and c.get('unit')=='h' for c in candidates)
+
+
+def test_observed_completion_time_is_a_result_under_the_stated_temperature():
+    source = '以完整包装盒为底物，催化剂\n在50 ℃下反应30 h 即完成绝大部分材料的解聚。'
+    candidates, _ = n.numeric_candidates(source)
+    assert [(item['value'], item.get('role'), item.get('unit')) for item in candidates] == [
+        ('50', 'comparison_condition', None), ('30', None, 'h'),
+    ]
+    context = {'abstract': source, 'abstract_spans': n.abstract_spans(source), 'numeric_candidates': candidates}
+    assert n._uncovered_structure_candidates([], context) == [{'abstract_span_id': 'a1', 'value': '30', 'unit': 'h'}]
+
+
+def test_scheduled_reading_does_not_become_an_observed_completion_time():
+    source = '计划将试件在50 ℃下反应30 h 后进行离线测定。'
+    candidates, _ = n.numeric_candidates(source)
+    assert not any(item.get('unit') == 'h' and item.get('role') != 'comparison_condition' for item in candidates)

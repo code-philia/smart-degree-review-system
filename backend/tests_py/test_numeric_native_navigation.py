@@ -475,3 +475,27 @@ def test_unresolved_bookmarks_fall_back_to_native_body_headings(monkeypatch):
     witness = next(block for block in model['blocks'] if '11.73%' in block['text'])
     assert witness['section_id'] == result['section_id']
     assert ir['nodes'] == original['nodes'] and ir['layout'] == original['layout']
+
+
+def test_no_outline_recovers_spelled_english_chapters_and_ignores_running_numbers(monkeypatch):
+    rows = [
+        row(1, 'Table of Contents'),
+        row(1, 'Chapter Two Results ................................. 31', y=182),
+        row(2, 'Chapter One Introduction', font='TimesNewRoman-Bold'),
+        row(2, 'The text describes the purpose and design of this field study.', y=171,
+            size=12, font='TimesNewRoman-Regular'),
+        row(3, 'Chapter Two Results', font='TimesNewRoman-Bold'),
+        row(3, '2.1 Summary of results', y=220, size=14, font='TimesNewRoman-Bold'),
+        row(3, '22 /', y=250, size=14, font='TimesNewRoman-Bold'),
+        row(4, '2.2 Seasonal effects', y=220, size=14, font='TimesNewRoman-Bold'),
+        row(4, 'Seasonal results show an increase of 0.4 percentage points.', y=250,
+            size=12, font='TimesNewRoman-Regular'),
+    ]
+    ir = native_ir(monkeypatch, rows)
+    attach_navigation('unused.pdf', ir)
+    model = navigation_model(ir)
+    intro, results, summary, seasonal = model['sections'].values()
+    assert (intro['title'], results['title']) == ('Chapter One Introduction', 'Chapter Two Results')
+    assert summary['parent_id'] == seasonal['parent_id'] == results['section_id']
+    assert any('0.4 percentage' in block['text'] and block['section_id'] == seasonal['section_id']
+               for block in model['blocks'])

@@ -34,6 +34,42 @@ def test_semantic_prompt_includes_keywords_from_fragmented_continuation_rows():
     assert f['english_keywords']['values'] == expected
     assert json.dumps(expected, ensure_ascii=False) in prompt_for('bilingual_keywords_correspondence_check', f)
 
+@pytest.mark.parametrize('first,second', [('Key', 'words:'), ('Index', 'Terms:'), ('Keywords', ':')])
+def test_fragmented_keyword_label_ends_abstract_and_supplies_semantic_prompt(first, second):
+    prose = 'A compiler detects unsafe instructions.'
+    result = facts(page(0, [
+        ('关键词：编译器；程序分析；加权图', [80, 110, 320, 122]),
+        ('Abstract', [250, 145, 350, 165]),
+        (prose, [80, 200, 380, 212]),
+        (first, [80, 260, 130, 274]),
+        (second, [140, 260, 174, 274]),
+        ('Compiler;', [184, 261, 228, 274]),
+        ('Program', [238, 261, 282, 274]),
+        ('Analysis;', [292, 261, 344, 274]),
+        ('Weighted', [354, 261, 405, 274]),
+        ('Graph', [80, 280, 118, 294]),
+        ('IV', [290, 780, 310, 792]),
+    ]))
+    expected = ['Compiler', 'Program Analysis', 'Weighted Graph']
+    assert result['english_keywords'] is not None
+    assert result['english_keywords']['values'] == expected
+    assert result['locations']['english_keywords']['page_number'] == 1
+    assert result['english_abstract'] == prose
+    assert json.dumps(expected) in prompt_for('bilingual_keywords_correspondence_check', result)
+
+
+def test_keyword_label_fragments_require_a_shared_physical_row():
+    result = facts(page(0, [
+        ('Abstract', [250, 145, 350, 165]),
+        ('Key', [80, 180, 110, 192]),
+        ('words: compiler testing', [115, 200, 250, 212]),
+        ('Key', [80, 230, 110, 242]),
+        ('words: program synthesis', [300, 230, 465, 242]),
+        ('Key words can be cited within abstract prose.', [80, 260, 305, 272]),
+    ]))
+    assert result['english_keywords'] is None
+    assert 'Key words can be cited within abstract prose.' in result['english_abstract']
+
 @pytest.mark.parametrize('last,continued,expected',[
     ('Large Language Model, Intel AMX,','Performance Prediction',['Large Language Model','Intel AMX','Performance Prediction']),
     ('Missing Modality,','Contrastive Learning, Diffusion Model',['Missing Modality','Contrastive Learning','Diffusion Model']),
