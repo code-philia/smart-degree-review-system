@@ -12,7 +12,7 @@ _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'
     r'(?:作者简介及)?(?:攻读(?:硕士|博士)?(?:学位)?期间|作者在学期间)'
-    r'(?:(?:已|所)?发表(?:的|或录用的)?(?:学术)?论文(?:目录|清单)?|'
+    r'(?:(?:已|所)?发表(?:的|或录用的)?(?:学术)?论文(?:[和与及]科研成果)?(?:目录|清单)?|'
     r'(?:学术)?论文[和与及]科研成果(?:目录|清单)?|(?:取得的|的)?(?:研究|科研|学术)成果(?:目录|清单)?)|'
     r'listofpapers|'
     r'(?:listof)?(?:(?:academic|research)?publications(?:and(?:research)?achievements)?|(?:research)?achievements))$', re.I)
@@ -1004,6 +1004,7 @@ def chapter_labels(ir):
     for page, box, _, _ in visual:
         page_top[page] = min(page_top.get(page, box[1]), box[1])
     full_size = {}
+    joined_padded_headers = set()
     for page, box, text, node in visual:
         height = page_height.get(page, 0)
         key = compact(text)
@@ -1011,15 +1012,21 @@ def chapter_labels(ir):
         margin_field = box[1] < height * _TOP_MARGIN and 0 < box[3] - box[1] <= body * 1.05
         # Large page padding can move both fields below the usual top-margin
         # band. Look for the named fields only in the first native text band.
-        padded_field = (body_font and font and 0 < font <= body_font * 1.05
-                        and box[1] - page_top[page] <= 3
-                        and (_INSTITUTION_THESIS_LABEL.fullmatch(key) or _CHAPTER_LABEL.fullmatch(key)))
-        if (height and (margin_field or padded_field)
+        padded = body_font and font and 0 < font <= body_font * 1.05 and box[1] - page_top[page] <= 3
+        padded_field = padded and (_INSTITUTION_THESIS_LABEL.fullmatch(key) or _CHAPTER_LABEL.fullmatch(key))
+        # A PDF can encode both fields in one small native row. A recognized
+        # institution prefix and an actual chapter title establish its identity.
+        institution = _INSTITUTION_THESIS_LABEL.match(key)
+        joined_padded = (padded and font < body_font * .9 and institution
+                         and key[institution.end():] in prominent_titles)
+        if (height and (margin_field or padded_field or joined_padded)
                 and node['kind'] not in {'TableCell', 'Caption'}
                 and len(key) <= 60
                 and not re.search(r'[，。；：！？,;:!?]|[.]\s*$', text)
                 and horizontal(node, box)):
             full_size.setdefault(key, []).append((page, box, node))
+            if joined_padded:
+                joined_padded_headers.add((page, node['id'], tuple(box)))
     corroborated = {}
     widths = {page['page_index']: page['width'] for page in ir['layout']['pages']}
     for text, candidates in full_size.items():
@@ -1031,6 +1038,9 @@ def chapter_labels(ir):
                      and abs(b[2] / widths[p] - box[2] / widths[page]) <= .01}
             if len(peers) >= 2:
                 corroborated.setdefault(page, []).append((box, text, node))
+                row = (page, node['id'], tuple(box))
+                if row in joined_padded_headers:
+                    running_headers.add(row)
     for page, candidates in corroborated.items():
         margin = page_height[page] * _TOP_MARGIN
         for box, text, node in candidates:
@@ -1245,6 +1255,10 @@ def _technical_bracket(text, start, end):
         before.rstrip().endswith(('∈', '∉', '∊'))
         or re.match(r'(?:区间|范围|interval|range)', after, re.I)
         or re.search(r'(?:区间|范围|\binterval|\brange)\s*$', before, re.I)
+        or (
+            re.fullmatch(r'\s*\d{1,3}\s*[,，]\s*\d{1,3}\s*', text[start+1:end-1])
+            and re.search(r'(?:归\s*一\s*化\s*[到至为]|\bnormali[sz](?:e[ds]?|ing)\s+to)\s*$', before, re.I)
+        )
     )
 
 

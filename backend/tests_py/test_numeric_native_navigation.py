@@ -40,6 +40,34 @@ def chapters():
             row(3, '第2 章', 230, right=278), row(3, '融合模型', 294, right=358)]
 
 
+def test_chinese_section_ordinals_bind_only_catalogued_native_headings(monkeypatch):
+    rows = [
+        row(1, '目录', 270, right=325),
+        row(1, '第一章 绪论....................1', y=155, size=12),
+        row(1, '第一节 背景....................1', y=175, size=12),
+        row(1, '第二章 融合模型....................2', y=195, size=12),
+        row(1, '第一节 数据描述....................2', y=215, size=12),
+        *chapters(),
+        row(2, '第一节 背景', y=205, size=14),
+        row(3, '第一节', x=208, y=195, size=14, right=250),
+        row(3, '数据描述', x=263, y=195, size=14, right=319),
+        row(3, '模型核验的计量记录为42个，原始结果与清单对应。', y=228, size=12, font='Song-Regular'),
+        row(3, '第二节 目录中没有的标题', y=345, size=14),
+    ]
+    ir = native_ir(monkeypatch, rows)
+
+    attach_navigation('unused.pdf', ir)
+
+    model = navigation_model(ir)
+    sections = list(model['sections'].values())
+    assert [section['title'] for section in sections] == [
+        '第1 章 绪论', '第一节 背景', '第2 章 融合模型', '第一节 数据描述',
+    ]
+    assert sections[1]['parent_id'] == sections[0]['section_id']
+    assert sections[3]['parent_id'] == sections[2]['section_id']
+    assert any('42个' in b['text'] and b['section_id'] == sections[3]['section_id'] for b in model['blocks'])
+
+
 @pytest.mark.parametrize('catalog_title', ['融合模型', '校验模型'])
 def test_catalog_and_native_typography_bind_a_chapter_begun_midpage(monkeypatch, catalog_title):
     rows = [row(1, '目录', 270, y=125, right=325),

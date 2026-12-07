@@ -41,6 +41,44 @@ def test_standalone_arithmetic_with_a_chinese_label_proves_its_equation_number()
     assert [finding['token'] for finding in result['findings']] == ['3-2', '3-3']
 
 
+@pytest.mark.parametrize(('expression', 'left', 'right'), [
+    ('(1/v) ∂ψ(r,t)/∂t = Ω·∇(D) − Σψ + Q', 110, 526),
+    ('v = C₀ · j + α, j = jg + jl', 228, 407),
+])
+def test_native_display_expression_proves_its_label(expression, left, right):
+    lines = [
+        line(1, '第1章 绪论', 40),
+        line(1, '(2-1)', 100, left=480),
+        line(1, expression + '  (2-2)', 160, left=left, right=right),
+        line(1, 'x = the result is expressed by · a factor (2-3)', 195, left=left, right=right),
+        line(1, '分别根据式（2-2）和式（2-3）计算。', 230),
+    ]
+    result = detect_lines(lines, [18])['18']
+    assert [finding['token'] for finding in result['findings']] == ['2-3']
+
+
+def test_period_before_native_formula_tag_keeps_adjacent_expression_identity():
+    def math(text, bounds):
+        return Line(1, text, bounds, 595, 842, math_ranges=((0, len(text)),))
+
+    lines = [
+        line(1, '第1章 绪论', 40),
+        line(1, '(3-1)', 90, left=480),
+        math('𝑝𝑞=𝑃𝑞/∑', (90, 150, 136, 161)),
+        math('𝑞′', (136, 153, 143, 161)),
+        math('𝑃𝑞′', (145, 150, 157, 162)),
+        line(1, '。（3-3）', 149, left=158, right=196),
+        math('𝑝𝑞=𝑃𝑞/∑', (90, 185, 136, 196)),
+        line(1, '补充说明。', 184, left=136, right=195),
+        line(1, '。（3-4）', 184, left=197, right=235),
+        math('𝑝𝑞=𝑃𝑞/∑', (90, 225, 136, 236)),
+        line(1, '。（3-5）', 224, left=177, right=215),
+        line(2, '依式（3-3）、式（3-4）和式（3-5）计算。', 240),
+    ]
+    result = detect_lines(lines, [18])['18']
+    assert [finding['token'] for finding in result['findings']] == ['3-4', '3-5']
+
+
 @pytest.mark.parametrize('source', [
     '见 Li 与 Zhang[16] 的2017年作者稿第12–13页，式(24)–(26)',
     '所引文献第69–72页，式(29)–(30)',

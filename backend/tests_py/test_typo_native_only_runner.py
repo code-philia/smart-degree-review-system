@@ -75,9 +75,10 @@ def wrapped_native_ir(tmp_path, lines):
     ('作', '动', []),
     ('做', '作', ['作']),
 ])
+@pytest.mark.parametrize('reference_predicate', ['中的监测条件同时检查', '列示监测条件并记录'])
 def test_typo_reads_a_wrapped_word_after_a_body_reference_misclassified_as_a_caption(
-        tmp_path, monkeypatch, line_start, suggestion, expected):
-    previous = '表3-2 中的监测条件同时检查采样频次和复核阈值是否符合标准。动'
+        tmp_path, monkeypatch, line_start, suggestion, expected, reference_predicate):
+    previous = f'表3-2 {reference_predicate}采样频次和复核阈值是否符合标准。动'
     quote = f'{line_start}序列匹配率根据采集数据与参考记录的实际重合情况分别计算并汇总。'
     caption = '表3-3 监测数据汇总'
     ir = wrapped_native_ir(tmp_path, [previous, quote, caption])

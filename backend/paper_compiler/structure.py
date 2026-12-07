@@ -10,7 +10,7 @@ _ENGLISH_CHAPTER_PREFIX = re.compile(
     r'(?:\s*[:：\-–—.．]\s*|\s+)?', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview))?)$', re.I)
 _CONCLUSION_COMPOSITE_TITLES = (
-    r'(?:讨论[与和及]总结|(?:研究)?结论[与和及]相关建议|'
+    r'(?:讨论[与和及]总结|(?:研究)?结论[与和及](?:相关|政策)建议|'
     r'(?:全文)?讨论[与和及]结论|'
     r'(?:主要|研究)?结论[与和及](?:(?:政策|管理|实践|理论)?启示)|'
     r'(?:主要|研究)?结论[、及与和](?:主要)?创新点[与和及](?:未来)?展望)'
@@ -58,7 +58,7 @@ def is_conclusion_heading(text):
 
 def is_contents_heading(text):
     title = re.sub(r'\s+', '', unicodedata.normalize('NFKC', text)).casefold()
-    return title in {'目录', '目次', 'contents', 'tableofcontents'}
+    return title in {'目录', '目次', 'contents', 'tableofcontents', 'listofcontents'}
 
 
 def is_bibliography_heading(text):
@@ -362,9 +362,13 @@ def abstract_sections(pages, profile):
             size, box = source.get('font_size', 0), source.get('bbox', [])
             heading = unnumbered_section_title(text)
             chapter = english_chapter_prefix(text) or re.match(r'^第\s*[一二三四五六七八九十百\d\s]+章', text)
+            # Preliminary review forms can yield heading-shaped table cells.
+            # A body-size typed heading needs a page-opening position.
+            typed_chapter = (source.get('is_heading') and size >= normal_size and box
+                             and box[1] < page.get('height', 842) * .25)
             chapter_heading = (chapter and len(text) <= 100 and not re.search(r'[，。；;!?！？]', text)
                                and (_BODY.fullmatch(heading) or is_conclusion_heading(text)
-                                    or source.get('is_heading') or source.get('is_bold')
+                                    or typed_chapter or source.get('is_bold')
                                     or (normal_size and size > normal_size * 1.15)))
             if (compact in {'目录', '目次', 'contents', 'tableofcontents', '致谢', 'acknowledgements'}
                     or (compact in {'参考文献', 'references', 'bibliography'}

@@ -16,7 +16,7 @@ PROSE = 'We analyze a document processing method and compare its accuracy across
 
 def english_thesis(path: Path, *, visible_conclusion=True, chapter_separator=None,
                    conclusion_title=None, chapter_numbers=(1, 2, 3), native_intro=True,
-                   chinese_abstract=True, chinese_abstract_title='摘要'):
+                   chinese_abstract=True, chinese_abstract_title='摘要', contents_title='Contents'):
     with pymupdf.open() as doc:
         def text_page(heading):
             page = doc.new_page()
@@ -34,7 +34,7 @@ def english_thesis(path: Path, *, visible_conclusion=True, chapter_separator=Non
         abstract = text_page('Abstract')
         abstract.insert_text((56, 355), 'Keywords: processing; analysis', fontsize=10)
         toc = doc.new_page()
-        toc.insert_text((56, 115), 'Contents', fontsize=16)
+        toc.insert_text((56, 115), contents_title, fontsize=16)
         for i, label in enumerate(('Introduction', 'Comparative Study', conclusion_title or 'Conclusion', 'References')):
             toc.insert_text((56, 165 + 20 * i), f'{label} ......................... {i + 1}', fontsize=10)
 
@@ -201,3 +201,13 @@ def test_english_thesis_with_two_abstracts_still_runs_both_comparisons(tmp_path,
     monkeypatch.setattr(semantic, '_run_aligned_abstract', compare_abstracts)
     run(bilingual, sorted(BILINGUAL_RULES))
     assert sorted(compared) == ['abstracts', 'keywords']
+
+
+@pytest.mark.parametrize('title, expected', [('List of Contents', True), ('List of Figures', False)])
+def test_list_of_contents_title_is_typed_as_toc(tmp_path, title, expected):
+    pdf = english_thesis(tmp_path / 'contents-title.pdf', contents_title=title)
+    ir = build_paper(pdf, include_citations=False, allow_incomplete_structure=True)
+    findings = {item['token'] for item in detect_ir(ir, [34])['34']['findings']}
+
+    assert any(node['kind'] == 'ToC' for node in ir['nodes']) is expected
+    assert ('目录' not in findings) is expected

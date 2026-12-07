@@ -55,8 +55,12 @@ _FORMULA_VARIABLE = r'A-Za-z\u0370-\u03ff\U0001d400-\U0001d7ff'
 _FORMULA_LEFT_HAND_SIDE = re.compile(
     rf'^[{_FORMULA_VARIABLE}][{_FORMULA_VARIABLE}\d_\u0300-\u036f]*'
     r'\s*(?:\([^()]{0,30}\)\s*)?[=≈≡]')
+_FORMULA_DERIVATIVE_LEFT_HAND_SIDE = re.compile(
+    rf'^(?:\([^()]{{1,20}}\)\s*)?∂[{_FORMULA_VARIABLE}\d]+\s*(?:\([^()]{{1,30}}\))?\s*/\s*'
+    rf'∂[{_FORMULA_VARIABLE}\d]+\s*[=≈≡]')
 _FORMULA_MATH_SYNTAX = re.compile(
-    r'[\u0300-\u036f∑∫√−×÷\U0001d400-\U0001d7ff]|(?:\b\d+|\))\s*[+*/-]\s*(?:\w|\()')
+    r'[\u0300-\u036f∑∫√−×÷\U0001d400-\U0001d7ff]|(?:\b\d+|\))\s*[+*/-]\s*(?:\w|\()'
+    r'|(?:\b[A-Za-z][₀-₉]*|[\d)\u0370-\u03ff])\s*[·⋅]\s*(?:[A-Za-z](?![A-Za-z])|[\d(\u0370-\u03ff])')
 _FORMULA_RATIO = re.compile(rf'[{_FORMULA_VARIABLE}\d)]\s*/\s*[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_PROSE = re.compile(r'[\u3400-\u9fff]|[A-Za-z]{3,}(?:\s+[A-Za-z]{3,}){2}')
 _LABELLED_ARITHMETIC = re.compile(
@@ -450,6 +454,28 @@ def _native_numbered_formula(line: Line, label_start: int, page_lines: list[Line
                and not _FORMULA_PROSE.search(fragment.text) for fragment in page_lines)
 
 
+def _adjacent_native_display_equation(label: Line, page_lines: list[Line]) -> bool:
+    """Follow same-row native math fragments immediately left of a detached tag."""
+    left, top, _, bottom = label.bbox
+    height = bottom - top
+    peers = [fragment for fragment in page_lines
+             if fragment is not label and fragment.bbox[2] <= left + 1
+             and min(bottom, fragment.bbox[3]) - max(top, fragment.bbox[1])
+             >= min(height, fragment.bbox[3] - fragment.bbox[1]) * .55]
+    expression = ''
+    for fragment in sorted(peers, key=lambda part: part.bbox[2], reverse=True):
+        x0, _, x1, _ = fragment.bbox
+        if (not -1 <= left - x1 <= height
+                or _FORMULA_PROSE.search(fragment.text)
+                or sum(stop - start for start, stop in fragment.math_ranges) < len(fragment.text) * .8):
+            break
+        expression = fragment.text + ' ' + expression
+        if _FORMULA_LEFT_HAND_SIDE.match(expression) and _FORMULA_MATH_SYNTAX.search(expression):
+            return True
+        left = x0
+    return False
+
+
 def _rule_18(body: list[Line]) -> dict:
     displayed = set()
     by_page = defaultdict(list)
@@ -471,7 +497,8 @@ def _rule_18(body: list[Line]) -> dict:
             and bool(re.search(r'[=+−×∙∑<>≤≥]', expression)))
         # PDF text extraction sometimes returns the entire display equation
         # and the right-margin number on a single, wide text line.
-        equation_expression = (_FORMULA_LEFT_HAND_SIDE.match(expression)
+        equation_expression = ((_FORMULA_LEFT_HAND_SIDE.match(expression)
+                                or _FORMULA_DERIVATIVE_LEFT_HAND_SIDE.match(expression))
                                and not _FORMULA_PROSE.search(expression))
         x0, _, x1, _ = line.bbox
         wide_equation = (x1 > line.page_width * .8 and equation_expression
@@ -493,8 +520,10 @@ def _rule_18(body: list[Line]) -> dict:
                          and not _FORMULA_PROSE.search(expression)
                          and _FORMULA_MATH_SYNTAX.search(expression))
         label_start = len(line.text) - len(line.text.lstrip()) + trailing.start()
+        detached_tag = (expression in {'.', '。'}
+                        and _adjacent_native_display_equation(line, by_page[line.page]))
         if (centered_equation or wide_equation or labelled_arithmetic or (formula_like and x1 > line.page_width * .7)
-                or separated_tag or _native_numbered_formula(line, label_start, by_page[line.page])):
+                or separated_tag or detached_tag or _native_numbered_formula(line, label_start, by_page[line.page])):
             displayed.add(_formula_key(trailing.group(1)))
         elif index and _wrapped_display_equation(body[index - 1], line, label_start):
             displayed.add(_formula_key(trailing.group(1)))

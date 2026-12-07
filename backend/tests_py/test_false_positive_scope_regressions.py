@@ -17,7 +17,7 @@ class SourceScopeRegressions(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
 
-    def paper(self, *, rotated=False, abstract_citation=False, back_title=None):
+    def paper(self, *, rotated=False, abstract_citation=False, abstract_intervals=False, back_title=None):
         path = Path(self.temp.name) / 'scope.pdf'
         with pymupdf.open() as doc:
             def page(lines):
@@ -28,12 +28,15 @@ class SourceScopeRegressions(unittest.TestCase):
                                   rotate=rotation)
                 return p
             page([(60, 90, '一种论文检测方法', 20, 0)])
+            zh_extra = [(60, 165, '输入变量归一化到[0, 1]后用于分析。', 12, 0)] if abstract_intervals else []
+            en_extra = [(60, 169, 'The input is normalized to', 12, 0),
+                        (60, 188, '[0, 1] as described in prior work [2, 3] and Figure 2.', 12, 0)] if abstract_intervals else []
             page([(250, 100, '摘', 18, 0), (280, 100, '要', 18, 0),
                   (60, 150, '本文研究方法有效。' + ('已有研究[1]支持本文方法。' if abstract_citation else ''), 12, 0),
-                  (60, 210, '关键词：检测；论文；规则', 12, 0)])
+                  *zh_extra, (60, 210, '关键词：检测；论文；规则', 12, 0)])
             page([(220, 100, 'Abstract', 18, 0),
                   (60, 150, 'The proposed method improves document analysis.', 12, 0),
-                  (60, 210, 'Key words: document, analysis, method', 12, 0)])
+                  *en_extra, (60, 210, 'Key words: document, analysis, method', 12, 0)])
             page([(250, 100, '目', 18, 0), (280, 100, '录', 18, 0),
                   (60, 150, '绪论及研究方法 1', 12, 0)])
             page([(250, 100, '插', 18, 0), (280, 100, '图', 18, 0),
@@ -87,6 +90,11 @@ class SourceScopeRegressions(unittest.TestCase):
         found = self.findings(self.paper(abstract_citation=True), 37)
         self.assertEqual([f['token'] for f in found], ['[1]'])
         self.assertEqual(found[0]['location']['page_number'], 2)
+
+    def test_abstract_normalization_intervals_keep_nearby_citations(self):
+        found = self.findings(self.paper(abstract_citation=True, abstract_intervals=True), 37)
+        self.assertCountEqual([(f['token'], f['location']['page_number']) for f in found],
+                              [('[1]', 2), ('[2, 3]', 3), ('Figure 2', 3)])
 
     def test_rotated_table_cell_is_not_a_chapter_opening(self):
         self.assertEqual(self.findings(self.paper(rotated=True), 38), [])

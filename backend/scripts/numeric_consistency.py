@@ -353,6 +353,7 @@ _NATIVE_RESULTS_HEADING = re.compile(
     re.I,
 )
 _NATIVE_EFFECT_OBSERVATION_HEADING = re.compile(r'(?:\d+(?:\.\d+)*[.、]?\s*)?效\s*果\s*观\s*察')
+_NATIVE_OUTCOME_EVALUATION_HEADING = re.compile(r'[^。；;！？]{0,35}结\s*果\s*评\s*价')
 _NATIVE_COST_COMPARISON_HEADING = re.compile(
     r'(?:\d+(?:\.\d+)*[.、]?\s*)?(?:单节点)?库存优化的?效果对比(?:与局限性分析)?'
 )
@@ -535,6 +536,8 @@ def experimental_support(model, section_id):
     within_effect_observations = _within_native_results(model, section_id, _NATIVE_EFFECT_OBSERVATION_HEADING,
                                                         include_section=True)
     native_heading = _has_native_heading(model, model['sections'][section_id])
+    native_outcome_evaluation = native_heading and _within_native_results(
+        model, section_id, _NATIVE_OUTCOME_EVALUATION_HEADING, include_section=True)
     historical_rate = _NATIVE_HISTORICAL_RATE_HEADING.fullmatch(normalized(title)) if native_heading else None
     cost_comparison = (native_heading and re.search(r'库存成本变化分析', title)
                        and _within_native_results(model, section_id, _NATIVE_COST_COMPARISON_HEADING))
@@ -546,11 +549,19 @@ def experimental_support(model, section_id):
         if block['block_type'] != 'Paragraph':
             continue
         sentences = re.split(r'[。；;！？]', block['text'])
-        local_native = native_heading and block['section_id'] == section_id and any(
+        source_backed = any(
             source.get('kind') == 'source' and source.get('source_id') == 'pdf'
             and source.get('page_index') == block['page'] - 1 and source.get('bbox')
             for source in block.get('provenance') or [])
+        local_native = native_heading and block['section_id'] == section_id and source_backed
         for index, sentence in enumerate(sentences):
+            if (source_backed and native_outcome_evaluation
+                    and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())
+                    and not _BACKGROUND_ATTRIBUTION.search(sentence)
+                    and (_QUANTITATIVE_RESULT.search(sentence) or _DURATION_TRANSITION.search(sentence))
+                    and numeric_candidates(sentence)[0]):
+                return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                         'page': block['page'], 'matched_signal': '结果评价'}]
             if local_native and (reading := _native_reported_section_reading(title, sentence)):
                 return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
                          'page': block['page'], 'matched_signal': reading}]
@@ -723,7 +734,7 @@ def structure_input(context):
 _NUMBER = re.compile(r'(?:\d{1,3}(?:,\d{3})+(?!\d|,\d)|\d+)(?:\.\d+)?')
 _COEFFICIENT_VALUE = re.compile(r'(?P<sign>[+\-−＋－]?)\s*(?P<digits>\d+(?:\.\d+)?)')
 _COEFFICIENT_LIST = re.compile(
-    r'(?:(?<=[（(])\s*β\s*[=＝]|(?<![A-Za-z0-9_])β\s*分别为)\s*'
+    r'(?:(?<=[（(])\s*(?:β|(?i:beta))\s*[=＝]|(?<![A-Za-z0-9_])(?:β|(?i:beta))\s*分别为)\s*'
     rf'(?P<values>{_COEFFICIENT_VALUE.pattern}(?:\s*[、和及与]\s*[+\-−＋－]?\s*\d+(?:\.\d+)?)*)'
     r'(?=\s*(?:[）),，;；。！？!?]|$))')
 _CLASSIFICATION_METRIC = re.compile(r"(?<![a-z0-9_])(?:F1(?![a-z0-9_])|Cohen(?:['’]s)?\s*(?:κ|kappa)(?![a-z0-9_]))", re.I)
@@ -756,6 +767,12 @@ _OBSERVED_ACTIVITY_SUBTOTAL = re.compile(
     rf'其\s*中\s*(?P<count>{_NUMBER.pattern})\s*个\s*(?:具\s*备|具\s*有|表\s*现\s*出)\s*'
     r'[^，,。；;！？\d]{0,22}?活\s*性'
 )
+_ADDITIVE_SUBTOTALS = re.compile(
+    r'(?:观察|筛选|统计|识别|检出|获得|发现)[^\d，,。；;！？]{1,64}?'
+    r'(?P<total>[1-9]\d{0,8})\s*(?P<unit>个|项|条)\s*[,，]\s*其中\s*'
+    r'(?P<first>[1-9]\d{0,8})\s*(?P=unit)[^\d，,、。；;！？]{1,22}[，,、]\s*'
+    r'(?P<second>[1-9]\d{0,8})\s*(?P=unit)[^\d，,、。；;！？]{1,22}'
+)
 _PROJECTED_COUNT = re.compile(r'(?:若|假设|预计|计划|预期|拟(?:采用|开展|进行|实施|在|用|对|通过))[^。！？；;]*$')
 _RESIDUE_POSITION_RANGE = re.compile(
     r'(?:[NC]\s*端|第)\s*(?P<start>\d+)\s*[~～–—-]\s*(?P<end>\d+)\s*(?:位|aa\s*片段)', re.I
@@ -772,6 +789,10 @@ def _comparison_condition(before, after):
     reserve = re.search(r'预留\s*$', before) and re.match(r'\s*[%％]\s*(?:的\s*)?(?:余量|裕量)', after)
     baseline = (re.search(r'(?:较|相较于)\s*(?:现行|原有|基准)\s*$', before)
                 and re.match(r'\s*(?:个|台|套|件)\s*(?:减少|增加|降低|提高)', after))
+    initial_reading = (
+        re.search(r'(?:比|较|相较于|相对于)\s*(?:初始|基准|原来)(?:值)?\s*(?:约为?|为)?\s*$', before)
+        and re.match(r'\s*(?:[mkMG]?W|秒|毫秒|小时|分钟|天|℃|°C|[km]?Pa)\s*'
+                     r'(?:分别|平均|总体)?\s*(?:提升|提高|下降|降低|增加|减少|缩短|延长)', after))
     prefix = re.split(r'[，,。；;！？]', before)[-1]
     formulation_input = (
         re.search(r'(?:添加量|掺量|投料量|浓度|配比|配料比例|混合比例|质量分数|体积分数)'
@@ -794,7 +815,8 @@ def _comparison_condition(before, after):
         and re.match(r'\s*[)）]', after)
         and not re.search(r'实测|测得|计算(?:得|结果)|(?:均|已|全部)\s*(?:已\s*)?通过', prefix)
     )
-    return reserve or baseline or formulation_input or operating_input or humidity_input or consistency_criterion
+    return (reserve or baseline or initial_reading or formulation_input or operating_input
+            or humidity_input or consistency_criterion)
 
 
 def _simulation_effect_condition(before, after):
@@ -861,16 +883,21 @@ _LOADING_CATALYST_MASS = r'g\s*[_\s]?\s*(?i:cat)'
 _MASS_LOADING = (rf'mg\s*(?P<loading_element>[CNS])\s*(?:[/／]\s*{_LOADING_CATALYST_MASS}|'
                  rf'[·⋅]\s*{_LOADING_CATALYST_MASS}\s*(?:\^\s*)?[⁻−-]\s*(?:¹|(?P<loading_exponent>1)))')
 _MASS_LOADING_UNITS = {f'mg {element}/gcat' for element in 'CNS'}
+_POWER_UNITS = {'mW', 'W', 'kW', 'MW', 'GW'}
+_MONETARY_UNITS = {'元', '万元', '亿元'}
+_TEMPERATURE_MEASURE = re.compile(r'温度|峰温|温差|温升|\b(?:temperature|thermal|kelvin)\b', re.I)
 _NATIVE_RESULT_UNIT = re.compile(
     rf'\s*(?:(?P<cubic>mm\s*(?:³|\^\s*(?P<exponent>3)))|g\s*[/／]\s*株|(?P<capacity>{_SPECIFIC_CAPACITY})'
     r'|(?P<heart_rate>(?i:bpm)|次\s*[/／]\s*分钟)|(?P<conductance>[µμ]S)|(?P<decibels_per_mm>dB\s*[/／]\s*mm)|(?P<decibels>dB)'
     r'|(?P<angle>°)(?!\s*[CF]|\s*[摄华]氏)|(?P<energy>eV)|(?P<atom_percent>at\.\s*[%％])|(?P<points>分)(?!钟|之)'
     r'|(?P<equipment_count>台)(?!式|风|阶|海|湾|币|词|账|历|面)|(?P<scaled_token_count>(?i:k\s*tokens?))'
     rf'|(?P<arcsecond>″|角\s*秒|(?i:arcsec(?:ond)?s?))|(?P<inverse_minute>{_INVERSE_MINUTE})|(?P<minute>{_MINUTE})'
-    rf'|(?P<mass_loading>{_MASS_LOADING})|(?P<hours>小时|(?i:h(?:ours?)?))|(?P<concentration>{_CONCENTRATION})|(?P<short_length>{_SHORT_LENGTH}))'
+    rf'|(?P<mass_loading>{_MASS_LOADING})|(?P<hours>小时|(?i:h(?:ours?)?))|(?P<concentration>{_CONCENTRATION})|(?P<short_length>{_SHORT_LENGTH})'
+    r'|(?P<power>[mkMG]?W)|(?P<kelvin>K)(?!屏|画|视|分辨率)|(?P<currency>[万亿]?元)(?!件|素|组|数据|胞|器))'
     r'(?![A-Za-z0-9_²³]|\s*[/／])')
 _NATIVE_RESULT_UNITS = {'台', 'k Token', 'mm³', 'g/株', 'mAh/g', 'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', 'at.%', '分', '″',
-                        'min', 'min⁻¹', 'h', *_SHORT_LENGTH_UNITS, *_CONCENTRATION_UNITS, *_MASS_LOADING_UNITS}
+                        'min', 'min⁻¹', 'h', *_SHORT_LENGTH_UNITS, *_CONCENTRATION_UNITS, *_MASS_LOADING_UNITS,
+                        *_POWER_UNITS, *_MONETARY_UNITS, 'K'}
 _UNIT_EXPONENT_GROUPS = ('exponent', 'capacity_exponent', 'inverse_minute_exponent', 'loading_exponent')
 _AVERAGE_EQUIPMENT_COUNT = re.compile(
     r'(?:平\s*均(?:\s*值)?|均\s*值)\s*(?:仅(?:为)?|约(?:为)?|大约(?:为)?|为|达到?|约在)?\s*$'
@@ -884,7 +911,7 @@ _TOKEN_USAGE_OBSERVATION = re.compile(r'稳\s*定\s*在|保持在|实测|测得|
 _COUNT_SETUP = re.compile(r'预算|限额|限制|上限|预设|设定|设为|设计目标|拟定')
 _CAPACITY_ASSERTION = re.compile(r'(?:保持|达到?|降至|升至|提升至|维持|约为|为)(?:在)?\s*(?:约|大约)?\s*$')
 _CAPACITY_METRIC = re.compile(r'(?:放电|充电|可逆)?(?:比)?容量')
-_SHARED_UNIT_NUMBER = re.compile(r'\s*(?:和|以及|及|与|、|(?i:and)\b)\s*' + _NUMBER.pattern)
+_SHARED_UNIT_NUMBER = re.compile(r'(?:\s*(?:和|以及|及|与|、|(?i:and)\b)\s*' + _NUMBER.pattern + r')+')
 _RISK_DECOMPOSITION = re.compile(
     r'(?:拆解|分解|划分)[^，。！？；;0-9]{0,30}供应链\s*(?P<stages>[1-9]\d*)\s*(?:个\s*)?大?\s*环节'
     r'\s*[、，,]\s*(?P<work_units>[1-9]\d*)\s*个\s*最小作业单元'
@@ -997,6 +1024,26 @@ _REPRESENTATION_COST_BOUND = re.compile(
     r'(?<![A-Za-z0-9_])[A-Z]{2,}\s*表达效率\s*(?:远)?低于\s*[A-Z][A-Z0-9]{1,}\s*[，,]\s*'
     r'(?:因而|从而|导致)\s*其?\s*CRS\s*长度\s*(?:和|与|及)\s*证明(?:计算)?开销\s*至少\s*增加\s*$'
 )
+_DURATION_TRANSITION = re.compile(
+    rf'(?:周期|工期|时长|历时|耗时|交付时间)\s*(?:由|从)\s*'
+    rf'(?P<earlier>{_NUMBER.pattern})\s*天\s*(?:延长|缩短|升|降|增|减)(?:至|到)\s*'
+    rf'(?P<later>{_NUMBER.pattern})\s*天(?!然|气)'
+)
+_REPORTED_DURATION_INTERVAL = re.compile(
+    rf'(?:历经|经过|经|历时|持续|用时)\s*(?P<range>(?P<start>{_NUMBER.pattern})\s*'
+    rf'[~～∼–—至]\s*(?P<end>{_NUMBER.pattern}))\s*(?:秒|s)(?![A-Za-z0-9])\s*'
+    r'(?P<event>过渡|稳定|收敛|冷却|恢复|达到稳态)')
+_MONETARY_MEASURE = re.compile(r'金额|成本|收入|毛利|净利|营收|费用|节约|节省|收益|产值|利润|交易额|销售额|需求额')
+_INDUSTRY_FORECAST = re.compile(
+    rf'(?:市场|产业|行业)(?:规模)?\s*(?:预计|将)?\s*(?:从|由)\s*(?:19|20)\d{{2}}\s*年\s*的?\s*'
+    rf'(?P<earlier>{_NUMBER.pattern})\s*(?P<earlier_unit>[万亿]元)\s*'
+    rf'(?:向|至|到|增至|增长至|升至)\s*(?:19|20)\d{{2}}\s*年\s*的?\s*'
+    rf'(?P<later>{_NUMBER.pattern})\s*(?P<later_unit>[万亿]元)\s*(?:跨越|增长)?\s*[，,]\s*'
+    rf'年\s*复合\s*增长率\s*(?:预计|将)?\s*(?:可?达|约?为)\s*(?P<growth>{_NUMBER.pattern})\s*[%％]')
+_OWN_FORECAST = re.compile(r'本文|本研究|本课题|我们预测|实证估计|模型(?:测算|预测)|\b(?:our|we)\b', re.I)
+_FIXED_PRESSURE = re.compile(
+    rf'(?:固定|设定)(?:为|在)?\s*(?P<values>{_NUMBER.pattern}'
+    rf'(?:\s*[、，,和与]\s*{_NUMBER.pattern})*)\s*(?P<unit>[kMG]?Pa)\s*(?:时|条件下|工况下)')
 
 
 def chinese_multiplier_tokens(text):
@@ -1051,6 +1098,11 @@ def _observed_cardinal_values(text):
                 continue
             for group in groups:
                 counts[match.span(group)] = (match[group], match.groupdict().get('unit', '个'))
+    for match in _ADDITIVE_SUBTOTALS.finditer(text):
+        if _PROJECTED_COUNT.search(text[:match.start()]):
+            continue
+        if int(match['total']) == int(match['first']) + int(match['second']):
+            counts.update({match.span(group): (match[group], match['unit']) for group in ('total', 'first', 'second')})
     for (start, end), (source_text, unit) in counts.items():
         value = written_digits.get(source_text, source_text.replace(',', ''))
         yield {'value': value, 'start': start, 'end': end, 'source_text': source_text,
@@ -1114,6 +1166,8 @@ def _canonical_result_unit(match):
             return {'纳米': 'nm', '皮米': 'pm', '埃': 'Å'}.get(length, length)
         if match['mass_loading']:
             return f"mg {match['loading_element']}/gcat"
+        if scalar := match['power'] or match['currency'] or match['kelvin']:
+            return scalar
         if match['concentration']:
             unit = re.sub(r'\s+', '', unicodedata.normalize('NFKC', match['concentration'])).replace('u', 'μ')
             mass, denominator = unit.split('/')
@@ -1313,6 +1367,15 @@ def _preparation_settings(source):
 def _contextual_measurements(source):
     """Bind literal units to reported results, preserving exact source offsets."""
     units, exclusions = _reported_plan_quantities(source), {}
+    for match in _DURATION_TRANSITION.finditer(source):
+        units.update({match.span(group): '天' for group in ('earlier', 'later')})
+    own_forecast = _OWN_FORECAST.search(source)
+    for match in _INDUSTRY_FORECAST.finditer(source):
+        if own_forecast:
+            for group in ('earlier', 'later'):
+                units[match.span(group)] = match[group + '_unit']
+        else:
+            exclusions.update({match.span(group): 'industry_background_forecast' for group in ('earlier', 'later', 'growth')})
     for material_result in (_MATERIAL_CONSTANT_RESULTS, _MATERIAL_ATOMIC_RATIO):
         for found in material_result.finditer(source):
             for number in _NUMBER.finditer(source, *found.span('values')):
@@ -1518,6 +1581,9 @@ def numeric_candidates(text):
         fit_scores = {value.span() for scores in _REPORTED_DETERMINATION_SCORES.finditer(source)
                       for value in _NUMBER.finditer(source, *scores.span('values'))}
         contextual_units, contextual_exclusions = _contextual_measurements(source)
+        fixed_pressures = {reading.span(): setup['unit'] for setup in _FIXED_PRESSURE.finditer(source)
+                           for reading in _NUMBER.finditer(source, *setup.span('values'))}
+        contextual_units.update(fixed_pressures)
         contextual_units.update(dict.fromkeys(operating_state_tokens(source), '种'))
         settings = _validation_settings(source) | _deposition_temperature_settings(source)
         settings.update(_numeric_field_offsets(source, (_RISK_MATRIX_DIMENSIONS,)))
@@ -1577,12 +1643,12 @@ def numeric_candidates(text):
             data_unit = _DATA_SIZE_UNIT.match(after)
             compound_unit = _COMPOUND_MEASURE_UNIT.match(after)
             scientific_unit = _SCIENTIFIC_UNIT.match(after)
-            native_unit = _NATIVE_RESULT_UNIT.match(after)
-            if not native_unit:
-                shared_value = _SHARED_UNIT_NUMBER.match(after)
-                if shared_value:
-                    native_unit = _NATIVE_RESULT_UNIT.match(after, shared_value.end())
+            native_unit = _literal_or_shared_result_unit(after, 0)
             if native_unit and native_unit['capacity'] is not None and not _specific_capacity_result(before, after, native_unit):
+                native_unit = None
+            if native_unit and native_unit['currency'] is not None and not _MONETARY_MEASURE.search(source):
+                native_unit = None
+            if native_unit and native_unit['kelvin'] is not None and not _TEMPERATURE_MEASURE.search(source):
                 native_unit = None
             count_unit = _canonical_result_unit(native_unit)
             if count_unit in {'台', 'k Token'}:
@@ -1602,8 +1668,10 @@ def numeric_candidates(text):
             shared_tail = interval_tail or re.match(r'\s*±\s*' + _NUMBER.pattern, after)
             if shared_tail and not native_unit:
                 trailing_unit = _NATIVE_RESULT_UNIT.match(after, shared_tail.end())
-                if _canonical_result_unit(trailing_unit) in {'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', '″', 'min', 'min⁻¹',
-                                                         *_SHORT_LENGTH_UNITS, *_CONCENTRATION_UNITS}:
+                trailing_value = _canonical_result_unit(trailing_unit)
+                if (trailing_value in {'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', '″', 'min', 'min⁻¹',
+                                       *_SHORT_LENGTH_UNITS, *_CONCENTRATION_UNITS}
+                        or (trailing_value == 'K' and _TEMPERATURE_MEASURE.search(source))):
                     native_unit = trailing_unit
             literal_unit = _canonical_result_unit(native_unit)
             observed_duration_context = _observed_duration_is_context(before, after, native_unit)
@@ -1728,7 +1796,7 @@ def numeric_candidates(text):
                     row.update(role='comparison_condition', condition_kind='simulation_effect')
                 elif (match.span() in settings or match.span() in thermal_settings or protocol_duration
                         or statistical_qualifier or fixed_condition or observation_day or analysis_cutoff
-                        or match.span() in process_settings
+                        or match.span() in process_settings or match.span() in fixed_pressures
                         or validation_roles.get(match.span()) == 'setup'):
                     row.update(role='comparison_condition', condition_kind='validation_setup')
                 elif _comparison_condition(before, after):
@@ -1950,6 +2018,22 @@ def _bind_missing_elapsed_comparison(row, span, candidates):
         row['comparison'] = 'absolute'
 
 
+def _bind_native_duration_interval(row, span):
+    """Retain both bounds of the same reported elapsed-time measurement."""
+    if row.get('unit') not in {'s', '秒'}:
+        return
+    declared = numeric_values(str(row.get('number', '')))
+    if len(declared) != 1:
+        return
+    metric = normalized(str(row.get('metric', '')))
+    quote = row.get('text')
+    intervals = [match for match in _REPORTED_DURATION_INTERVAL.finditer(span['text'])
+                 if match['event'] in metric and declared <= numeric_values(match['range'])
+                 and isinstance(quote, str) and grounded_quote(match[0], quote)]
+    if len(intervals) == 1:
+        row['number'] = intervals[0]['range']
+
+
 def resolve_structure(data, context, model, scope_recoveries=None, *, counterpart_abstract=''):
     import copy
     resolved = copy.deepcopy(data)
@@ -1998,6 +2082,7 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
                 _bind_ordered_duration_baseline(row, span)
                 _bind_reciprocal_rate_unit(row, span, context.get('numeric_candidates', []))
                 _bind_missing_elapsed_comparison(row, span, context.get('numeric_candidates', []))
+                _bind_native_duration_interval(row, span)
     declarations = {}
     if isinstance(resolved.get('declarations'), list):
         declarations = {row['id']: row for row in resolved['declarations']
@@ -5359,12 +5444,23 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered, *, sco
 
 
 
-def _locator_source_unit(text, number_end):
+def _literal_or_shared_result_unit(text, number_end):
     literal = _NATIVE_RESULT_UNIT.match(text, number_end)
+    if not literal and (shared_tail := _SHARED_UNIT_NUMBER.match(text, number_end)):
+        literal = _NATIVE_RESULT_UNIT.match(text, shared_tail.end())
+    return literal
+
+
+def _locator_source_unit(text, number_end):
+    literal = _literal_or_shared_result_unit(text, number_end)
     if not literal and (range_tail := _INTERVAL_TAIL.match(text, number_end)):
         literal = _NATIVE_RESULT_UNIT.match(text, range_tail.end())
     if not literal and (paired_tail := _LOCATOR_PAIRED_TAIL.match(text, number_end)):
         literal = _NATIVE_RESULT_UNIT.match(text, paired_tail.end())
+    if literal and literal['kelvin'] is not None:
+        context = text[max(0, number_end - 100):literal.end() + 40]
+        if not _TEMPERATURE_MEASURE.search(context):
+            return None
     return _canonical_result_unit(literal)
 
 
@@ -6410,6 +6506,81 @@ def _recover_native_typed_ranges(completed, context, model, proposals, counterpa
     return actions
 
 
+def _recover_native_duration_ranges(completed, context, model, counterpart_abstract):
+    """Match an uncovered printed interval to the same event in a native results subsection."""
+    missing = _uncovered_structure_candidates(completed['declarations'], context)
+    if not missing:
+        return []
+    uncovered = {(row['abstract_span_id'], row['value']) for row in missing}
+    sections = model['sections']
+    actions = []
+    for span in context['abstract_spans']:
+        sid = span['id']
+        for interval in _REPORTED_DURATION_INTERVAL.finditer(span['text']):
+            bounds = numeric_values(interval['range'])
+            if len(bounds) != 2 or not any((sid, value) in uncovered for value in bounds):
+                continue
+            witnesses = {}
+            for block in model['blocks']:
+                section_id = block['section_id']
+                section = sections.get(section_id)
+                if (not section or not section['parent_id'] or not _native_result_paragraph(block)
+                        or _LOCATOR_RECAP_SECTION.search(section['title'])
+                        or not _has_native_heading(model, section)):
+                    continue
+                for reading in _REPORTED_DURATION_INTERVAL.finditer(block['text']):
+                    prefix = re.split(r'[。；;！？]', block['text'][:reading.start()])[-1]
+                    if (reading['event'] == interval['event'] and numeric_values(reading['range']) == bounds
+                            and not _HYPOTHETICAL_RESULT.match(prefix.lstrip())
+                            and not _BACKGROUND_ATTRIBUTION.search(prefix)):
+                        witnesses.setdefault(section_id, block)
+            if len(witnesses) != 1:
+                continue
+            experiment, source = next(iter(witnesses.items()))
+            if not experimental_support(model, experiment):
+                continue
+            chapter = experiment
+            while sections[chapter]['parent_id']:
+                chapter = sections[chapter]['parent_id']
+            contribution = next((row for row in completed['contributions'] if row['abstract_span_id'] == sid),
+                                {'id': 'duration-contribution-' + sid, 'abstract_span_id': sid})
+            did = f"duration-source-{sid}-{interval.start()}"
+            declaration = {
+                'id': did, 'abstract_span_id': sid, 'contribution_id': contribution['id'],
+                'number': interval['range'], 'metric': interval['event'] + '时间', 'unit': 's',
+                'comparison': 'absolute', 'dataset': '', 'condition': '', 'baseline': '', 'method': '',
+            }
+            mapping = {'declaration_id': did, 'chapter_id': chapter, 'experiment_section_ids': [experiment],
+                       'evidence': [{'source_node_id': source['source_node_id'], 'page': source['page'],
+                                     'quote': source['text']}]}
+            pair = {'contributions': [contribution], 'declarations': [declaration], 'mappings': [mapping],
+                    'preconditions': completed['preconditions']}
+            pair = resolve_structure(pair, context, model, counterpart_abstract=counterpart_abstract)
+            additions = [source] if not any(source['block_id'] == block['block_id']
+                          and grounded_quote(source['text'], block['text']) for block in context['blocks']) else []
+            try:
+                validate_structure(pair, {**context, 'blocks': [*context['blocks'], *additions]}, model,
+                                   check_coverage=False)
+            except ContractError:
+                continue
+            # A unique literal endpoint of this interval is part of the same
+            # source claim. Retain independently occurring equal numbers.
+            occurrences = Counter(number_value(number) for number in _NUMBER.finditer(span['text']))
+            replaced = {row['id'] for row in completed['declarations'] if row['abstract_span_id'] == sid
+                        and len(values := numeric_values(str(row['number']))) == 1 and values <= bounds
+                        and occurrences[next(iter(values))] == 1 and row.get('unit') in {'s', '秒'}}
+            context['blocks'].extend(additions)
+            if contribution not in completed['contributions']:
+                completed['contributions'].append(contribution)
+            completed['declarations'] = [row for row in completed['declarations'] if row['id'] not in replaced]
+            completed['mappings'] = [row for row in completed['mappings'] if row['declaration_id'] not in replaced]
+            completed['declarations'].extend(pair['declarations'])
+            completed['mappings'].extend(pair['mappings'])
+            actions.append({'kind': 'native_duration_interval', 'declaration_id': did,
+                            'abstract_span_id': sid, 'source_page': source['page'], 'section_id': experiment})
+    return actions
+
+
 _LOCATOR_TEMPERATURE = re.compile(
     r'(?<![\d.])(?P<first>[-−]?\d+(?:\.\d+)?)(?:\s*(?:℃|°\s*C)?\s*'
     r'(?:[–—−~～-]|至|到|\bto\b)\s*(?P<last>[-−]?\d+(?:\.\d+)?))?\s*(?:℃|°\s*C)', re.I)
@@ -6966,6 +7137,7 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
     if whole_body:
         actions.extend(_recover_native_rating_comparisons(completed, context, model))
         actions.extend(_recover_native_typed_ranges(completed, context, model, locator_proposals, counterpart_abstract))
+        actions.extend(_recover_native_duration_ranges(completed, context, model, counterpart_abstract))
         actions.extend(_recover_native_percent_transitions(completed, context, model, locator_proposals, counterpart_abstract))
         actions.extend(_recover_native_ordered_angles(completed, context, model, counterpart_abstract))
     recovered_ids = {item['declaration_id'] for item in actions if item['kind'] in ('targeted_source_candidate',

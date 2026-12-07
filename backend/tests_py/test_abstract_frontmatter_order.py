@@ -122,3 +122,23 @@ def test_contents_abstract_entry_cannot_supply_abstract_object_prose(typed):
         ir['nodes'].append(entry)
         ir['nodes'][0]['children'].append(nid)
     assert detect_ir(ir, [37])['37']['findings'] == []
+
+
+@pytest.mark.parametrize('y, size, expected', [
+    (120, 9, True), (345, 12, True), (120, 12, False), (345, 18, False),
+])
+def test_chapter_like_review_cell_does_not_terminate_abstracts(y, size, expected):
+    from copy import deepcopy
+
+    ir = sample_ir()
+    intro = next(node for node in ir['nodes'] if node['id'] == 'intro-heading')
+    early_heading = deepcopy(intro)
+    early_heading.update(id='early-heading', text='第二章 研究设计')
+    early_heading['provenance'][0].update(page_index=0, bbox=[120, y, 240, y + size])
+    ir['nodes'].append(early_heading)
+    ir['nodes'][0]['children'].append(early_heading['id'])
+
+    sections = current_abstract_sections(ir)
+
+    assert (sections.get('摘要', {}).get('status') == 'complete') is expected
+    assert (sections.get('英文摘要', {}).get('status') == 'complete') is expected

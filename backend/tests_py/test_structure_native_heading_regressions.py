@@ -40,6 +40,7 @@ def test_prominent_peer_chapter_does_not_require_intro_bold_style():
     "第三章 研究结论与相关建议",
     "第 3 章 主要结论、创新点与展望",
     "第3章 全文讨论与结论",
+    "第3章 研究结论与政策建议",
 ])
 def test_composite_conclusion_is_recognized_as_core_chapter(heading):
     pages = native_thesis()
@@ -51,6 +52,7 @@ def test_composite_conclusion_is_recognized_as_core_chapter(heading):
 
 @pytest.mark.parametrize("heading", [
     "第三章 本章小结", "第三章 主要结论、创新点与展望如下", "第三章 讨论与结论将在后文给出",
+    "第三章 研究结论与政策建议的验证方法",
 ])
 def test_summary_and_heading_mentions_do_not_supply_a_missing_conclusion(heading):
     pages = native_thesis()

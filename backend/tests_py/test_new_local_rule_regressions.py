@@ -143,5 +143,27 @@ class NewLocalRulePdfRegressions(unittest.TestCase):
                          [(5, '第三章实验结果')])
 
 
+    def test_joined_running_header_at_deep_top_padding_keeps_carryover_detection(self):
+        path = Path(self.temp.name) / 'joined-header.pdf'
+        with pymupdf.open() as doc:
+            for chapter, carryover in (('第一章 绪论', False), ('第二章 实验方法', True),
+                                       ('第三章 分析结果', False)):
+                for opening in (True, False):
+                    page = doc.new_page(width=600, height=800)
+                    page.insert_text((85, 163), '示例大学硕士学位论文  ' + chapter,
+                                     fontsize=7, fontname='china-s')
+                    if opening and carryover:
+                        page.insert_text((65, 193), '上一章的实验条件还需要说明。', fontsize=12, fontname='china-s')
+                    if opening:
+                        page.insert_text((205, 225 if carryover else 203), chapter,
+                                         fontsize=18, fontname='china-s')
+                    for y in range(263, 365, 18):
+                        page.insert_text((65, y), '本页介绍独立试验的条件和数据采集过程。', fontsize=12, fontname='china-s')
+            doc.save(path)
+        found = self.findings(build_paper(path, include_citations=False), 38)
+        self.assertEqual([(item['location']['page_number'], item['token']) for item in found],
+                         [(3, '第二章实验方法')])
+
+
 if __name__ == '__main__':
     unittest.main()

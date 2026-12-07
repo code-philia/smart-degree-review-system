@@ -34,7 +34,7 @@ _ADMIN_TITLE = re.compile(
 _CHAPTER_TITLE = re.compile(r"^(?:第[一二三四五六七八九十百\d]+章\s*\S|Chapter\s+\d+\b|\d+(?:\.\d+)*\s+\S)", re.I)
 _OBJECT_REFERENCE_PROSE = re.compile(
     r"^[图表]\s*[A-Za-z]?\d+(?:\s*[.．\-–—]\s*\d+)*\s*"
-    r"(?:中(?:的|所列|可见)|所示|显示|列出|给出|表明|说明|展示)"
+    r"(?:中(?:的|所列|可见)|所示|显示|列出|列示|给出|表明|说明|展示)"
     r"[^。！？\n]{8,}[。！？]"
 )
 

@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 import re
 
 
-VERSION = 'numeric-navigation/1.4'
+VERSION = 'numeric-navigation/1.5'
 
 
 def title_key(text):
@@ -27,6 +27,7 @@ _CHAPTER = re.compile(
     r'^(?:第\s*([一二三四五六七八九十百\d]+)\s*章|chapter\s+(\d+|(?:'
     + '|'.join(_ENGLISH_CHAPTERS) + r')\b))\s*[:：.、]?\s*(.*)$', re.I)
 _SUBSECTION = re.compile(r'^(\d+(?:\.\d+){1,3})(?:\s+|(?=[\u3400-\u9fff“‘「『\x22\x27]))(.*)$')
+_ORDINAL_SECTION = re.compile(r'^第\s*([一二三四五六七八九十\d]+)\s*节\s*[:：.、]?\s*(.*)$')
 _LEADER = re.compile(r'(?:\.\s*){3,}|…{2,}|⋯')
 _FIGURE_TABLE_LIST_ENTRY = re.compile(r'^\s*(?:[图表]\s*|(?:fig(?:ure)?\.?|table)\s+)\d', re.I)
 _END_TITLE = re.compile(r'^(?:参考文献|致谢|附录(?:\s*[A-Z一二三四五六七八九十\d])?|Bibliography|References|Acknowledg(?:e)?ments|Appendix(?:\s+[A-Z])?)$', re.I)
@@ -56,6 +57,13 @@ def _numbered(text):
         numbers = tuple(int(n) for n in subsection[1].split('.'))
         if all(0 < n < 100 for n in numbers):
             return numbers, subsection[2]
+    return None
+
+
+def _ordinal_section(text, chapter):
+    match = _ORDINAL_SECTION.fullmatch(text.strip())
+    if match and chapter and (number := _chapter_number(match[1])) and number < 100:
+        return (chapter[0], number), match[2]
     return None
 
 
@@ -186,7 +194,8 @@ def _attach_native_navigation(ir):
             lid = src.get('line_id')
             if lid and (lid not in owners or node.get('kind') == 'Heading'):
                 owners[lid] = node['id']
-    candidates, ends, toc_lines, toc_pages = [], [], [], []
+    candidates, ends, toc_lines, toc_pages, toc_headings = [], [], [], [], []
+    chapter = None
     for pnum, page in sorted(pages.items()):
         height, width = page.get('height', 0), page.get('width', 0)
         header_bottom = max((line['bbox'][3] for line in page.get('lines', [])
@@ -208,21 +217,23 @@ def _attach_native_navigation(ir):
             text, y, size = row['text'], row['y'], row['size']
             if _LEADER.search(text):
                 toc_lines.extend({'node_id': owners.get(l['id']), 'line_id': l['id'], 'page': pnum, 'text': l['text']} for l in row['lines'])
+                toc_headings.append((pnum, _LEADER.split(text, maxsplit=1)[0]))
                 continue
             numbered = _numbered(text)
+            ordinal = _ordinal_section(text, chapter)
             end_heading = _END_TITLE.fullmatch(text.strip())
             # A distinct, compiler-recognized running header proves that a
             # source heading close below it is no longer in the header band.
-            below_header = (header_bottom and (numbered or end_heading)
+            below_header = (header_bottom and (numbered or ordinal or end_heading)
                             and max(height * .08, header_bottom + body_size) <= y)
             if (visible_toc or y > height * .9 or (y < height * .105 and not below_header)
                     or not _heading_row(row, body_size)):
                 continue
             if end_heading and size >= body_size + .8:
                 ends.append({'page': pnum, 'y': y})
-            if numbered is None:
+            if numbered is None and ordinal is None:
                 continue
-            number, title = numbered
+            number, title = numbered or ordinal
             group = list(row['lines'])
             # Native lines can split a long heading onto the next visual row.
             for next_row in rows[i+1:i+3]:
@@ -232,6 +243,7 @@ def _attach_native_navigation(ir):
                 max_gap = size * (2.1 if centered_chapter_wrap else 1.9)
                 if not (size * .7 <= gap <= max_gap and abs(next_row['size'] - size) <= .7
                         and _heading_row(next_row, body_size) and _numbered(next_row['text']) is None
+                        and not _ORDINAL_SECTION.fullmatch(next_row['text'].strip())
                         and _title_text(next_row['text'])):
                     break
                 title += (' ' if title else '') + next_row['text']
@@ -241,6 +253,8 @@ def _attach_native_navigation(ir):
                 continue
             if len(number) == 1 and size < body_size + 1:
                 continue
+            if len(number) == 1:
+                chapter = number
             heading_owners = list(dict.fromkeys(owners[l['id']] for l in group if l['id'] in owners))
             # Preserve the original semantic title Section ID where possible;
             # a separate number line is frequently only a Paragraph node.
@@ -253,19 +267,26 @@ def _attach_native_navigation(ir):
                                'title': text, 'outline_title': text, 'parent_id': None,
                                'page': pnum, 'y': y, 'heading_node_id': semantic,
                                'below_chapter_band': len(number) == 1 and y > height * .35,
+                               'uses_ordinal_section': ordinal is not None,
                                'heading_node_ids': heading_owners, 'heading_line_ids': [l['id'] for l in group]})
     first_early_root = next((c['page'] for c in candidates if c['number'] == (1,) and not c['below_chapter_band']), None)
     toc_start = next((page for page in toc_pages if first_early_root and page < first_early_root), None)
-    toc_roots = set()
+    toc_roots, toc_sections = set(), set()
     if toc_start is not None:
-        for row in toc_lines:
-            if toc_start <= row['page'] < first_early_root:
-                title = _LEADER.split(row['text'], maxsplit=1)[0]
+        toc_chapter = None
+        for page, title in toc_headings:
+            if toc_start <= page < first_early_root:
                 parsed = _numbered(title)
                 if parsed and len(parsed[0]) == 1 and _title_text(parsed[1]):
+                    toc_chapter = parsed[0]
                     toc_roots.add((parsed[0], title_key(title)))
+                ordinal = _ordinal_section(title, toc_chapter)
+                if ordinal and _title_text(ordinal[1]):
+                    toc_sections.add((ordinal[0], title_key(title)))
     candidates = [c for c in candidates if not c.pop('below_chapter_band')
                   or (c['number'], title_key(c['title'])) in toc_roots]
+    candidates = [c for c in candidates if not c.pop('uses_ordinal_section')
+                  or (c['number'], title_key(c['title'])) in toc_sections]
     by_number = defaultdict(list)
     for item in candidates:
         by_number[item['number']].append(item)
