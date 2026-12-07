@@ -45,8 +45,9 @@ def test_centered_bold_english_publication_heading_is_recovered(tmp_path, size):
 
 
 @pytest.mark.parametrize('header_only', [False, True])
-def test_list_of_papers_requires_actual_section_heading(tmp_path, header_only):
-    ir = native_ir(tmp_path, title='LIST OF PAPERS', size=15.96, header_only=header_only)
+@pytest.mark.parametrize('title', ['LIST OF PAPERS', 'Publication List', 'Publications List'])
+def test_publication_list_requires_actual_section_heading(tmp_path, header_only, title):
+    ir = native_ir(tmp_path, title=title, size=24, centered=False, following='Journal Papers', header_only=header_only)
     assert len(missing(ir)) == int(header_only)
 
 @pytest.mark.parametrize('following', ['As co-author:', '1) Author. A published paper[J]. Journal, 2026.', '[1] Author. A published paper[J]. Journal, 2026.'])
