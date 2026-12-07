@@ -50,6 +50,8 @@ _FORMULA_REFERENCE = re.compile(r'(?:公式[\s:：]*|(?<![公方模形范样类]
 _BARE_EN_FORMULA_REFERENCE = re.compile(r'\b(?:equations?|eqs?\.?)[\s:：]*(\d+(?:\s*[.．–—－−-]\s*\d+)+[a-z]?)(?!\w|[.．–—－−-]\s*\d|[–—－−-]\s*$)', re.I)
 _DISPLAY_FORMULA_NUMBER = r'\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z\U0001d400-\U0001d6a5]?'
 _DISPLAY_FORMULA_TAIL = re.compile(rf'[（(]\s*({_DISPLAY_FORMULA_NUMBER})\s*[)）]\s*$', re.I)
+_PREFIXED_FORMULA_TAG = re.compile(rf'[（(]\s*(?:公式|式)\s*({_DISPLAY_FORMULA_NUMBER})\s*[)）]', re.I)
+_FORMULA_NUMBER_SEPARATOR = re.compile(r'[.．–—－−-]')
 _MODEL_FORMULA_PREFIX = re.compile(r'\bmodel\s+(\d+)\s*[,，:：]\s*$', re.I)
 _FORMULA_VARIABLE = r'A-Za-z\u0370-\u03ff\U0001d400-\U0001d7ff'
 _FORMULA_LEFT_HAND_SIDE = re.compile(
@@ -113,6 +115,27 @@ class Line:
     citation_links: tuple[tuple[int, int], ...] = ()
     superscript_ranges: tuple[tuple[int, int], ...] = ()
     math_ranges: tuple[tuple[int, int], ...] = ()
+    direction: tuple[float, float] = (1., 0.)
+    outlined_formula_tag: bool = False
+
+
+def _has_outlined_parentheses(curves: list[pymupdf.Rect], box: tuple[float, float, float, float],
+                              baseline: float, size: float) -> bool:
+    """Recognize matching thin filled curves immediately flanking a native label."""
+    left, _, right, _ = box
+    left_curves, right_curves = [], []
+    for rect in curves:
+        if (not size * .13 <= rect.width <= size * .42
+                or not size * .65 <= rect.height <= size * 1.2
+                or not -.05 * size <= rect.y1 - baseline <= .35 * size):
+            continue
+        if -.04 * size <= left - rect.x1 <= .18 * size:
+            left_curves.append(rect)
+        if -.04 * size <= rect.x0 - right <= .18 * size:
+            right_curves.append(rect)
+    return any(abs(a.y0 - b.y0) <= .12 * size and abs(a.y1 - b.y1) <= .12 * size
+               and abs(a.width - b.width) <= .12 * size
+               for a in left_curves for b in right_curves)
 
 
 def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
@@ -121,6 +144,7 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
     text_flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
     with pymupdf.open(pdf_path) as pdf:
         for page_number, page in enumerate(pdf, 1):
+            outlined_curves = None
             # Only citation-named native links can validate unbracketed integers.
             # Character boxes ensure that unrelated numbers on the row stay data.
             citation_rects = [link['from'] for link in page.get_links()
@@ -148,7 +172,8 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                                 span_sizes.append((start, end, float(span['size'])))
                                 if span.get('flags', 0) & pymupdf.TEXT_FONT_SUPERSCRIPT:
                                     superscript_ranges.append((start, end))
-                                if 'math' in span.get('font', '').casefold():
+                                font_name = span.get('font', '').casefold()
+                                if 'math' in font_name or font_name.startswith('symbol'):
                                     math_ranges.append((start, end))
                             cursor += len(span['text'])
                         citation_links = []
@@ -163,10 +188,25 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                                             (char['bbox'][1] + char['bbox'][3]) / 2))
                                         for char in marker_chars) for rect in citation_rects):
                                     citation_links.append((match.start(), match.end()))
-                        lines.append(Line(page_number, content, tuple(raw['bbox']),
+                        box = tuple(raw['bbox'])
+                        direction = tuple(raw.get('dir', (1., 0.)))
+                        outlined_tag = False
+                        # Word math can store the surrounding parentheses as native paths.
+                        if (box[0] > page.rect.width * .72 and direction[0] > .99
+                                and box[2] - box[0] <= .09 * page.rect.width
+                                and (math_ranges or _FORMULA_NUMBER_SEPARATOR.search(content))
+                                and re.fullmatch(_DISPLAY_FORMULA_NUMBER, content, re.I)):
+                            if outlined_curves is None:
+                                outlined_curves = [path['rect'] for path in page.get_drawings()
+                                                   if path['type'] == 'f'
+                                                   and sum(item[0] == 'c' for item in path['items']) >= 2]
+                            first_span = raw['spans'][0]
+                            outlined_tag = _has_outlined_parentheses(outlined_curves, box,
+                                                                   first_span['origin'][1], first_span['size'])
+                        lines.append(Line(page_number, content, box,
                                           page.rect.width, page.rect.height, tuple(span_sizes),
                                           tuple(citation_links), tuple(superscript_ranges),
-                                          tuple(math_ranges)))
+                                          tuple(math_ranges), direction, outlined_tag))
         return lines, len(pdf)
 
 
@@ -476,6 +516,36 @@ def _adjacent_native_display_equation(label: Line, page_lines: list[Line]) -> bo
     return False
 
 
+def _prefixed_margin_formula_tag(label: Line, page_lines: list[Line]) -> bool:
+    left, top, right, bottom = label.bbox
+    return (left > .65 * label.page_width and right > .8 * label.page_width
+            and any(fragment.math_ranges and .2 * label.page_width < fragment.bbox[0]
+                    and fragment.bbox[2] < left
+                    and fragment.bbox[1] <= (top + bottom) / 2 <= fragment.bbox[3]
+                    and any(symbol in fragment.text for symbol in _FORMULA_RELATION)
+                    and not _FORMULA_PROSE.search(fragment.text) for fragment in page_lines))
+
+
+def _centered_formula_tag_below_display(label: Line, page_lines: list[Line]) -> bool:
+    """Find a multiline, fragmented native equation above a centered tag."""
+    left, top, right, bottom = label.bbox
+    height = bottom - top
+    if (right - left > .1 * label.page_width
+            or abs((left + right) / 2 - label.page_width / 2) > .08 * label.page_width):
+        return False
+    nearby = [line for line in page_lines if 0 <= top - line.bbox[3] <= 6 * height]
+    prose_bottom = max((line.bbox[3] for line in nearby if _FORMULA_PROSE.search(line.text)), default=0.)
+    math = [line for line in nearby if line.math_ranges and line.bbox[1] >= prose_bottom]
+    if len(math) < 4 or top - max(line.bbox[3] for line in math) > 1.5 * height:
+        return False
+    relation_bottom = min((line.bbox[3] for line in math
+                           if any(symbol in line.text for symbol in _FORMULA_RELATION)), default=top)
+    continuation = [line for line in math if line.bbox[1] >= relation_bottom
+                    and any(symbol in line.text for symbol in _FORMULA_WRAP_OPERATORS)]
+    return (len(continuation) >= 2
+            and max(line.bbox[2] for line in math) - min(line.bbox[0] for line in math) > .25 * label.page_width)
+
+
 def _rule_18(body: list[Line]) -> dict:
     displayed = set()
     by_page = defaultdict(list)
@@ -483,11 +553,19 @@ def _rule_18(body: list[Line]) -> dict:
         by_page[line.page].append(line)
     for index, line in enumerate(body):
         content = line.text.strip()
+        if line.outlined_formula_tag:
+            displayed.add(_formula_key(content))
+            continue
+        prefixed_tag = _PREFIXED_FORMULA_TAG.fullmatch(content)
+        if prefixed_tag and _prefixed_margin_formula_tag(line, by_page[line.page]):
+            displayed.add(_formula_key(prefixed_tag[1]))
+            continue
         trailing = _DISPLAY_FORMULA_TAIL.search(content)
         if not trailing:
             continue
         if trailing.start() == 0 and (line.bbox[0] > line.page_width * .55
-                                     or (len(content) < 20 and '.' in _formula_key(trailing.group(1)))):
+                                     or (len(content) < 20 and '.' in _formula_key(trailing.group(1)))
+                                     or _centered_formula_tag_below_display(line, by_page[line.page])):
             displayed.add(_formula_key(trailing.group(1)))
             continue
         prefix = content[:trailing.start()]
@@ -973,6 +1051,92 @@ def _continued_citations(body: list[Line], max_ref: int,
                 break
 
 
+_PAGE_CITATION_OPEN = re.compile(r'\[\s*\d[\d\s,，、;；–—－-]*[,，、;；]\s*$')
+_PAGE_CITATION_CLOSE = re.compile(r'^\d[\d\s,，、;；–—－-]*\]')
+
+
+def _cross_page_citations(body: list[Line], max_ref: int, citation_style: float | None):
+    """Join a typographically distinct list split at a page boundary."""
+    pages = defaultdict(list)
+    for line in body:
+        if (line.direction[0] > .99 and line.bbox[2] - line.bbox[0] > .4 * line.page_width
+                and .10 * line.page_height <= line.bbox[1] <= .88 * line.page_height
+                and _FORMULA_PROSE.search(line.text)):
+            pages[line.page].append(line)
+    for page, page_lines in pages.items():
+        following = pages.get(page + 1)
+        if not following:
+            continue
+        first = max(page_lines, key=lambda line: line.bbox[1])
+        second = min(following, key=lambda line: line.bbox[1])
+        if (first.bbox[3] < .76 * first.page_height or second.bbox[1] > .21 * second.page_height
+                or abs(first.bbox[0] - second.bbox[0]) > .1 * first.page_width):
+            continue
+        opener = _PAGE_CITATION_OPEN.search(first.text.translate(_BRACKET_TRANSLATION))
+        closer = _PAGE_CITATION_CLOSE.match(second.text.translate(_BRACKET_TRANSLATION))
+        if not opener or not closer:
+            continue
+        first_ratio = _marker_size_ratio(first, opener)
+        second_ratio = _marker_size_ratio(second, closer)
+        if first_ratio is None or second_ratio is None or max(first_ratio, second_ratio) >= .82:
+            continue
+        offset = len(first.text) + 1
+        joined_sizes = first.span_sizes + tuple((start + offset, end + offset, size)
+                                                for start, end, size in second.span_sizes)
+        joined = Line(first.page, first.text + ' ' + second.text, first.bbox,
+                      first.page_width, first.page_height, joined_sizes)
+        for number, marker, span in _citation_numbers(joined, max_ref, citation_style):
+            if not span[0] < offset < span[1]:
+                continue
+            # Keep the finding and its text offsets on one physical page.
+            token = rf'(?<!\d){number}(?!\d)'
+            if (match := re.search(token, opener[0])):
+                start, end = opener.start() + match.start(), opener.start() + match.end()
+                yield first, number, marker, [start, end], ()
+            elif (match := re.search(token, closer[0])):
+                yield second, number, marker, list(match.span()), ()
+            else:
+                yield first, number, marker, list(opener.span()), ()
+
+
+_CHART_INTEGER = re.compile(r'\[\s*\d{1,8}\s*\]')
+_CHART_PERCENTAGE = re.compile(r'\[\s*\d{1,3}(?:\.\d+)?\s*%\s*\]')
+
+
+def _chart_quantity_lines(body: list[Line]) -> set[Line]:
+    """Identify size-matched count labels around a native circular chart."""
+    counts = defaultdict(list)
+    percentages = defaultdict(list)
+    for line in body:
+        text = line.text.translate(_BRACKET_TRANSLATION)
+        if _CHART_PERCENTAGE.fullmatch(text):
+            percentages[line.page].append(line)
+        elif (_CHART_INTEGER.fullmatch(text) and line.span_sizes
+              and not line.citation_links and not line.superscript_ranges):
+            size = round(median(size for _, _, size in line.span_sizes), 1)
+            counts[line.page, size].append(line)
+    result = set()
+    for (page, size), labels in counts.items():
+        rotated = [line for line in labels if abs(line.direction[1]) > .12]
+        if (len(rotated) < 3 or len(percentages[page]) < 2
+                or min(line.direction[1] for line in rotated) > 0
+                or max(line.direction[1] for line in rotated) < 0):
+            continue
+        left = min(line.bbox[0] for line in rotated)
+        top = min(line.bbox[1] for line in rotated)
+        right = max(line.bbox[2] for line in rotated)
+        bottom = max(line.bbox[3] for line in rotated)
+
+        def inside(line):
+            x0, y0, x1, y1 = line.bbox
+            return (left - 2 * size <= (x0 + x1) / 2 <= right + 2 * size
+                    and top - 2 * size <= (y0 + y1) / 2 <= bottom + 2 * size)
+
+        if sum(inside(line) for line in percentages[page]) >= 2:
+            result.update(line for line in labels if inside(line))
+    return result
+
+
 def _diagram_dimension_lines(body: list[Line]) -> set[Line]:
     """Recognize split tensor labels using bounded same-column native geometry.
 
@@ -1145,9 +1309,8 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
         reason = '未可靠识别编号参考文献表'
         return _result(reason=reason), _result(reason=reason)
     labels = {number for number, _ in entries}
-    dimension_lines = _diagram_dimension_lines(body)
-    interval_lines = _table_interval_lines(body)
-    reference_body = [line for line in body if line not in interval_lines and line not in dimension_lines]
+    data_lines = _diagram_dimension_lines(body) | _table_interval_lines(body) | _chart_quantity_lines(body)
+    reference_body = [line for line in body if line not in data_lines]
     record_codes = _defect_record_code_spans(reference_body)
     citation_style = _body_citation_style(reference_body, labels, record_codes)
     citations = set()
@@ -1156,8 +1319,9 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
                    for line in reference_body
                    for number, marker, span in _citation_numbers(line, max(labels), citation_style))
     wrapped = (item for item in _continued_citations(body, max(labels), citation_style)
-               if not interval_lines.intersection(item[4]))
-    for line, number, marker, text_range, parts in list(occurrences) + list(wrapped):
+               if not data_lines.intersection(item[4]))
+    page_wrapped = _cross_page_citations(reference_body, max(labels), citation_style)
+    for line, number, marker, text_range, parts in [*occurrences, *wrapped, *page_wrapped]:
         if not parts and tuple(text_range) == record_codes.get(line):
             continue
         citations.add(number)

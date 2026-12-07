@@ -41,6 +41,11 @@ def test_both_lists_can_have_their_own_advisory(tmp_path):
     assert [f['message'] for f in found]==[MESSAGE.format('中文',2),MESSAGE.format('英文',2)]
     assert [f['location']['page_number'] for f in found]==[1,2]
 
+
+def test_lists_without_a_colon_are_counted(tmp_path):
+    ir = paper(tmp_path, chinese=('关键词 软件；分析',), english=('Keywords  software; analysis',))
+    assert [item['message'] for item in findings(ir)] == [MESSAGE.format('中文', 2), MESSAGE.format('英文', 2)]
+
 @pytest.mark.parametrize('label',['Keywords:','Key words:','KEY WORDS:','Index terms—'])
 def test_english_label_variants(tmp_path,label):
     found=findings(paper(tmp_path,english=(label+' machine learning; document analysis',)))

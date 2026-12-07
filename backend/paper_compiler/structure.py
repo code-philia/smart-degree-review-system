@@ -10,12 +10,13 @@ _ENGLISH_CHAPTER_PREFIX = re.compile(
     r'(?:\s*[:：\-–—.．]\s*|\s+)?', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview))?)$', re.I)
 _CONCLUSION_COMPOSITE_TITLES = (
-    r'(?:讨论[与和及]总结|(?:研究)?结论[与和及](?:相关|政策)建议|'
+    r'(?:讨论[与和及](?:全文)?总结|(?:研究)?结论[与和及](?:相关|政策)建议|'
     r'(?:全文)?讨论[与和及]结论|'
     r'(?:主要|研究)?结论[与和及](?:(?:政策|管理|实践|理论)?启示)|'
-    r'(?:主要|研究)?结论[、及与和](?:主要)?创新点[与和及](?:未来)?展望)'
+    r'(?:主要|研究)?结论[、及与和](?:(?:主要)?创新点|(?:政策|管理|实践|理论)?启示)[与和及](?:未来)?展望|'
+    r'discussion\s+and\s+conclusions?|discussion\s*,\s*conclusions?\s*,?\s+and\s+policy\s+recommendations?)'
 )
-_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究(?:成果)?|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|(?:研究|后续)展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{_CONCLUSION_COMPOSITE_TITLES})$', re.I)
+_CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究(?:成果)?|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|(?:研究|后续|(?:未来)?工作)展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{_CONCLUSION_COMPOSITE_TITLES})$', re.I)
 _BODY = re.compile(r'^(?:相关工作|研究方法|方法|实验(?:评估|结果|分析)?|结果(?:与讨论)?|背景|related\s+work|background|methods?|methodology|experiments?(?:\s+and\s+evaluation)?|evaluation|results?(?:\s+and\s+discussion)?|discussion)$', re.I)
 _LEADER = re.compile(r'(?:\.\s*){3,}|…|·{3,}')
 _BARE_CHAPTER = re.compile(r'^第\s*[一二三四五六七八九十百\d\s]+章$')
@@ -105,6 +106,27 @@ def _section_key(text):
     return None
 
 
+def _wrapped_conclusion_title(page, line, following, normal_size):
+    size = line.get('font_size', 0)
+    box, below = line.get('bbox'), following.get('bbox')
+    if (size <= normal_size * 1.15 or not box or not below
+            or box[1] >= page.get('height', 842) * .25
+            or not .95 * size <= following.get('font_size', 0) <= 1.05 * size
+            # Font ascenders and descenders can make adjacent text boxes overlap.
+            or not -.2 * size <= below[1] - box[3] <= size * .7):
+        return None
+    text = line['text'].strip()
+    if not english_chapter_prefix(text):
+        return None
+    same_left = abs(box[0] - below[0]) <= size * .3
+    same_center = abs((box[0] + box[2]) - (below[0] + below[2])) <= size * .6
+    if same_left or same_center:
+        combined = text + ' ' + following['text'].strip()
+        if is_conclusion_heading(combined):
+            return combined
+    return None
+
+
 def _rows(page, *, with_source=False):
     lines = page.get('lines', [])
     normal_size = median([line['font_size'] for line in lines if line.get('font_size', 0) > 0] or [0])
@@ -132,6 +154,8 @@ def _rows(page, *, with_source=False):
                 if ((peer_style and (same_row or next_row)) or stacked_english_title) and not _LEADER.search(other):
                     text += ' ' + other
                     break
+        elif index + 1 < len(lines):
+            text = _wrapped_conclusion_title(page, line, lines[index + 1], normal_size) or text
         if text:
             values.append((index, text))
     # Join positioned short glyphs once, rather than generating overlapping
@@ -342,8 +366,9 @@ def abstract_sections(pages, profile):
                 texts[-1]['text'] += ' ' + source['text']
             else:
                 texts.append(source)
-        if _contents_page(page):
-            # Institutions may place contents before one or both abstracts.
+        contents_page = _contents_page(page)
+        if contents_page and not any(is_contents_heading(row['text']) for row in texts):
+            # A continuation contents page has no observable heading boundary.
             # A contents boundary closes any preceding fragment: its entries or
             # later loose keywords cannot complete an earlier truncated abstract.
             current = None
@@ -360,6 +385,14 @@ def abstract_sections(pages, profile):
             text = source['text']
             compact = re.sub(r'\s+', '', text).lower()
             size, box = source.get('font_size', 0), source.get('bbox', [])
+            if contents_page and is_contents_heading(text):
+                if current and current.get('keyword_page_index') == index:
+                    current['shared_contents_heading'] = {
+                        'page_number': index + 1, 'bbox': box, 'text': text,
+                    }
+                current = None
+                scope += 1
+                break
             heading = unnumbered_section_title(text)
             chapter = english_chapter_prefix(text) or re.match(r'^第\s*[一二三四五六七八九十百\d\s]+章', text)
             # Preliminary review forms can yield heading-shaped table cells.
@@ -443,6 +476,8 @@ def _abstract_statuses(sections, profile, recovered_image_abstract=None):
             previous['keywords'] = section['keywords']
             previous['keyword_language'] = section['keyword_language']
             previous['keyword_groups'].extend(section['keyword_groups'])
+            if section.get('shared_contents_heading'):
+                previous['shared_contents_heading'] = section['shared_contents_heading']
         else:
             continued.append(section)
     result = {}
@@ -473,6 +508,8 @@ def _abstract_statuses(sections, profile, recovered_image_abstract=None):
                     'page_number': section['page_index'] + 1, 'has_keywords': has_keywords, 'issues': issues}
         if recovered:
             evidence['recovered_heading_bbox'] = recovered
+        if not issues and section.get('shared_contents_heading'):
+            evidence['shared_contents_heading'] = section['shared_contents_heading']
         # Repeated labels/noisy empty headings cannot override an independently
         # complete abstract; an incomplete duplicate cannot invent completeness.
         if name not in result or result[name]['status'] != 'complete':
@@ -488,15 +525,8 @@ def assess_structure(pages, identity):
     rows = [(index, row['text']) for index, row in positioned_rows]
     normal_sizes = {index: median([row['font_size'] for row in values if row.get('font_size', 0) > 0] or [0])
                     for index, values in enumerate(page_rows)}
-    styles = {(index, unicodedata.normalize('NFKC', line['text']).strip()):
-              (line.get('font_size', 0), bool(line.get('is_bold') or any(char.get('flags', 0) & 16 for char in line.get('chars', []))))
-              for index, page in enumerate(pages) for line in page.get('lines', [])}
-    for index, text in rows:
-        if (index, text) not in styles:
-            prefix = next((line['text'].strip() for line in pages[index].get('lines', [])
-                           if _is_bare_chapter_heading(line['text'].strip()) and text.startswith(line['text'].strip())), None)
-            if prefix:
-                styles[index, text] = styles.get((index, prefix), (0, False))
+    styles = {(index, row['text']): (row.get('font_size', 0), bool(row.get('is_bold') or any(
+        char.get('flags', 0) & 16 for char in row.get('chars', [])))) for index, row in positioned_rows}
     compact = lambda text: re.sub(r'\s+', '', text).lower()
     contents_pages = {index for index, page in enumerate(pages) if _contents_page(page)}
     def heading_text(text):

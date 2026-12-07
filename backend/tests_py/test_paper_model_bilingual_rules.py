@@ -90,3 +90,29 @@ def test_abstracts_stop_before_keyword_rows_and_following_sections():
     ]))
     assert facts["chinese_abstract"] == "本文提出联邦学习方法。"
     assert facts["english_abstract"] == "We propose a federated learning method."
+
+
+def test_overprinted_keyword_labels_do_not_enter_the_abstract_and_colon_is_optional():
+    facts = extract_bilingual_facts(_ir([
+        ("摘要", [80, 80, 120, 92]),
+        ("本文提出文档检测方法。", [80, 104, 320, 116]),
+        ("关键词", [79.8, 127.8, 121.8, 140]),
+        ("关键词", [80, 128, 122, 140]),
+        ("关键词 方法；文档；检测", [80.2, 128, 320, 140]),
+        ("Abstract", [80, 170, 140, 182]),
+        ("We present a practical method for checking documents.", [80, 195, 420, 207]),
+        ("Keywords  methods, documents, verification", [80, 220, 430, 232]),
+    ]))
+    assert facts["chinese_abstract"] == "本文提出文档检测方法。"
+    assert facts["chinese_keywords"]["values"] == ["方法", "文档", "检测"]
+    assert facts["english_abstract"] == "We present a practical method for checking documents."
+    assert facts["english_keywords"]["values"] == ["methods", "documents", "verification"]
+
+
+def test_keyword_like_english_prose_is_not_taken_as_an_unlabelled_list():
+    facts = extract_bilingual_facts(_ir([
+        ("Abstract", [80, 170, 140, 182]),
+        ("Keywords are useful for indexing and search, particularly in online collections.", [80, 195, 420, 207]),
+    ]))
+    assert facts["english_keywords"] is None
+    assert facts["english_abstract"].startswith("Keywords are useful")

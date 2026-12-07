@@ -49,6 +49,32 @@ def test_missing_core_section_can_build_only_with_explicit_partial_opt_in(tmp_pa
     assert admission['structure']['missing_sections'] == ['参考文献']
 
 
+def test_core_check_accepts_native_intro_with_spaced_chapter_number(tmp_path):
+    from paper_compiler.local_checks import detect_ir
+
+    path = tmp_path / 'spaced-intro.pdf'
+    with pymupdf.open(thesis(tmp_path, missing='第一章 绪论')) as doc:
+        page = doc.new_page(pno=5)
+        page.insert_text((230, 100), '第 1 章 绪论', fontname='china-s', fontsize=16)
+        page.insert_textbox((50, 150, 550, 750), PROSE, fontname='china-s', fontsize=11)
+        doc.save(path)
+
+    ir = build_paper(path, include_citations=False)
+    assert '引言' not in {finding['token'] for finding in detect_ir(ir, [34])['34']['findings']}
+
+
+def test_core_check_accepts_native_conclusion_with_short_glyph_boxes(tmp_path):
+    from paper_compiler.local_checks import detect_ir
+
+    ir = build_paper(thesis(tmp_path), include_citations=False)
+    heading = next(node for node in ir['nodes']
+                   if node['kind'] == 'Heading' and node['text'].strip() == '第四章 结论')
+    box = heading['provenance'][0]['bbox']
+    box[3] = box[1] + 10
+
+    assert '结论' not in {finding['token'] for finding in detect_ir(ir, [34])['34']['findings']}
+
+
 def test_full_core_without_declarations_authorization_or_standard_cover_compiles(tmp_path):
     path = thesis(tmp_path, missing='博士学位论文')
     assert assess_pdf(path)['status'] == 'accepted'
@@ -318,7 +344,7 @@ def test_real_contents_leaders_without_title_remain_recognizable(tmp_path, posit
     assert build_paper(path,include_citations=False)['metadata']['document_admission']['stage']=='complete'
 
 
-def english_terminal_thesis(tmp_path, title, *, placement='chapter', split=False):
+def english_terminal_thesis(tmp_path, title, *, placement='chapter', split=False, continuation=None):
     path = tmp_path / 'english-terminal-chapter.pdf'
     prose = 'We study a reproducible analysis method and evaluate its experimental results. ' * 14
     with pymupdf.open() as doc:
@@ -344,6 +370,9 @@ def english_terminal_thesis(tmp_path, title, *, placement='chapter', split=False
                 page.insert_text((160, 100), title, fontsize=16)
             else:
                 page.insert_text((50, 100), 'CHAPTER 7: ' + title, fontsize=16)
+            if continuation:
+                text, left, size = continuation
+                page.insert_text((left, 121), text, fontsize=size)
             page.insert_text((50, 140), '7.1 Summary', fontsize=14)
             page.insert_textbox((50, 180, 550, 600), prose, fontsize=11)
             page.insert_text((50, 650), '7.2 Future Prospects', fontsize=14)
@@ -359,14 +388,33 @@ def english_terminal_thesis(tmp_path, title, *, placement='chapter', split=False
 
 @pytest.mark.parametrize('title', ['Summary and Future Prospects',
                                   'Conclusion and Future Prospects',
-                                  'Conclusions and Future Prospects'])
+                                  'Conclusions and Future Prospects',
+                                  'Discussion and Conclusions'])
 @pytest.mark.parametrize('split', [False, True])
-def test_english_future_prospects_terminal_chapter_compiles(tmp_path, title, split):
+def test_english_composite_terminal_chapter_compiles(tmp_path, title, split):
     path = english_terminal_thesis(tmp_path, title, split=split)
     assessment = assess_pdf(path)
     assert assessment['structure']['missing_sections'] == []
     assert assessment['status'] == 'accepted'
     assert build_paper(path, include_citations=False)['metadata']['document_admission']['stage'] == 'complete'
+
+
+@pytest.mark.parametrize(('continuation', 'has_conclusion'), [
+    (('Recommendations', 50, 16), True),
+    (('Recommendations', 155, 16), True),
+    (('Recommendations', 50, 11), False),
+    (('Recommendations', 325, 16), False),
+    (('Recommendations from the committee are reproduced below.', 50, 16), False),
+])
+def test_wrapped_terminal_title_requires_matching_heading_typography(tmp_path, continuation, has_conclusion):
+    from paper_compiler.local_checks import detect_ir
+
+    path = english_terminal_thesis(tmp_path, 'Discussion, Conclusion and Policy', continuation=continuation)
+    assessment = assess_pdf(path)
+    assert assessment['structure']['observed_sections']['结论'] is has_conclusion
+    ir = build_paper(path, include_citations=False, allow_incomplete_structure=True)
+    findings = {finding['token'] for finding in detect_ir(ir, [34])['34']['findings']}
+    assert ('结论' not in findings) is has_conclusion
 
 
 @pytest.mark.parametrize('placement', ['contents', 'subsection', 'running-header'])

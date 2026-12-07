@@ -52,6 +52,14 @@ def test_contents_keywords_cannot_close_a_truncated_abstract():
     assert sections['英文摘要']['status'] == 'complete'
 
 
+def test_contents_can_follow_complete_english_keywords_on_the_same_page():
+    pages = paper(en=[page('ABSTRACT', EN), page(
+        EN, 'Keywords: analysis; software; review', '目录', '第一章 绪论 ........ 3')])
+    sections = abstract_sections(pages, 'chinese-thesis')
+    assert sections['英文摘要']['status'] == 'complete'
+    assert sections['英文摘要']['shared_contents_heading']['page_number'] == 4
+
+
 def test_contents_titles_do_not_supply_nonexistent_abstracts():
     pages = contents_first(zh=[], en=[])
     pages[1] = page('目录', '摘要 ........ 1', 'Abstract ........ 2', '第一章 绪论 ........ 3')

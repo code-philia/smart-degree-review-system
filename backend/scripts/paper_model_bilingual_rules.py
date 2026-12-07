@@ -8,12 +8,13 @@ from typing import Any, Awaitable, Callable
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paper_compiler.frontend import build_paper
-from paper_compiler.local_checks import keyword_row_fragments, keyword_row_text
+from paper_compiler.local_checks import BARE_KEYWORD_SEPARATOR, keyword_row_fragments, keyword_row_text
 from paper_compiler.structure import english_chapter_prefix
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _KEYWORD_LABEL = r"关键词|关键字|key\s*words?|index\s+terms"
-_KEYWORDS = re.compile(rf"^\s*({_KEYWORD_LABEL})\s*[:：]\s*(.*)$", re.I)
+_KEYWORDS = re.compile(rf"^[ \t]*({_KEYWORD_LABEL})(?:[ \t]*[:：][ \t]*|{BARE_KEYWORD_SEPARATOR})(.*)$", re.I)
+_BARE_KEYWORD_LABEL = re.compile(rf"(?:{_KEYWORD_LABEL})", re.I)
 _KEYWORD_LABEL_FRAGMENT = re.compile(rf"(?:{_KEYWORD_LABEL}|key|index)", re.I)
 _SEPARATOR = re.compile(r"\s*[,，;；、]\s*")
 
@@ -86,8 +87,13 @@ def _keyword_layout_lines(lines):
         joined = [indices[id(part)] for part in parts]
         replacements[min(joined)] = row
         consumed.update(joined)
-    return [replacements[i] if i in replacements else line
+    rows = [replacements[i] if i in replacements else line
             for i, line in enumerate(lines) if i in replacements or i not in consumed]
+    labelled_rows = [(match.group(1).casefold(), row["bbox"]) for row in rows if row.get("bbox")
+                     and (match := _KEYWORDS.match(row["text"].strip()))]
+    return [row for row in rows if not (row.get("bbox") and _BARE_KEYWORD_LABEL.fullmatch(row["text"].strip())
+            and any(row["text"].strip().casefold() == label and abs(row["bbox"][0] - box[0]) <= 3
+                    and abs(row["bbox"][1] - box[1]) <= 3 for label, box in labelled_rows))]
 
 
 def _overlapping_keyword_fragment(previous_bbox, current_bbox, previous_text, current_text):

@@ -740,6 +740,14 @@ _COEFFICIENT_LIST = re.compile(
 _CLASSIFICATION_METRIC = re.compile(r"(?<![a-z0-9_])(?:F1(?![a-z0-9_])|Cohen(?:['’]s)?\s*(?:κ|kappa)(?![a-z0-9_]))", re.I)
 _DATASET_CONSTRUCTION = re.compile(r'(?:构建|建立|形成|收集|采集)[^。！？]{0,90}?(?:实验数据|数据集|样本集)')
 _SAMPLE_UNIT = re.compile(r'\s*(?:个|份|条|例)\s*[\u3400-\u9fffA-Za-z\s]{0,18}?样\s*本')
+_CORPUS_ACQUISITION = re.compile(r'(?:构建|整理|采集|收集|标注)[^。！？；;]{0,80}(?:数据集|语料|录音|记录|样本)')
+_CORPUS_DURATION_TOTAL = re.compile(r'(?:共(?:计)?|合计|累计|总计|包含|覆盖|长达|总?时长)\s*(?:约(?:为)?|为)?\s*$')
+_CORPUS_DURATION_ANNOTATION = re.compile(r'(?:及|和|与|以及|、|，|,)[^。！？；;]{0,32}(?:标注|转写)')
+_CORPUS_CONSTRUCTION_HEADING = re.compile(
+    r'(?:数据(?:集)?|语料(?:库)?)\s*(?:的\s*)?(?:构建|采集|收集)|'
+    r'(?:构建|采集|收集)\s*(?:数据(?:集)?|语料(?:库)?)')
+_CORPUS_ANNOTATION_COUNT = re.compile(
+    rf'(?P<count>{_NUMBER.pattern})\s*(?:个|条|份|段|例|项)[^\d。！？；;，,]{{0,24}}(?:标注|转写)')
 _GENE_EXPRESSION_COUNT = rf'{_NUMBER.pattern}\s*个\s*基\s*因\s*(?:表达\s*)?(?:上调|下调)'
 _OBSERVED_GENE_EXPRESSION = re.compile(
     rf'(?:有|发现|检测到|鉴定出)\s*(?P<counts>{_GENE_EXPRESSION_COUNT}'
@@ -1767,7 +1775,11 @@ def numeric_candidates(text):
                     native_unit = trailing_unit
             literal_unit = _canonical_result_unit(native_unit)
             observed_duration_context = _observed_duration_is_context(before, after, native_unit)
+            collected_corpus_duration = (literal_unit == 'h' and _CORPUS_ACQUISITION.search(before)
+                                         and (_CORPUS_DURATION_TOTAL.search(before)
+                                              or _CORPUS_DURATION_ANNOTATION.match(after[native_unit.end():])))
             if (literal_unit == 'h' and not observed_duration_context and match.span() not in completion_durations
+                    and not collected_corpus_duration
                     and not re.search(r'(?:运行时[长间]|持续时间|工作时长|续航(?:时长|时间)?|历时|耗时)\s*(?:为|达到?|约)?\s*$', before)):
                 native_unit = None
                 literal_unit = None
@@ -1785,7 +1797,7 @@ def numeric_candidates(text):
             analysis_cutoff = re.match(r'\s*倍\s*四\s*分\s*位\s*距[^。！？;；，,]{0,14}(?:筛除|剔除|排除|去除|离群)', after)
             fixed_condition = bool(
                 re.search(r'(?:在|以)固定[^，,。；;]{0,15}$', before)
-                and re.match(r'[^，,。；;]{0,20}(?:统一口径|统一条件|为条件)', after)
+                and re.match(r'[^，,。；;]{0,20}(?:统一口径|统一条件|为条件|条件下)', after)
                 or clock_unit.match(after) and re.match(r'\s*(?:秒|分钟)\s*(?:滚动\s*时域\s*机制|级\s*节拍)', after)
             )
             measured_unit = (_MEASURED_UNIT.match(after) or _ELECTRICAL_UNIT.match(after)
@@ -2130,7 +2142,81 @@ def _bind_native_duration_interval(row, span):
         row['number'] = intervals[0]['range']
 
 
-def resolve_structure(data, context, model, scope_recoveries=None, *, counterpart_abstract=''):
+_SCORE_NAME = re.compile(r'[\u3400-\u9fff]{2,28}(?:得分|评分|总分|分数)')
+_SCORE_DIFFERENCE = re.compile(
+    rf'\s*[,，]\s*(?:相比|相较|比|较)[^，,。；;！？]{{1,80}}'
+    rf'(?:高|低|提[高升]|下[降滑]|增[长加]|减[少低]|降低)(?:出|了)?\s*{_NUMBER.pattern}\s*分')
+
+
+def _bind_bare_score_unit(row, span):
+    if row.get('unit') != '分' or not isinstance(row.get('metric'), str):
+        return
+    source = row.get('text')
+    metric = normalized(row['metric'])
+    standard_name = _SCORE_NAME.fullmatch(metric)
+    if not standard_name and not re.fullmatch(r'综合[\u3400-\u9fff]{1,4}分', metric):
+        return
+    if not isinstance(source, str) or not grounded_quote(source, span['text']):
+        return
+    expected = numeric_values(str(row.get('number', '')))
+    if len(expected) != 1:
+        return
+    score = re.compile(r'\s*'.join(map(re.escape, metric))
+                       + r'\s*(?:约?为|达到?|是|等于|(?:[A-Za-z]\s*)?[=＝]|[:：])\s*'
+                       + rf'(?P<value>{_NUMBER.pattern})(?=\s*(?:$|[，,。；;！？!?）)]))')
+    reading = [match for match in score.finditer(span['text'])
+               if expected == numeric_values(match['value']) and grounded_quote(match[0], source)
+               and (standard_name or _SCORE_DIFFERENCE.match(span['text'], match.end()))]
+    if len(reading) == 1:
+        row['unit'] = ''
+
+
+def _corpus_duration_annotation_pairs(text):
+    for sentence in re.split(r'[。！？；;]', text):
+        for number in _NUMBER.finditer(sentence):
+            unit = _NATIVE_RESULT_UNIT.match(sentence, number.end())
+            if not unit or unit['hours'] is None or not _CORPUS_DURATION_TOTAL.search(sentence[:number.start()]):
+                continue
+            nearby = sentence[max(number.start() - 60, 0):unit.end() + 60]
+            for annotation in _CORPUS_ANNOTATION_COUNT.finditer(nearby):
+                yield number_value(number), number_value(_NUMBER.match(annotation['count']))
+
+
+def _source_owned_corpus_duration(declaration, model):
+    unit = _NATIVE_RESULT_UNIT.fullmatch(str(declaration.get('unit') or '').strip())
+    source = declaration.get('source_context')
+    if not unit or unit['hours'] is None or not isinstance(source, str) or not _CORPUS_ACQUISITION.search(source):
+        return None
+    if not re.search(r'时长|时数|持续时间', str(declaration.get('metric') or '')):
+        return None
+    values = numeric_values(str(declaration.get('number', '')))
+    pairs = {pair for pair in _corpus_duration_annotation_pairs(source) if values == {pair[0]}}
+    if len(pairs) != 1:
+        return None
+    sections = model['sections']
+    collecting = {sid for sid, section in sections.items()
+                  if section.get('parent_id') and _CORPUS_CONSTRUCTION_HEADING.search(section['title'])
+                  and _has_native_heading(model, section) and experimental_support(model, sid)}
+    witnesses = {}
+    for block in model['blocks']:
+        sid = block['section_id']
+        if sid not in collecting or not _native_result_paragraph(block):
+            continue
+        text = block['text']
+        if not _BACKGROUND_ATTRIBUTION.search(text) and not _HYPOTHETICAL_RESULT.match(text.lstrip()):
+            if pairs.intersection(_corpus_duration_annotation_pairs(text)):
+                witnesses.setdefault(sid, block['source_node_id'])
+    if len(witnesses) != 1:
+        return None
+    sid, source_node = next(iter(witnesses.items()))
+    chapter = sections[sid]['parent_id']
+    while sections[chapter]['parent_id']:
+        chapter = sections[chapter]['parent_id']
+    return {'chapter_id': chapter, 'section_id': sid, 'witness_node_id': source_node,
+            'kind': 'source_owned_corpus_duration'}
+
+
+def resolve_structure(data, context, model, scope_recoveries=None, *, counterpart_abstract='', bind_bare_scores=True):
     import copy
     resolved = copy.deepcopy(data)
     if not isinstance(resolved, dict):
@@ -2179,6 +2265,8 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
                 _bind_reciprocal_rate_unit(row, span, context.get('numeric_candidates', []))
                 _bind_missing_elapsed_comparison(row, span, context.get('numeric_candidates', []))
                 _bind_native_duration_interval(row, span)
+                if bind_bare_scores:
+                    _bind_bare_score_unit(row, span)
     declarations = {}
     if isinstance(resolved.get('declarations'), list):
         declarations = {row['id']: row for row in resolved['declarations']
@@ -2225,7 +2313,8 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
                     'witness_node_id': witness, 'abstract_witness': claim_witness})
             mapping['experiment_section_ids'] = [owner]
         operating_scope = source_owned_operating_state_section(declaration, model, native_heading=_has_native_heading)
-        native_scope = operating_scope or source_owned_risk_section(declaration, model, native_heading=_has_native_heading)
+        native_scope = (operating_scope or source_owned_risk_section(declaration, model, native_heading=_has_native_heading)
+                        or _source_owned_corpus_duration(declaration, model))
         if operating_scope:
             mapping['operating_state_scope'] = operating_scope
         if native_scope and (mapping.get('chapter_id') != native_scope['chapter_id']
@@ -7208,7 +7297,8 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
                     mapping, _ = canonical
                 candidate = {'preconditions': completed['preconditions'], 'declarations': [declaration],
                              'contributions': [contribution], 'mappings': [mapping]}
-                pair = resolve_structure(candidate, context, model, counterpart_abstract=counterpart_abstract)
+                pair = resolve_structure(candidate, context, model, counterpart_abstract=counterpart_abstract,
+                                         bind_bare_scores=False)
                 if occurrence_quote:
                     pair['declarations'][0]['source_context'] = occurrence_quote
                     if any(item['start'] == target['start']

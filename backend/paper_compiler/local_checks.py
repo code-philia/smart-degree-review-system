@@ -26,14 +26,21 @@ _ZH_PERIOD = re.compile(r'(?<=[\u4e00-\u9fff])\s*(\.)(?!\s*\.)(?=[\u4e00-\u9fff\
 _CONTENTS_PAGE_NUMBER = r'(?:\d{1,4}|[ivxlcdm]{1,8})\s*$'
 _CONTENTS_DOTTED_ENTRY = re.compile(r'(?:(?:[.．]\s*){3,}|…+|·{3,})\s*' + _CONTENTS_PAGE_NUMBER, re.I)
 _CONTENTS_SINGLE_DOT = re.compile(r'(?<![.．…·])\.(?=[ \t]+' + _CONTENTS_PAGE_NUMBER + ')', re.I)
-_KEYWORD_MARKER = re.compile(r'(?:(?:关键词|关键字)\s*[:：]|(?:^|(?<=[\r\n]))[ \t]*(?:key\s*words?|index\s+terms)\b(?:\s*[:：—–]|[ \t]+-[ \t]+|[ \t]*-[ \t]*(?=[\r\n])|[ \t]*[\r\n]))[ \t]*', re.I)
+BARE_KEYWORD_SEPARATOR = (r'[ \t]+(?=[^,，;；、.!?。！？\r\n]*[,，;；、][ \t]*[^\s,，;；、])'
+                          r'(?=[^.!?。！？\r\n]*(?:$|[\r\n]))')
+_BARE_KEYWORD_MARKER = rf'(?:^|(?<=[\r\n]))[ \t]*(?:关键词|关键字|key[ \t]*words?\b|index[ \t]+terms\b){BARE_KEYWORD_SEPARATOR}'
+_KEYWORD_MARKER = re.compile(
+    r'(?:(?:关键词|关键字)\s*[:：]|(?:^|(?<=[\r\n]))[ \t]*(?:key\s*words?|index\s+terms)\b'
+    r'(?:\s*[:：—–]|[ \t]+-[ \t]+|[ \t]*-[ \t]*(?=[\r\n])|[ \t]*[\r\n])|'
+    + _BARE_KEYWORD_MARKER + r')[ \t]*', re.I)
 _KEYWORD_LABEL = re.compile(_KEYWORD_MARKER.pattern + r'(.*)', re.I | re.S)
 _EN_KEYWORD_HEADING = re.compile(r'^\s*(?:key\s*words?|index\s+terms)\b\s*[:：—–-]?\s*$', re.I)
 _EN_KEYWORD_START = re.compile(r'^\s*(?:key\s*words?|index\s+terms)\b', re.I)
 _TERM_SPLIT = re.compile(r'[；;，,、]')
 _FRONT_TEXT = {'摘要', '中文摘要', 'abstract', '目录', '目次', 'contents', 'tableofcontents'}
 _ABSTRACT_HEADING = {'摘要', '中文摘要', '英文摘要', 'abstract'}
-_ABSTRACT_KEYWORDS = re.compile(r'^(?:关键词|关键字|key\s*words?|index\s+terms)(?:\s*[:：]|\s*$)', re.I)
+_ABSTRACT_KEYWORDS = re.compile(
+    r'^(?:关键词|关键字|key\s*words?|index\s+terms)(?:\s*[:：]|\s*$)|' + _BARE_KEYWORD_MARKER, re.I)
 _ABSTRACT_END_HEADING = {'目录', '目次', 'contents', 'tableofcontents', '插图', '插图目录',
                          '表格', '表格目录', '图表目录', '算法', '算法目录', '符号对照表',
                          'listoffigures', 'listoftables', 'ccsconcepts', 'acmreferenceformat',
@@ -399,6 +406,7 @@ def core_parts(ir, *, abstracts=None):
     visual_rows = rows(ir)
     abstracts = current_abstract_sections(ir, visual_rows) if abstracts is None else abstracts
     structure = ir.get('metadata', {}).get('document_admission', {}).get('structure', {})
+    observed = structure.get('observed_sections', {})
     profile = structure.get('profile', 'chinese-thesis')
     texts = [compact(text) for _, _, text, _ in visual_rows]
     def chapter_title(text):
@@ -419,7 +427,6 @@ def core_parts(ir, *, abstracts=None):
     bibliography = [page for page, _, text, node in visual_rows if page >= body_start
                     and node['kind'] == 'Heading' and compact(text) in {'参考文献', 'references', 'bibliography'}]
     body_end = min(conclusions + bibliography, default=len(ir['layout']['pages']))
-    headings = [chapter_title(text) for _, _, text, _ in visual_rows]
     kinds = {node['kind'] for node in ir['nodes']}
     declarations = set().union(*_declaration_titles(ir, visual_rows).values())
     by_id = {node['id']: node for node in ir['nodes']}
@@ -431,14 +438,14 @@ def core_parts(ir, *, abstracts=None):
         '英文摘要': profile == 'research-article' or abstracts.get('英文摘要', {}).get('status') == 'complete',
         '关键词': any(value['has_keywords'] for value in abstracts.values()) or any(re.match(r'^(?:关键词|关键字|keywords?)(?:[:：]|$)', text) for text in texts),
         '目录': 'ToC' in kinds or any(is_contents_heading(text) for _, _, text, _ in visual_rows),
-        '引言': any(_INTRO.fullmatch(text) for text in headings),
-        # Admission can bind split source headings that still occupy separate IR nodes.
-        '主体': structure.get('observed_sections', {}).get('主体') is True or
+        # Native admission resolves split headings and compares font size across fonts.
+        '引言': observed.get('引言', bool(introductions)),
+        '主体': observed.get('主体') is True or
                 any(node['kind'] == 'Section' and node['attrs'].get('level', 1) == 1 and
                     any(child['kind'] == 'Heading' and any(body_start <= (_source(span) or {}).get('page_index', -1) < body_end for span in child['provenance']) and not _INTRO.fullmatch(chapter_title(child['text'])) and
                         not is_conclusion_heading(child['text'])
                         for child in (by_id[nid] for nid in node['children'])) for node in ir['nodes']),
-        '结论': bool(conclusions),
+        '结论': observed.get('结论', bool(conclusions)),
         '参考文献': 'Bibliography' in kinds,
         '学术论文和科研成果目录': profile == 'research-article' or _achievement_directory(ir, visual_rows),
     }
@@ -1446,6 +1453,20 @@ def detect_ir(ir, selected_rules=RULES):
                         f'请删除摘要中的{label}编号“{match.group()}”，改用文字概括相应内容。',
                         offset=match.start()))
     if 38 in selected_rules:
+        visible = rows(ir)
+        shared_contents = {status['shared_contents_heading']['page_number'] - 1: status['shared_contents_heading']
+                           for status in current_abstract_sections(ir, visible).values()
+                           if status.get('shared_contents_heading')}
+        for page, box, text, node in visible:
+            heading = shared_contents.get(page)
+            if heading and heading['bbox'] == box and is_contents_heading(text):
+                label = text.strip()
+                source = {'kind': 'source', 'page_index': page, 'bbox': box}
+                located = {**node, 'text': text, 'provenance': [source]}
+                results['38']['findings'].append(_finding(ir, 38, located,
+                    f'{label}未从新页开始：目录标题上方仍有摘要内容。', label,
+                    f'请在“{label}”前插入分页符，使目录从新页页首开始。'))
+                del shared_contents[page]
         for page, box, text, node, prior in chapter_labels(ir):
             if not prior:
                 continue
