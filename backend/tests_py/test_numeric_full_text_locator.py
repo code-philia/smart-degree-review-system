@@ -182,6 +182,42 @@ def test_prior_bad_unit_is_retired_only_when_native_unit_is_covered(replacement_
     assert retired == (['old'] if replacement_unit == '°' else [])
 
 
+def test_omitted_native_reading_does_not_discard_another_targets_full_text_witness():
+    ir, _, _ = fixture()
+    model = n.source_model(ir)
+    model['blocks'].append({
+        'section_id': 'exp', 'block_id': 'measurement', 'source_node_id': 'measurement',
+        'block_type': 'Paragraph', 'text': '试验测得表面接触角为93°，薄膜厚度为26 nm。',
+        'page': 6, 'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': 5,
+                                     'bbox': [0, 30, 80, 50]}],
+    })
+    context = n.structure_context({'chinese_abstract': '表面接触角为93°，薄膜厚度为26 nm。'}, model)
+    structure = {'contributions': [], 'declarations': [], 'mappings': [], 'preconditions': [
+        {'id': key, 'passed': True, 'reason': '源文可核验', 'suggestion': ''} for key in sorted(n.CONDITIONS)
+    ]}
+
+    def call(prompt, *, compact):
+        packet = json.loads(prompt.split('\n输入：\n', 1)[1])
+        if packet.get('evidence_lookup') != 'entire_body':
+            return {'claims': []}
+        target = next((row for row in packet['targets'] if row['value'] == '26'), None)
+        if target is None:
+            return {'claims': []}
+        witness, *_ = packet['numeric_witnesses'][target['candidate_id']]
+        return {'claims': [{
+            'candidate_id': target['candidate_id'], 'contribution_span_id': target['abstract_span_id'],
+            'metric': '薄膜厚度', 'unit': 'nm', 'comparison': 'absolute', 'witness_id': witness['witness_id'],
+        }]}
+
+    recovered, _ = n._recover_uncovered_structure(
+        structure, model, context, n._uncovered_structure_candidates([], context), call, None,
+        counterpart_abstract='', whole_body=True,
+    )
+
+    assert [row['number'] for row in recovered['declarations']] == ['26']
+    assert recovered['mappings'][0]['evidence'][0]['source_node_id'] == 'measurement'
+
+
 @pytest.mark.parametrize('earlier_chapter', ['other', 'ch', None])
 def test_chapter_recap_only_recovers_fragmented_readings_with_native_corroboration(earlier_chapter):
     ir, _, _ = fixture()

@@ -502,6 +502,65 @@ def _native_optical_table_support(model, section_id, blocks):
     return []
 
 
+
+_CAPTURE_CAPACITY = re.compile(
+    r'(?:(?:二\s*氧\s*化\s*碳|CO\s*[₂2]|碳)\s*)?捕\s*集\s*(?:(?:总|年|每年|年均)\s*)?能\s*力', re.I)
+_CAPTURE_MASS = re.compile(r'\s*Mt\s*CO\s*[₂2](?![\w₂])', re.I)
+_CAPTURE_PER_YEAR = re.compile(
+    r'\s*(?:[/／]\s*(?:year|yr|年)|(?:year|yr)\s*(?:\^?\s*[-−–]\s*1|⁻¹))(?![A-Za-z0-9])', re.I)
+_CAPTURE_RESULT = re.compile(r'优化\s*结果|模型\s*结果|仿真\s*结果|计算\s*结果|优化\s*求解|求解\s*结果')
+
+
+def _annual_capture_capacity_readings(source, *, native_result):
+    for reading in _NUMBER.finditer(source):
+        unit = _CAPTURE_MASS.match(source, reading.end())
+        if not unit:
+            continue
+        before = re.split(r'[，,。！？；;]', source[:reading.start()])[-1]
+        if not _CAPTURE_CAPACITY.search(before) or _HYPOTHETICAL_RESULT.match(before.lstrip()):
+            continue
+        annual = bool(_CAPTURE_PER_YEAR.match(source, unit.end()))
+        if native_result:
+            context = source[max(0, reading.start() - 100):unit.end() + 120]
+            if not annual or not _CAPTURE_RESULT.search(context) or _BACKGROUND_ATTRIBUTION.search(context):
+                continue
+        elif not annual and not re.search(r'每\s*年|年\s*均', before):
+            continue
+        yield number_value(reading)
+
+
+def _source_owned_capture_capacity(declaration, model):
+    metric, unit = str(declaration.get('metric') or ''), str(declaration.get('unit') or '').strip()
+    source = declaration.get('source_context')
+    literal = _CAPTURE_MASS.match(unit)
+    if (not literal or not _CAPTURE_PER_YEAR.fullmatch(unit, literal.end()) or
+            not _CAPTURE_CAPACITY.search(metric) or not isinstance(source, str)):
+        return None
+    values = numeric_values(str(declaration.get('number', '')))
+    if len(values) != 1 or not values <= set(_annual_capture_capacity_readings(source, native_result=False)):
+        return None
+    sections = model['sections']
+    witnesses = {}
+    for block in model['blocks']:
+        sid = block['section_id']
+        section = sections.get(sid)
+        if not section or not section.get('parent_id') or not _native_result_paragraph(block):
+            continue
+        reported = set(_annual_capture_capacity_readings(block['text'], native_result=True))
+        if reported and reported != values:
+            return None
+        if reported and _has_native_heading(model, section):
+            witnesses.setdefault(sid, block['source_node_id'])
+    if len(witnesses) != 1:
+        return None
+    sid, source_node = next(iter(witnesses.items()))
+    chapter = sections[sid]['parent_id']
+    while sections[chapter]['parent_id']:
+        chapter = sections[chapter]['parent_id']
+    return {'chapter_id': chapter, 'section_id': sid, 'witness_node_id': source_node,
+            'kind': 'source_owned_capture_capacity'}
+
+
 def experimental_support(model, section_id):
     """Require source corroboration for an LLM's experimental-section classification.
 
@@ -789,6 +848,12 @@ _RESIDUE_POSITION_RANGE = re.compile(
 
 def number_value(match):
     return format(Decimal(match.group().replace(',', '')).normalize(), 'f')
+
+
+_FREQUENCY_LOCATION = re.compile(
+    rf'(?P<values>{_NUMBER.pattern}\s*(?:[kMG]?Hz)?(?:\s*(?:以及|和|与|及|、)\s*'
+    rf'{_NUMBER.pattern}\s*(?:[kMG]?Hz)?)*\s*[kMG]?Hz)\s*(?:频点\s*)?处\s*(?:的|，|,)?'
+    rf'[^。！？；;，,\d]{{0,48}}?(?:为|达到?|是)\s*{_NUMBER.pattern}\s*dB(?![A-Za-z])', re.I)
 
 
 def _comparison_condition(before, after):
@@ -1688,6 +1753,7 @@ def numeric_candidates(text):
         contextual_units.update(dict.fromkeys(operating_state_tokens(source), '种'))
         settings = _validation_settings(source) | _deposition_temperature_settings(source)
         settings.update(_numeric_field_offsets(source, (_RISK_MATRIX_DIMENSIONS,)))
+        settings.update(_numeric_field_offsets(source, (_FREQUENCY_LOCATION,)))
         preparation_settings = _preparation_settings(source)
         completion_readings = [reading for reading in _COMPLETION_DURATION.finditer(source)
                                if not _PROJECTED_COUNT.search(source[:reading.start()])]
@@ -2126,6 +2192,26 @@ def _bind_missing_elapsed_comparison(row, span, candidates):
         row['comparison'] = 'absolute'
 
 
+_AMPLITUDE_ERROR_DB_RANGE = re.compile(
+    r'(?P<metric>幅\s*(?:度|值)\s*误\s*差)\s*(?:约?为|约?在|约|控制在|介于|处于)?\s*'
+    rf'(?P<bounds>{_NUMBER.pattern}\s*[-–—−~～∼至到]\s*{_NUMBER.pattern})\s*dB(?![A-Za-z0-9]|\s*[/／])',
+    re.I)
+
+
+def _bind_amplitude_error_range(row, span):
+    if row.get('unit') != 'dB' or row.get('comparison') not in ('', 'absolute', None):
+        return
+    quote = row.get('text')
+    values = numeric_values(str(row.get('number', '')))
+    matches = [match for match in _AMPLITUDE_ERROR_DB_RANGE.finditer(span['text'])
+               if values and values <= numeric_values(match['bounds'])
+               and isinstance(quote, str) and grounded_quote(match[0], quote)]
+    if len(matches) == 1:
+        row['number'] = matches[0]['bounds']
+        row['metric'] = re.sub(r'\s+', '', matches[0]['metric'])
+        row['comparison'] = 'absolute'
+
+
 def _bind_native_duration_interval(row, span):
     """Retain both bounds of the same reported elapsed-time measurement."""
     if row.get('unit') not in {'s', '秒'}:
@@ -2265,6 +2351,7 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
                 _bind_reciprocal_rate_unit(row, span, context.get('numeric_candidates', []))
                 _bind_missing_elapsed_comparison(row, span, context.get('numeric_candidates', []))
                 _bind_native_duration_interval(row, span)
+                _bind_amplitude_error_range(row, span)
                 if bind_bare_scores:
                     _bind_bare_score_unit(row, span)
     declarations = {}
@@ -2472,11 +2559,16 @@ def merge_duplicate_ranges(data):
         key = tuple(normalized(str(d.get(k, ''))) for k in ('text', 'metric', 'unit', 'comparison', 'condition', 'method', 'baseline'))
         key += (str(mapping.get('chapter_id')), tuple(str(sid) for sid in experiments) if isinstance(experiments, list) else ())
         intervals = _PERCENTAGE_INTERVAL.findall(text) if isinstance(text, str) else []
-        bounds = {number_value(m) for m in _NUMBER.finditer(intervals[0])} if len(intervals) == 1 else set()
+        amplitude_ranges = ([match['bounds'] for match in _AMPLITUDE_ERROR_DB_RANGE.finditer(text)]
+                            if d.get('unit') == 'dB' and isinstance(text, str) else [])
+        candidates = intervals or amplitude_ranges
+        bounds = ({number_value(m) for m in _NUMBER.finditer(candidates[0])}
+                  if len(candidates) == 1 else set())
         declared = numeric_values(str(d.get('number', '')))
         eligible = len(bounds) == 2 and bool(declared) and declared <= bounds
         if eligible and key in seen and declared | numeric_values(str(seen[key]['number'])) == bounds:
-            seen[key]['number'] = '—'.join(sorted(bounds, key=Decimal))
+            if not amplitude_ranges:
+                seen[key]['number'] = '—'.join(sorted(bounds, key=Decimal))
             merged.append({'kept_id': seen[key]['id'], 'removed_id': d['id'], 'reason': 'identical_interval_source_and_scope'})
         else:
             kept.append(d)
@@ -3109,6 +3201,13 @@ def validate_structure(data, context, model, *, check_coverage=True):
                     ', actual_parent_id=' + parent_id + ', actual_parent_title=' + parent_title)
         witnessed = context.get('full_text_measurement_scopes', {}).get(did, {})
         unsupported = next((e for e in experiments if e not in witnessed and not experimental_support(model, e)), None)
+        if unsupported is not None and experiments == [unsupported]:
+            declaration = declarations[did]
+            source = next((span['text'] for span in context.get('abstract_spans', [])
+                           if span['id'] == declaration.get('abstract_span_id')), declaration['text'])
+            capacity = _source_owned_capture_capacity({**declaration, 'source_context': source}, model)
+            if capacity and capacity['section_id'] == unsupported and capacity['chapter_id'] == chapter:
+                unsupported = None
         if unsupported is not None:
             aliases = {native: alias for alias, native in context.get('section_aliases', {}).items()}
             affected = [key for key, value in mappings.items()
@@ -5912,6 +6011,42 @@ def _source_supported_locator_scope(experiments, model, allowed_native):
     return list(dict.fromkeys(scope))
 
 
+def _recover_native_capture_capacity(completed, context, model, proposals, counterpart_abstract):
+    existing = {item['id'] for item in completed['declarations']}
+    contributions = {item['id']: item for item in completed['contributions']}
+    actions = []
+    for proposal in proposals:
+        offered = _rows_by_id(proposal, 'contributions', 'id')
+        for did, proposals_by_id in _rows_by_id(proposal, 'declarations', 'id').items():
+            if did in existing or len(proposals_by_id) != 1:
+                continue
+            declaration = proposals_by_id[0]
+            scope = _source_owned_capture_capacity(declaration, model)
+            cid = declaration.get('contribution_id')
+            if not scope or not isinstance(cid, str):
+                continue
+            source = offered.get(cid, [])
+            if len(source) != 1 or contributions.get(cid, source[0]) != source[0]:
+                continue
+            mapping = {'declaration_id': did, 'chapter_id': scope['chapter_id'],
+                       'experiment_section_ids': [scope['section_id']]}
+            pair = resolve_structure({'declarations': [declaration], 'contributions': source,
+                                      'mappings': [mapping], 'preconditions': completed['preconditions']},
+                                     context, model, counterpart_abstract=counterpart_abstract)
+            try:
+                validate_structure(pair, context, model, check_coverage=False)
+            except (ContractError, TypeError):
+                continue
+            for key in ('declarations', 'mappings'):
+                completed[key].extend(pair[key])
+            if cid not in contributions:
+                contributions[cid] = source[0]
+                completed['contributions'].extend(pair['contributions'])
+            existing.add(did)
+            actions.append({'declaration_id': did, **scope})
+    return actions
+
+
 def _restricted_bare_score_section(declaration, target, abstract, allowed_native, model):
     """Find the unique direct source of a restricted locator's bare score."""
     metric = declaration['metric'].strip()
@@ -7121,12 +7256,12 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
                     if prior:
                         items = [prior]
                 if len(items) != 1:
-                    if not restricted and not items and target.get('unit') in _NATIVE_RESULT_UNITS:
-                        witnesses = _numeric_locator_witnesses(
+                    if attempt == 'initial' and not items and target.get('unit') in _NATIVE_RESULT_UNITS:
+                        literal_witnesses = _numeric_locator_witnesses(
                             {ident: target}, context, model, allowed_native, require_native_unit=True)[ident]
-                        if witnesses:
+                        if literal_witnesses:
                             retry[ident] = target
-                            omitted_witnesses[ident] = witnesses
+                            omitted_witnesses[ident] = literal_witnesses
                     continue
                 row = items[0]
                 occurrence_quote = occurrence_quotes.get(target['start'])
@@ -7819,6 +7954,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
             passed = validate_structure(structure, context, model)
         except ContractError as initial_error:
             original = structure
+            fresh = None
             cleanup_used = False
             try:
                 # A malformed parent/child relationship can still use the
@@ -7892,6 +8028,17 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         actions.extend(targeted)
                         coverage = _incomplete_structure_coverage(
                             recovered['declarations'], unresolved, context, coverage_error)
+                source_proposals = [original, structure]
+                if fresh:
+                    source_proposals.append(fresh)
+                capture_recoveries = _recover_native_capture_capacity(
+                    recovered, context, recovered_model, source_proposals, counterpart)
+                if capture_recoveries:
+                    actions.extend(capture_recoveries)
+                    resolved_ids = {row['declaration_id'] for row in capture_recoveries}
+                    unresolved = [row for row in unresolved if row['declaration_id'] not in resolved_ids]
+                    coverage = _incomplete_structure_coverage(
+                        recovered['declarations'], unresolved, context, coverage_error)
                 usable = bool(recovered['declarations'])
                 if usable:
                     design_assessments = _assess_uncovered_design_evidence(
