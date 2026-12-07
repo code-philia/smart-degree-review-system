@@ -450,11 +450,28 @@ _NATIVE_HISTORICAL_RATE_HEADING = re.compile(
     r'(?:与|和|同)历史[\u3400-\u9fff]{0,16}(?:对比|比较)')
 
 
+_SPECTROSCOPY_AREA_RATIO = re.compile(r'面\s*积\s*(?:的\s*)?比(?:值|例)?(?!较)')
+_SPECTROSCOPY_ORBITAL = re.compile(
+    r'(?<![A-Za-z0-9])[A-Z][a-z]?\s+(?P<shell>[1-7])\s*[spdf](?![A-Za-z])')
+_SPECTROSCOPY_RATIO_READING = re.compile(
+    rf'(?P<metric>{_SPECTROSCOPY_AREA_RATIO.pattern})\s*(?:分别\s*)?(?:约\s*)?'
+    r'(?:为|是|达到?(?:了)?|[:：=＝]|增[量幅]\s*为|(?:增[加大高]|提[高升]|减[少小]|降低)\s*(?:了|为|到|至)?)'
+    r'\s*\d+\.\d+(?![\d.%％])')
+_NATIVE_SHEAR_STRENGTH_TRANSITION = re.compile(
+    r'(?P<metric>剪\s*切\s*强\s*度)\s*(?:从|由)\s*\d+(?:\.\d+)?\s*MPa\s*'
+    r'(?:增(?:加|大)?|升(?:高)?|提高|提升|减(?:少|小)?|降(?:低)?)\s*(?:至|到)\s*\d+(?:\.\d+)?\s*MPa'
+    r'(?![A-Za-z])')
+
+
 def _native_reported_section_reading(title, sentence):
     statement = re.sub(r'^\s*拟\s*合\s*', '', sentence).lstrip()
     if (_HYPOTHETICAL_RESULT.match(statement) or _BACKGROUND_ATTRIBUTION.search(sentence)
             or _REPORTED_SECTION_ASSUMPTION.search(statement)):
         return None
+    if _SPECTROSCOPY_ORBITAL.search(sentence) and (ratio := _SPECTROSCOPY_RATIO_READING.search(sentence)):
+        return ratio['metric']
+    if transition := _NATIVE_SHEAR_STRENGTH_TRANSITION.search(sentence):
+        return transition['metric']
     for topic, metric, reading in _NATIVE_REPORTED_SECTION_METRICS:
         if topic.search(title) and (label := metric.search(sentence)) and reading.search(sentence):
             return label[0]
@@ -604,6 +621,7 @@ def experimental_support(model, section_id):
         r'分别为\s*\d+(?:\.\d+)?(?:\s*[、和与及，,]\s*\d+(?:\.\d+)?)+[^。；;！？]{0,80}'
         r'(?:相比|相较|相对|较)(?:于)?[^。；;！？]{1,35}?\d+(?:\.\d+)?\s*'
         r'分别(?:增加|提高|降低|下降|减少|上升)\s*\d+(?:\.\d+)?\s*[%％]')
+    flow_context = native_heading and sections_support_mass_flow(model, section_id)
     for block in blocks:
         if block['block_type'] != 'Paragraph':
             continue
@@ -614,6 +632,9 @@ def experimental_support(model, section_id):
             for source in block.get('provenance') or [])
         local_native = native_heading and block['section_id'] == section_id and source_backed
         for index, sentence in enumerate(sentences):
+            if local_native and flow_context and _authored_mass_flow_result(sentence):
+                return [{'kind': 'section_text', 'source_node_id': block['source_node_id'],
+                         'page': block['page'], 'matched_signal': '质量流量测量'}]
             if (source_backed and native_outcome_evaluation
                     and not _HYPOTHETICAL_RESULT.match(sentence.lstrip())
                     and not _BACKGROUND_ATTRIBUTION.search(sentence)
@@ -856,6 +877,259 @@ _FREQUENCY_LOCATION = re.compile(
     rf'[^。！？；;，,\d]{{0,48}}?(?:为|达到?|是)\s*{_NUMBER.pattern}\s*dB(?![A-Za-z])', re.I)
 
 
+_POWER_LOAD_POINT = re.compile(
+    rf'(?:在|于|当)\s*(?P<values>{_NUMBER.pattern})\s*[%％]\s*(?:额定\s*)?负荷\s*(?:工况\s*)?(?:下|时)'
+)
+_TEMPERATURE_RANGE_LIMIT = re.compile(
+    rf'(?:温度\s*峰值|峰值\s*温度|最高\s*温度)\s*(?:约(?:为)?|为|在|达到)?\s*'
+    rf'{_NUMBER.pattern}\s*(?:[-–—−~～∼至到]\s*{_NUMBER.pattern})?\s*K\s*[,，]\s*'
+    rf'(?:均|皆|已|均已)?\s*(?:不超过|超过|超出|高于|低于)\s*(?:规定的?)?\s*(?P<values>{_NUMBER.pattern})\s*K\s*'
+    r'(?:的\s*)?(?:最高)?(?:运行|安全|温度|规定|允许|控制)?(?:上限|限值|阈值)'
+)
+
+
+_PEAK_TERM = r'(?:温度\s*峰值|峰值\s*温度|最高\s*温度)'
+_PEAK_METHOD = re.compile(
+    r'(?<![A-Za-z0-9])(?:[A-Za-z]{2,8}\s*[-–−]\s*)?[A-Z][A-Z0-9]{1,7}(?![A-Za-z0-9])')
+_PEAK_ABSTRACT_RANGE = re.compile(
+    rf'{_PEAK_TERM}\s*(?:约(?:为)?|为|在|达到|分别为)?\s*'
+    rf'(?P<bounds>{_NUMBER.pattern}\s*[-–—−~～∼至到]\s*{_NUMBER.pattern})\s*K(?![A-Za-z0-9])')
+_PEAK_BODY_SERIES = re.compile(
+    rf'(?P<readings>{_NUMBER.pattern}\s*K(?:\s*(?:[、，,]|以及|和|及|与)\s*{_NUMBER.pattern}\s*K){{1,6}})'
+    rf'\s*(?:均|分别|依次)?\s*(?:为|是|达到|作为)?\s*[\u3400-\u9fff\s]{{0,18}}?{_PEAK_TERM}')
+
+
+def _peak_method_names(text):
+    return {re.sub(r'\s+', '', match[0]).translate(str.maketrans('–−', '--')).casefold()
+            for match in _PEAK_METHOD.finditer(text) if match[0] not in {'MW', 'KW', 'CO2', 'RPM'}}
+
+
+def _source_owned_method_peak_range(declaration, model):
+    if declaration.get('unit') != 'K' or not re.search(_PEAK_TERM, str(declaration.get('metric') or '')):
+        return None
+    source = declaration.get('source_context')
+    if not isinstance(source, str):
+        return None
+    values = numeric_values(str(declaration.get('number', '')))
+    if len(values) != 2:
+        return None
+    claims = [match for match in _PEAK_ABSTRACT_RANGE.finditer(source)
+              if numeric_values(match['bounds']) == values]
+    if len(claims) != 1:
+        return None
+    methods = _peak_method_names(source[:claims[0].start()])
+    if len(methods) != 1:
+        return None
+    sections = model['sections']
+    supports = {}
+    for block in model['blocks']:
+        sid = block['section_id']
+        section = sections.get(sid)
+        if not (section and section.get('parent_id') and _has_native_heading(model, section)
+                and _native_result_paragraph(block) and not _LOCATOR_RECAP_SECTION.search(section['title'].strip())):
+            continue
+        for sentence in re.split(r'[。！？；;]', block['text']):
+            if _HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence):
+                continue
+            for match in _PEAK_BODY_SERIES.finditer(sentence):
+                if methods != _peak_method_names(sentence[:match.start()]):
+                    continue
+                measured = numeric_values(match['readings'])
+                if not measured:
+                    continue
+                ordered = sorted(measured, key=Decimal)
+                if {ordered[0],ordered[-1]} != values:
+                    return None
+                supports.setdefault(sid, block['source_node_id'])
+    if len(supports) != 1:
+        return None
+    sid, source_node = next(iter(supports.items()))
+    chapter = sections[sid]['parent_id']
+    while sections[chapter]['parent_id']:
+        chapter = sections[chapter]['parent_id']
+    return {'chapter_id': chapter, 'section_id': sid, 'witness_node_id': source_node,
+            'kind': 'source_owned_method_peak_temperature_range'}
+
+
+_POWER_LITERAL_RANGE = re.compile(
+    rf'(?P<values>{_NUMBER.pattern}\s*[-–—−~～∼至到]\s*{_NUMBER.pattern})\s*MW(?![A-Za-z0-9])')
+_EFFICIENCY_LITERAL_RANGE = re.compile(
+    rf'(?P<values>{_NUMBER.pattern}\s*[%％]\s*[-–—−~～∼至到]\s*{_NUMBER.pattern})\s*[%％]')
+_NAMED_OPERATING_SCOPE = re.compile(r'(?:稳态|系统|工况|工作状态|变负荷).{0,22}(?:运行|性能)')
+_OPERATING_FRAME = re.compile(r'稳态|效率[^。！？；;]{0,16}运行|运行[^。！？；;]{0,16}效率')
+_EFFICIENCY_LEVEL = re.compile(r'效率\s*(?:(?:分别|平均|基本|均)\s*)?(?:保持在|处于|为|达到|约为|在|介于)?\s*$')
+
+
+def _operating_envelopes(text):
+    for power in _POWER_LITERAL_RANGE.finditer(text):
+        proximity = text[max(0,power.start()-68):power.end()+140]
+        if not _OPERATING_FRAME.search(proximity) or _BACKGROUND_ATTRIBUTION.search(proximity):
+            continue
+        for efficiency in _EFFICIENCY_LITERAL_RANGE.finditer(text, power.end(), power.end()+140):
+            lead = text[max(power.end(),efficiency.start()-40):efficiency.start()]
+            claim = re.split(r'[，,。；;！？]', lead)[-1]
+            if _EFFICIENCY_LEVEL.search(claim) and not (_HYPOTHETICAL_RESULT.match(claim.strip()) or
+                                                        _RANGE_SETUP.search(claim)):
+                yield (frozenset(numeric_values(power['values'])), frozenset(numeric_values(efficiency['values'])))
+
+
+def _source_owned_power_efficiency_envelope(declaration, model):
+    unit, metric = declaration.get('unit'), declaration.get('metric')
+    source = declaration.get('source_context')
+    if not isinstance(source, str) or not isinstance(metric, str):
+        return None
+    if unit == 'MW' and re.search(r'功率|负荷', metric):
+        operand = 0
+    elif unit == '%' and '效率' in metric:
+        operand = 1
+    else:
+        return None
+    values = numeric_values(str(declaration.get('number', '')))
+    enrolled = {row for row in _operating_envelopes(source) if values == row[operand]}
+    if len(enrolled) != 1:
+        return None
+    sections = model['sections']
+    supports = {}
+    for block in model['blocks']:
+        sid = block['section_id']
+        section = sections.get(sid)
+        if (section and section.get('parent_id') and _has_native_heading(model, section)
+                and _native_result_paragraph(block) and _NAMED_OPERATING_SCOPE.search(section['title'])
+                and not _LOCATOR_RECAP_SECTION.search(section['title'].strip())
+                and enrolled.intersection(_operating_envelopes(block['text']))):
+            supports.setdefault(sid, block['source_node_id'])
+    if len(supports)!=1:
+        return None
+    sid, source_node = next(iter(supports.items()))
+    chapter = sections[sid]['parent_id']
+    while sections[chapter]['parent_id']:
+        chapter = sections[chapter]['parent_id']
+    return {'chapter_id': chapter, 'section_id': sid, 'witness_node_id': source_node,
+            'kind': 'source_owned_power_efficiency_envelope'}
+
+
+_ELECTRICAL_EFFICIENCY = re.compile(r'(?:发电|净电|电)\s*效\s*率')
+_ELECTRIC_EFFICIENCY_LOAD = re.compile(
+    rf'(?P<load>{_NUMBER.pattern})\s*[%％]\s*(?:额定\s*)?负荷\s*(?:工况\s*)?(?:下|时)')
+_ELECTRIC_EFFICIENCY_READING = re.compile(
+    rf'(?:约(?:为)?|为|达(?:到)?|处于|等于)\s*(?P<reading>{_NUMBER.pattern})\s*[%％]')
+
+
+def _source_owned_electrical_efficiency_at_load(declaration, model):
+    metric = declaration.get('metric')
+    source = declaration.get('source_context')
+    if (declaration.get('unit')!='%' or not isinstance(metric,str)
+            or not isinstance(source,str) or not _ELECTRICAL_EFFICIENCY.search(metric)):
+        return None
+    values = numeric_values(str(declaration.get('number','')))
+    loads = set()
+    for point in _ELECTRIC_EFFICIENCY_LOAD.finditer(source):
+        prefix = source[max(0,point.start()-85):point.start()]
+        clause = re.split(r'[。；;！？]',source[point.end():],maxsplit=1)[0]
+        reading = _ELECTRIC_EFFICIENCY_READING.search(clause)
+        if reading and values == numeric_values(reading['reading']) and _ELECTRICAL_EFFICIENCY.search(prefix+clause):
+            loads.update(numeric_values(point['load']))
+    if len(loads)!=1:return None
+    sections=model['sections']
+    supports={}
+    for block in model['blocks']:
+        sid=block['section_id']
+        section=sections.get(sid)
+        if not (section and section.get('parent_id') and _has_native_heading(model,section)
+                and experimental_support(model,sid) and _native_result_paragraph(block)
+                and not _LOCATOR_RECAP_SECTION.search(section['title'].strip())):
+            continue
+        for point in _ELECTRIC_EFFICIENCY_LOAD.finditer(block['text']):
+            if numeric_values(point['load'])!=loads:continue
+            sentence=re.split(r'[。；;！？]',block['text'][point.end():],maxsplit=1)[0]
+            if (_ELECTRICAL_EFFICIENCY.search(sentence) and numeric_values(sentence)
+                    and not (_BACKGROUND_ATTRIBUTION.search(sentence) or _HYPOTHETICAL_RESULT.match(sentence.strip()))):
+                supports.setdefault(sid,block['source_node_id'])
+    if len(supports)!=1:return None
+    sid,source_node=next(iter(supports.items()))
+    chapter=sections[sid]['parent_id']
+    while sections[chapter]['parent_id']:chapter=sections[chapter]['parent_id']
+    return {'chapter_id':chapter,'section_id':sid,'witness_node_id':source_node,
+            'kind':'source_owned_electrical_efficiency_at_load'}
+
+
+_PEAK_UPPER_BOUND = re.compile(
+    rf'{_PEAK_TERM}\s*(?:均|始终)?\s*(?:不超过|低于|不高于|以内为)\s*(?P<limit>{_NUMBER.pattern})\s*K(?![A-Za-z0-9])')
+_PEAK_BODY_VALUE = re.compile(r'温度\s*(?:最高|峰值)|(?:最高|峰值)\s*[\u3400-\u9fff\s]{0,6}\s*温度|最高\s*堆温')
+
+
+def _native_peak_value(text, values):
+    for value, start, _ in _locator_numeric_readings(text, 'K'):
+        if value not in values:
+            continue
+        lead = re.split(r'[；;。！？,，]', text[max(0, start - 55):start])[-1]
+        neighborhood = text[max(0, start - 140):start + 90]
+        peak = _PEAK_BODY_VALUE.search(lead) or ('最高' in lead and _TEMPERATURE_MEASURE.search(neighborhood))
+        if (peak and re.search(r'达到?|实测|测得|为', lead)
+                and not re.search(r'设定|上限|下限|规定|假设|目标', lead)):
+            return True
+    return False
+
+
+def _source_owned_method_peak_bound(declaration, model, context):
+    if declaration.get('unit') != 'K' or not re.search(_PEAK_TERM, str(declaration.get('metric') or '')):
+        return None
+    spans = context.get('abstract_spans') or []
+    for index, span in enumerate(spans):
+        if span['id'] == declaration.get('abstract_span_id'):
+            break
+    else:
+        return None
+    if not index:
+        return None
+    source = span['text']
+    bound = _PEAK_UPPER_BOUND.search(source)
+    if not bound:
+        return None
+    methods = _peak_method_names(source[:bound.start()])
+    values = numeric_values(str(declaration.get('number','')))
+    if len(methods) != 1 or values != numeric_values(bound['limit']):
+        return None
+    transition = {value for value,_,_ in _locator_numeric_readings(spans[index-1]['text'], 'MW')}
+    if len(transition) != 2:
+        return None
+    sections = model['sections']
+    def chapter(section):
+        while sections[section]['parent_id']:
+            section = sections[section]['parent_id']
+        return section
+    by_section = {}
+    corroborating_chapters = set()
+    for block in model['blocks']:
+        sid = block['section_id']
+        section = sections.get(sid)
+        if not (section and section.get('parent_id') and _has_native_heading(model,section)
+                and _native_result_paragraph(block)):
+            continue
+        text = block['text']
+        if _HYPOTHETICAL_RESULT.match(text.lstrip()) or _BACKGROUND_ATTRIBUTION.search(text):
+            continue
+        power = {value for value,_,_ in _locator_numeric_readings(text,'MW')}
+        named = bool(methods & _peak_method_names(text))
+        result = _native_peak_value(text,values)
+        if _LOCATOR_RECAP_SECTION.search(section['title'].strip()):
+            if named and result and transition <= power:
+                corroborating_chapters.add(chapter(sid))
+        else:
+            entry = by_section.setdefault(sid,{'power':False,'named':False,'results':[]})
+            entry['power'] |= transition <= power
+            entry['named'] |= named
+            if result:
+                entry['results'].append(block['source_node_id'])
+    owners = {sid: entry['results'][0] for sid,entry in by_section.items()
+              if entry['power'] and entry['named'] and entry['results'] and chapter(sid) in corroborating_chapters}
+    if len(owners) != 1:
+        return None
+    sid, source_node = next(iter(owners.items()))
+    return {'chapter_id':chapter(sid),'section_id':sid,'witness_node_id':source_node,
+            'kind':'source_owned_method_peak_temperature_bound'}
+
+
 def _comparison_condition(before, after):
     # Retain explicitly stated operating allowances and baseline counts as
     # comparison context. The measured outcome still needs its own declaration.
@@ -1009,6 +1283,41 @@ _AREA_MASS_RATE = (
     rf'{_RATE_JOIN}m\s*{_RECIPROCAL_TWO}'
     rf'|\s*/\s*(?P<area_denominator_time>h|min|s)\s*/\s*m(?:²|\s*\^?\s*2))'
 )
+_MASS_FLOW = (
+    rf'(?P<flow_mass>{_MASS_SYMBOL})(?:\s*[/／]\s*(?P<flow_divisor>h|min|s)'
+    rf'|{_RATE_JOIN}(?P<flow_inverse>h|min|s)\s*{_RECIPROCAL_ONE})'
+)
+_MASS_FLOW_UNITS = {f'{mass}/{time}' for mass in _MASS_SYMBOLS for time in ('h', 'min', 's')}
+_FLOW_TRANSITION = r'(?:[升降增减]至|(?:提高|降低|增加|减少)到)'
+_MASS_FLOW_PREFIX = re.compile(r'(?:质量流量|流率|速率)\s*(?:由|从)\s*$')
+_MASS_FLOW_TAIL = re.compile(rf'\s*{_FLOW_TRANSITION}\s*{_NUMBER.pattern}')
+_CONDITIONAL_COMPOSITION_RANGE = re.compile(
+    rf'(?:当|若|在)(?!\s*(?:实测|测得|观测到|检测到))[^，,。；;！？]{{1,40}}?\s*(?:由|从)'
+    rf'\s*(?P<condition>{_NUMBER.pattern}\s*[%％]\s*{_FLOW_TRANSITION}\s*{_NUMBER.pattern}\s*[%％])'
+    r'\s*(?:时|的情况下)\s*[,，](?=[^，,。；;！？]{0,40}?(?:质量流量|流率|速率)\s*(?:由|从))')
+_FLOW_RESULT_SIGNAL = re.compile(
+    rf'(?:质量流量|流率|速率)\s*(?:(?:由|从)\s*{_NUMBER.pattern}|(?:为|约为|达到?|[升降]至)\s*{_NUMBER.pattern})')
+_FLOW_RESULT_HEADING = re.compile(r'(?:质量流量|流率|速率).{0,20}(?:影响|比较|对比|变化|结果|分析)')
+
+
+def sections_support_mass_flow(model, section_id):
+    while section_id in model['sections']:
+        section = model['sections'][section_id]
+        if _FLOW_RESULT_HEADING.search(section['title']) and _has_native_heading(model, section):
+            return True
+        section_id = section.get('parent_id')
+    return False
+
+
+def _authored_mass_flow_result(sentence):
+    if (_HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence)
+            or not (signal := _FLOW_RESULT_SIGNAL.search(sentence))):
+        return False
+    clause = re.split(r'[，,。；;！？]', sentence[:signal.start()])[-1]
+    if re.search(r'预设|设定|假设|给定|设计目标|计划|应当', clause):
+        return False
+    return any(_locator_source_unit(sentence, number.end()) in _MASS_FLOW_UNITS
+               for number in _NUMBER.finditer(sentence, signal.start(), signal.end()))
 _REACTION_RATE_UNITS = {
     *(f'{mole}/gcat/{time}' for mole in ('mol', 'mmol', 'μmol', 'nmol') for time in ('h', 'min', 's')),
     *(f'{mass}/{time}/m²' for mass in _MASS_SYMBOLS for time in ('h', 'min', 's')),
@@ -1023,12 +1332,14 @@ _NATIVE_RESULT_UNIT = re.compile(
     r'|(?P<equipment_count>台)(?!式|风|阶|海|湾|币|词|账|历|面)|(?P<scaled_token_count>(?i:k\s*tokens?))'
     rf'|(?P<arcsecond>″|角\s*秒|(?i:arcsec(?:ond)?s?))|(?P<inverse_minute>{_INVERSE_MINUTE})|(?P<minute>{_MINUTE})'
     rf'|(?P<mass_loading>{_MASS_LOADING})|(?P<catalyst_rate>{_CATALYST_RATE})|(?P<area_mass_rate>{_AREA_MASS_RATE})'
-    rf'|(?P<hours>小时|(?i:h(?:ours?)?))|(?P<concentration>{_CONCENTRATION})|(?P<short_length>{_SHORT_LENGTH})'
+    rf'|(?P<mass_flow>{_MASS_FLOW})'
+    rf'|(?P<person_hours>人\s*时)(?!常|间|刻|期|候|分|效|段|代|限)|(?P<hours>小时|(?i:h(?:ours?)?))'
+    rf'|(?P<concentration>{_CONCENTRATION})|(?P<short_length>{_SHORT_LENGTH})'
     r'|(?P<power>[mkMG]?W)|(?P<kelvin>K)(?!屏|画|视|分辨率)|(?P<currency>[万亿]?元)(?!件|素|组|数据|胞|器))'
     r'(?![A-Za-z0-9_²³]|\s*[/／])')
-_NATIVE_RESULT_UNITS = {'台', 'k Token', 'mm³', 'g/株', 'mAh/g', 'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', 'at.%', '分', '″',
+_NATIVE_RESULT_UNITS = {'台', 'k Token', 'mm³', 'g/株', 'mAh/g', 'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', 'at.%', '分', '″', '人时',
                         'min', 'min⁻¹', 'h', *_SHORT_LENGTH_UNITS, *_CONCENTRATION_UNITS, *_MASS_LOADING_UNITS,
-                        *_POWER_UNITS, *_MONETARY_UNITS, *_REACTION_RATE_UNITS, 'K'}
+                        *_POWER_UNITS, *_MONETARY_UNITS, *_REACTION_RATE_UNITS, *_MASS_FLOW_UNITS, 'K'}
 _UNIT_EXPONENT_GROUPS = ('exponent', 'capacity_exponent', 'inverse_minute_exponent', 'loading_exponent')
 _AVERAGE_EQUIPMENT_COUNT = re.compile(
     r'(?:平\s*均(?:\s*值)?|均\s*值)\s*(?:仅(?:为)?|约(?:为)?|大约(?:为)?|为|达到?|约在)?\s*$'
@@ -1177,6 +1488,24 @@ _FIXED_PRESSURE = re.compile(
     rf'(?:\s*[、，,和与]\s*{_NUMBER.pattern})*)\s*(?P<unit>[kMG]?Pa)\s*(?:时|条件下|工况下)')
 
 
+_TEMPERATURE_PRESSURE_SETUP = re.compile(
+    rf'(?<![\d.])(?P<values>{_NUMBER.pattern}\s*{_CELSIUS}'
+    rf'\s*(?:、|和|及|与)\s*{_NUMBER.pattern}\s*[kMG]?Pa)'
+    r'\s*(?:(?:条件|工况)?\s*下(?!降)|(?:扩散|真空|热压)?\s*键合)')
+_CONTROLLED_BONDING_RAMP = re.compile(
+    r'(?:保持|固定|设定)\s*压力\s*(?:为|在)?\s*'
+    rf'(?P<values>{_NUMBER.pattern}\s*[kMG]?Pa\s*[,，]\s*(?:将|把)\s*'
+    rf'(?:键合|烧结|热压|退火)?\s*温度\s*(?:从|由)\s*{_NUMBER.pattern}\s*{_CELSIUS}'
+    rf'\s*(?:提高|提升|降低|升高|升|降|调节|调整)\s*(?:至|到)\s*{_NUMBER.pattern}\s*{_CELSIUS})')
+_DEPOSITION_DURATION_SETUP = re.compile(
+    rf'沉\s*积\s*(?:了\s*)?(?P<values>{_NUMBER.pattern})\s*{_MINUTE}\s*(?:之\s*)?后')
+_THERMAL_DWELL_SETUP = re.compile(
+    rf'(?:在|于)\s*[^，,。；;！？\d]{{0,24}}?'
+    rf'(?P<values>{_NUMBER.pattern}\s*{_CELSIUS}\s*'
+    rf'(?:热\s*处\s*理|加\s*热|退\s*火|保\s*温|恒\s*温|烧\s*结|处\s*理)'
+    rf'\s*{_NUMBER.pattern}\s*(?:{_MINUTE}|小时|h))\s*(?:之\s*)?后')
+
+
 def chinese_multiplier_tokens(text):
     """Normalize only explicit Chinese integers 1..99 immediately before 倍.
 
@@ -1313,6 +1642,9 @@ def _canonical_result_unit(match):
         if mass := match['mass_unit']:
             time = match['area_inverse_time'] or match['area_denominator_time']
             return f"{unicodedata.normalize('NFKC', mass).replace('u', 'μ')}/{time}/m²"
+        if mass := match['flow_mass']:
+            time = match['flow_inverse'] or match['flow_divisor']
+            return f"{unicodedata.normalize('NFKC', mass).replace('u', 'μ')}/{time}"
         if scalar := match['power'] or match['currency'] or match['kelvin']:
             return scalar
         if match['concentration']:
@@ -1324,7 +1656,8 @@ def _canonical_result_unit(match):
         for group, unit in (('capacity', 'mAh/g'), ('heart_rate', 'bpm'), ('conductance', 'μS'),
                             ('decibels_per_mm', 'dB/mm'), ('decibels', 'dB'),
                             ('angle', '°'), ('energy', 'eV'), ('atom_percent', 'at.%'), ('points', '分'),
-                            ('arcsecond', '″'), ('inverse_minute', 'min⁻¹'), ('minute', 'min'), ('hours', 'h')):
+                            ('arcsecond', '″'), ('inverse_minute', 'min⁻¹'), ('minute', 'min'), ('hours', 'h'),
+                            ('person_hours', '人时')):
             if match[group] is not None:
                 return unit
         if match['equipment_count'] is not None:
@@ -1337,7 +1670,7 @@ def _canonical_result_unit(match):
 
 def _native_unit_exponent_spans(text):
     for unit in _NATIVE_RESULT_UNIT.finditer(text):
-        if unit['catalyst_rate'] or unit['area_mass_rate']:
+        if unit['catalyst_rate'] or unit['area_mass_rate'] or unit['mass_flow']:
             yield from (digit.span() for digit in _NUMBER.finditer(text, *unit.span()))
         else:
             yield from (unit.span(group) for group in _UNIT_EXPONENT_GROUPS if unit[group] is not None)
@@ -1601,7 +1934,9 @@ def _validation_settings(source):
     settings = {item.span('count') for pattern in (_VALIDATION_COHORT, _ALLOCATION_PLAN_SCOPE)
                 for item in pattern.finditer(source)}
     for pattern in (_ASSIGNED_PERCENTAGE_GROUP, _STANDARD_TEST_RECIPE, _TEST_INLET_PPM,
-                    _TEST_TEMPERATURE_CONDITION, _TEST_TEMPERATURE_CONDITION_SERIES):
+                    _TEST_TEMPERATURE_CONDITION, _TEST_TEMPERATURE_CONDITION_SERIES,
+                    _TEMPERATURE_PRESSURE_SETUP, _CONTROLLED_BONDING_RAMP,
+                    _DEPOSITION_DURATION_SETUP, _THERMAL_DWELL_SETUP):
         for setup in pattern.finditer(source):
             settings.update(number.span() for number in _NUMBER.finditer(source, *setup.span('values')))
     if _VALIDATION_SETUP.search(source):
@@ -1732,8 +2067,14 @@ def numeric_candidates(text):
     year_range = re.compile(r'(?<![\d.])(?:19|20)\d{2}\s*(?:年\s*)?[–—~～至-]\s*(?:19|20)\d{2}\s*年')
     metric = re.compile(r'准确率|精度|误差|提升|降低|减少|增加|时延|延迟|耗时|吞吐|性能|距离|次数|加速|召回|得分|分数|比例|Pass@|accuracy|latency|speedup|error|score', re.I)
     rating_reading = _defined_rating_reading(text)
+    previous_scene_scores = False
     for span in abstract_spans(text):
         source = span['text']
+        scene_summaries = list(_SCENE_SCORE_CLAIM.finditer(source))
+        scene_scores = {claim.span(key) for claim in scene_summaries for key in ('low', 'high')}
+        if previous_scene_scores:
+            scene_scores.update(claim.span('score') for claim in _SCENE_SHARED_SCORE.finditer(source))
+        previous_scene_scores = bool(scene_summaries)
         design_counts = experimental_setup_count_spans(source)
         uncertainty_parts = _numeric_field_offsets(source, (_REPORTING_UNCERTAINTY,))
         reported_values = {number.span() for measurement in reported_statistic.finditer(source)
@@ -1746,12 +2087,16 @@ def numeric_candidates(text):
         electron_indices = {reading.span('index') for reading in _ELECTRON_PATH_INDEX.finditer(source)}
         fit_scores = {value.span() for scores in _REPORTED_DETERMINATION_SCORES.finditer(source)
                       for value in _NUMBER.finditer(source, *scores.span('values'))}
+        if _SPECTROSCOPY_AREA_RATIO.search(source):
+            electron_indices.update(reading.span('shell') for reading in _SPECTROSCOPY_ORBITAL.finditer(source))
         contextual_units, contextual_exclusions = _contextual_measurements(source)
         fixed_pressures = {reading.span(): setup['unit'] for setup in _FIXED_PRESSURE.finditer(source)
                            for reading in _NUMBER.finditer(source, *setup.span('values'))}
         contextual_units.update(fixed_pressures)
         contextual_units.update(dict.fromkeys(operating_state_tokens(source), '种'))
         settings = _validation_settings(source) | _deposition_temperature_settings(source)
+        settings.update(number.span() for condition in _CONDITIONAL_COMPOSITION_RANGE.finditer(source)
+                        for number in _NUMBER.finditer(source, *condition.span('condition')))
         settings.update(_numeric_field_offsets(source, (_RISK_MATRIX_DIMENSIONS,)))
         settings.update(_numeric_field_offsets(source, (_FREQUENCY_LOCATION,)))
         preparation_settings = _preparation_settings(source)
@@ -1809,13 +2154,19 @@ def numeric_candidates(text):
             data_unit = _DATA_SIZE_UNIT.match(after)
             compound_unit = _COMPOUND_MEASURE_UNIT.match(after)
             scientific_unit = _SCIENTIFIC_UNIT.match(after)
-            native_unit = _literal_or_shared_result_unit(after, 0)
+            native_unit = _literal_or_shared_result_unit(after, 0, number_prefix=before)
+            if match.span() in scene_scores:
+                native_unit = _NATIVE_RESULT_UNIT.fullmatch('分')
             if native_unit and native_unit['capacity'] is not None and not _specific_capacity_result(before, after, native_unit):
                 native_unit = None
             if native_unit and native_unit['currency'] is not None and not _MONETARY_MEASURE.search(source):
                 native_unit = None
             if native_unit and native_unit['kelvin'] is not None and not _TEMPERATURE_MEASURE.search(source):
                 native_unit = None
+            if native_unit and native_unit['person_hours'] is not None:
+                clause = re.split(r'[，,。；;！？]', before)[-1]
+                if _PLAN_INPUT_LABEL.search(clause) or _PROJECTED_COUNT.search(clause):
+                    native_unit = None
             count_unit = _canonical_result_unit(native_unit)
             if count_unit in {'台', 'k Token'}:
                 clause = re.split(r'[，,。；;！？]', before)[-1]
@@ -1826,7 +2177,7 @@ def numeric_candidates(text):
                     native_unit = None
             if _canonical_result_unit(native_unit) == '分':
                 elapsed_minutes = re.search(r'(?:等待时间|持续时间|运行时间|等待|耗时|时长|历时|持续)\s*(?:为|约|至少|最多)?\s*$', before)
-                if elapsed_minutes or not score_context.search(source):
+                if elapsed_minutes or (match.span() not in scene_scores and not score_context.search(source)):
                     native_unit = None
             interval_tail = _INTERVAL_TAIL.match(after)
             if interval_tail and not scientific_unit:
@@ -3205,8 +3556,13 @@ def validate_structure(data, context, model, *, check_coverage=True):
             declaration = declarations[did]
             source = next((span['text'] for span in context.get('abstract_spans', [])
                            if span['id'] == declaration.get('abstract_span_id')), declaration['text'])
-            capacity = _source_owned_capture_capacity({**declaration, 'source_context': source}, model)
-            if capacity and capacity['section_id'] == unsupported and capacity['chapter_id'] == chapter:
+            grounded = {**declaration, 'source_context': source}
+            owned = (_source_owned_capture_capacity(grounded, model)
+                     or _source_owned_method_peak_range(grounded, model)
+                     or _source_owned_power_efficiency_envelope(grounded, model)
+                     or _source_owned_electrical_efficiency_at_load(grounded, model)
+                     or _source_owned_method_peak_bound(grounded, model, context))
+            if owned and owned['section_id'] == unsupported and owned['chapter_id'] == chapter:
                 unsupported = None
         if unsupported is not None:
             aliases = {native: alias for alias, native in context.get('section_aliases', {}).items()}
@@ -4213,6 +4569,10 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
         structured_ranked = []
         from numeric_native_tables import preferred_table_alternatives, native_caption_context
         structured_tables = preferred_table_alternatives(structured_tables)
+        score_table_id = mapping.get('native_scene_score_table')
+        score_table = next((table for table in structured_tables if table['table_id'] == score_table_id), None)
+        score_projection = (_native_scene_score_projection(score_table, scenario_ids=mapping.get('native_scene_labels') or ())
+                            if score_table else None)
         for table in structured_tables:
             table = {**table, 'native_caption_context': native_caption_context(table, model)}
             score, signals = retrieval_signals(d, {
@@ -4229,6 +4589,9 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
         structured_tables = [
             table for _, table in sorted(structured_ranked, key=lambda item: -item[0])[:4]
         ]
+        if score_projection:
+            structured_tables = [score_projection, *[table for table in structured_tables
+                                                     if table['table_id'] != score_table_id][:3]]
         for table_index, table in enumerate(structured_tables, 1):
             candidate = _physical_table_candidate(table, d, table_index)
             if source_scope := aggregate_scope.get(candidate['section_id']):
@@ -4448,6 +4811,11 @@ def verifier_prompt(structure, candidates):
             '只能用具体原文证明实验条件不同，不能凭数字不同、其他方法行的脚注或缺失的条件自行推断不同设置。'
             '无法用原文排除同条件矛盾时返回inconclusive并同时引用两处证据，不擅自认定表或正文哪处正确。'
             'table.reliability=limited或limitations非空时，不得猜测或填补不明确的行标签—列指标—数值关系。'
+            + ('以-score-columns结尾的原生核对表只保留已确认的单元格。两列表按唯一编号计场景数，'
+               '按不同的实际得分计得分档位数，不能把预设档位数当作实际分布。'
+               '含场景列的核对表仅列出当前声明的具名场景，逐一核对这些行的得分，不从中计算总场景数。'
+               if any((row.get('table_structure') or {}).get('table_id', '').endswith('-score-columns')
+                      for row in candidates) else '') +
             'native_header_paths和native_spanning_cells是从原生字符位置与表格线确认的表头路径和分组覆盖；'
             '可使用这些已明确的关系，但不能把空白单元格自行延伸为未被证明的行列关系。'
             '分组row_indices采用原始表格行号，matrix各行对应original_row_indices；不能按缩略行的位置对应分组。'
@@ -5748,10 +6116,20 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered, *, sco
 
 
 
-def _literal_or_shared_result_unit(text, number_end):
+def _literal_or_shared_result_unit(text, number_end, *, number_prefix=None):
     literal = _NATIVE_RESULT_UNIT.match(text, number_end)
     if not literal and (shared_tail := _SHARED_UNIT_NUMBER.match(text, number_end)):
         literal = _NATIVE_RESULT_UNIT.match(text, shared_tail.end())
+    if not literal and (flow_tail := _MASS_FLOW_TAIL.match(text, number_end)):
+        if number_prefix is None:
+            ending = text[:number_end]
+            number = next((item for item in _NUMBER.finditer(ending, max(0, len(ending) - 24))
+                           if item.end() == number_end), None)
+            number_prefix = ending[:number.start()] if number else ''
+        if _MASS_FLOW_PREFIX.search(number_prefix):
+            shared_unit = _NATIVE_RESULT_UNIT.match(text, flow_tail.end())
+            if shared_unit and shared_unit['mass_flow']:
+                return shared_unit
     return literal
 
 
@@ -6011,6 +6389,39 @@ def _source_supported_locator_scope(experiments, model, allowed_native):
     return list(dict.fromkeys(scope))
 
 
+def _refine_operating_context(context):
+    """Keep exact operating conditions and shared printed units on late source recovery."""
+    candidates = {row['start']: row for row in context['numeric_candidates']}
+    changed = 0
+    for span in context['abstract_spans']:
+        text, origin = span['text'], span['start']
+        roles = _numeric_field_offsets(text, (_POWER_LOAD_POINT, _TEMPERATURE_RANGE_LIMIT))
+        for start, end in roles:
+            row = candidates.get(origin + start)
+            if row and row['end'] == origin + end and row.get('role') != 'comparison_condition':
+                row.update(role='comparison_condition', condition_kind='validation_setup')
+                changed += 1
+        envelopes = {power for power, _ in _operating_envelopes(text)}
+        if not envelopes:
+            continue
+        for power in _POWER_LITERAL_RANGE.finditer(text):
+            if frozenset(numeric_values(power['values'])) not in envelopes:
+                continue
+            reading = next(_NUMBER.finditer(text, *power.span('values')))
+            start, end = origin + reading.start(), origin + reading.end()
+            row = candidates.get(start)
+            if row is None:
+                row = {'abstract_span_id': span['id'], 'start': start, 'end': end,
+                       'value': number_value(reading), 'unit': 'MW', 'source_text': reading[0]}
+                context['numeric_candidates'].append(row)
+                candidates[start] = row
+                changed += 1
+            elif row['end'] == end and 'unit' not in row:
+                row.update(unit='MW', source_text=reading[0])
+                changed += 1
+    return changed
+
+
 def _recover_native_capture_capacity(completed, context, model, proposals, counterpart_abstract):
     existing = {item['id'] for item in completed['declarations']}
     contributions = {item['id']: item for item in completed['contributions']}
@@ -6021,7 +6432,11 @@ def _recover_native_capture_capacity(completed, context, model, proposals, count
             if did in existing or len(proposals_by_id) != 1:
                 continue
             declaration = proposals_by_id[0]
-            scope = _source_owned_capture_capacity(declaration, model)
+            scope = (_source_owned_capture_capacity(declaration, model)
+                     or _source_owned_method_peak_range(declaration, model)
+                     or _source_owned_power_efficiency_envelope(declaration, model)
+                     or _source_owned_electrical_efficiency_at_load(declaration, model)
+                     or _source_owned_method_peak_bound(declaration, model, context))
             cid = declaration.get('contribution_id')
             if not scope or not isinstance(cid, str):
                 continue
@@ -6935,6 +7350,379 @@ def _recover_native_duration_ranges(completed, context, model, counterpart_abstr
     return actions
 
 
+_LABOR_ABSTRACT_TRANSITION = re.compile(
+    rf'(?P<metric>(?:(?:人力|人工|人员|工时|工作量|时间)\s*)?投入)\s*(?:由|从)\s*'
+    rf'(?P<before>{_NUMBER.pattern})\s*人\s*时\s*(?P<direction>减少|降低|缩短|增加|提高|上升)\s*(?:至|到|为)\s*'
+    rf'(?P<after>{_NUMBER.pattern})\s*人\s*时')
+_LABOR_BODY_COMPARISON = re.compile(
+    rf'(?:原|原有|原先|传统|改进前|优化前)[^，。；;！？\d]{{0,22}}?投入\s*(?:为|约为)?\s*'
+    rf'(?P<before>{_NUMBER.pattern})\s*人\s*时\s*[，,]\s*(?P<change>[^，。；;！？\d]{{0,30}}?投入)\s*(?:为|约为)?\s*'
+    rf'(?P<after>{_NUMBER.pattern})\s*人\s*时')
+_LABOR_AUTHORED_COMPARISON = re.compile(r'改进|优化|采用|使用|实施|现有|本(?:文|研究|方案|方法|系统)|新')
+_LABOR_NON_RESULT = re.compile(r'另一|其他|假设|预计|预期|设计目标|预算|计划|设定|文献|应当|不超过')
+
+
+def _adjacent_labor_prose(first, second):
+    if (not second or second['page'] != first['page'] or second['section_id'] != first['section_id']
+            or not _native_result_paragraph(second)):
+        return False
+    def boxes(block):
+        return [span['bbox'] for span in block['provenance'] if span.get('bbox') and span.get('kind') == 'source'
+                and span.get('source_id') == 'pdf' and span.get('page_index') == block['page'] - 1]
+    first_box, next_box = boxes(first)[-1], boxes(second)[0]
+    height = first_box[3] - first_box[1]
+    return (-height * .2 <= next_box[1] - first_box[3] <= height * .8
+            and first_box[0] - height * 2 <= next_box[0] <= first_box[0] + height
+            and next_box[2] > first_box[0])
+
+
+def _labor_transition_witnesses(model):
+    sections = model['sections']
+    scope_cache = {}
+    for block, following in zip(model['blocks'], [*model['blocks'][1:], None]):
+        if not _native_result_paragraph(block) or not re.search(r'人\s*时', block['text']):
+            continue
+        sid = block['section_id']
+        section = sections[sid]
+        if sid not in scope_cache:
+            parent = sections.get(section.get('parent_id'), {})
+            scope_cache[sid] = bool(parent and parent.get('parent_id') and _has_native_heading(model, section)
+                                    and _has_native_heading(model, parent) and experimental_support(model, parent['section_id']))
+        if not scope_cache[sid] or _LOCATOR_RECAP_SECTION.search(section['title']):
+            continue
+        text = block['text']
+        bodies = [(text, [block])]
+        if _adjacent_labor_prose(block, following):
+            bodies.append((text + '\n' + following['text'], [block, following]))
+        for body, evidence in bodies:
+            for match in _LABOR_BODY_COMPARISON.finditer(body):
+                if len(evidence) == 2 and not match.start() < len(text) < match.end():
+                    continue
+                prefix = re.split(r'[。；;！？]', body[:match.start()])[-1]
+                if (_LABOR_NON_RESULT.search(prefix + match['change']) or _BACKGROUND_ATTRIBUTION.search(prefix)
+                        or not _LABOR_AUTHORED_COMPARISON.search(match['change'])):
+                    continue
+                yield sid, evidence, tuple(number_value(_NUMBER.fullmatch(match[key])) for key in ('before', 'after'))
+
+
+def _recover_native_labor_transitions(completed, context, model):
+    missing = {(row['abstract_span_id'], row['value'], row.get('unit'))
+               for row in _uncovered_structure_candidates(completed['declarations'], context)}
+    if not any(unit == '人时' for _, _, unit in missing):
+        return []
+    sources = list(_labor_transition_witnesses(model))
+    actions = []
+    for span in context['abstract_spans']:
+        sid = span['id']
+        for claim in _LABOR_ABSTRACT_TRANSITION.finditer(span['text']):
+            values = tuple(number_value(_NUMBER.fullmatch(claim[key])) for key in ('before', 'after'))
+            before, after = map(Decimal, values)
+            increasing = claim['direction'] in {'增加', '提高', '上升'}
+            if (before == after or (after > before) != increasing
+                    or not all((sid, value, '人时') in missing for value in values)):
+                continue
+            positive = [(scope, blocks) for scope, blocks, readings in sources if readings == values]
+            if len(positive) != 1:
+                continue
+            scope, blocks = positive[0]
+            if any(other_scope == scope and readings != values for other_scope, _, readings in sources):
+                continue
+            chapter = scope
+            while model['sections'][chapter]['parent_id']:
+                chapter = model['sections'][chapter]['parent_id']
+            contribution = next((row for row in completed['contributions'] if row.get('abstract_span_id') == sid),
+                                {'id': 'labor-contribution-' + sid, 'abstract_span_id': sid, 'text': span['text']})
+            did = f'labor-source-{sid}-{claim.start()}'
+            declaration = {'id': did, 'abstract_span_id': sid, 'contribution_id': contribution['id'],
+                           'metric': claim['metric'], 'number': '、'.join(values), 'unit': '人时',
+                           'comparison': 'absolute', 'condition': '', 'method': '', 'dataset': '', 'baseline': '',
+                           'text': claim[0], 'source_context': claim[0]}
+            mapping = {'declaration_id': did, 'chapter_id': chapter, 'experiment_section_ids': [scope],
+                       'evidence': [{'source_node_id': block['source_node_id'], 'page': block['page'], 'quote': block['text']}
+                                    for block in blocks]}
+            pair = {'contributions': [contribution], 'declarations': [declaration], 'mappings': [mapping],
+                    'preconditions': completed['preconditions']}
+            proof = {scope: {'source_node_id': blocks[0]['source_node_id'], 'page': blocks[0]['page']}}
+            additions = [block for block in blocks if not any(other['block_id'] == block['block_id']
+                         and grounded_quote(block['text'], other['text']) for other in context['blocks'])]
+            pair_context = {**context, 'blocks': [*context['blocks'], *additions],
+                            'full_text_measurement_scopes': {**context.get('full_text_measurement_scopes', {}), did: proof}}
+            try:
+                if not validate_structure(pair, pair_context, model, check_coverage=False):
+                    continue
+            except ContractError:
+                continue
+            context['blocks'].extend(additions)
+            context.setdefault('full_text_measurement_scopes', {})[did] = proof
+            if contribution not in completed['contributions']:
+                completed['contributions'].append(contribution)
+            completed['declarations'].append(declaration)
+            completed['mappings'].append(mapping)
+            missing.difference_update((sid, value, '人时') for value in values)
+            actions.append({'kind': 'native_labor_transition', 'declaration_id': did, 'abstract_span_id': sid,
+                            'source_page': blocks[0]['page'], 'section_id': scope})
+    return actions
+
+
+def _narrow_declared_labor_scopes(completed, context, model):
+    declarations = [row for row in completed['declarations'] if row.get('unit') == '人时'
+                    and re.search(r'投入|工时|工作量', row.get('metric', ''))]
+    if len(declarations) < 2:
+        return []
+    sources = list(_labor_transition_witnesses(model))
+    actions = []
+    for span in context['abstract_spans']:
+        for claim in _LABOR_ABSTRACT_TRANSITION.finditer(span['text']):
+            values = tuple(number_value(_NUMBER.fullmatch(claim[key])) for key in ('before', 'after'))
+            candidates = [row for row in declarations if row.get('abstract_span_id') == span['id']
+                          and numeric_values(str(row['number'])) in ({value} for value in values)]
+            if len(candidates) != 2 or {number_value(_NUMBER.fullmatch(str(row['number']).strip()))
+                                        for row in candidates if _NUMBER.fullmatch(str(row['number']).strip())} != set(values):
+                continue
+            positive = [(scope, blocks) for scope, blocks, readings in sources if readings == values]
+            if len(positive) != 1:
+                continue
+            scope, blocks = positive[0]
+            if any(other_scope == scope and readings != values for other_scope, _, readings in sources):
+                continue
+            chapter = scope
+            while model['sections'][chapter]['parent_id']:
+                chapter = model['sections'][chapter]['parent_id']
+            evidence = [{'source_node_id': block['source_node_id'], 'page': block['page'], 'quote': block['text']}
+                        for block in blocks]
+            owned = lexical(claim[0] + ' '.join(block['text'] for block in blocks))
+            for row in candidates:
+                mapping = next((m for m in completed['mappings'] if m['declaration_id'] == row['id']), None)
+                if (not mapping or mapping['chapter_id'] != chapter
+                        or any(lexical(row.get(field, '')) not in owned for field in ('dataset', 'method'))):
+                    continue
+                order = values.index(number_value(_NUMBER.fullmatch(str(row['number']).strip())))
+                condition = lexical(row.get('condition', ''))
+                if (condition not in owned and condition not in
+                        ({'优化前', '改进前', '原方案', '原流程'} if order == 0 else {'优化后', '改进后', '改进方案', '改进流程'})):
+                    continue
+                corrected = {**mapping, 'experiment_section_ids': [scope], 'evidence': evidence,
+                             'native_result_ownership': True}
+                contribution = next(c for c in completed['contributions'] if c['id'] == row['contribution_id'])
+                pair = {'contributions': [contribution], 'declarations': [row], 'mappings': [corrected],
+                        'preconditions': completed['preconditions']}
+                additions = [block for block in blocks if block not in context['blocks']]
+                proof = {scope: {'source_node_id': blocks[0]['source_node_id'], 'page': blocks[0]['page']}}
+                pair_context = {**context, 'blocks': [*context['blocks'], *additions],
+                                'full_text_measurement_scopes': {**context.get('full_text_measurement_scopes', {}), row['id']: proof}}
+                try:
+                    if not validate_structure(pair, pair_context, model, check_coverage=False):
+                        continue
+                except ContractError:
+                    continue
+                mapping.update(corrected)
+                context['blocks'].extend(additions)
+                context.setdefault('full_text_measurement_scopes', {})[row['id']] = proof
+                actions.append({'kind': 'native_labor_scope_narrowed', 'declaration_id': row['id'],
+                                'section_id': scope, 'source_page': blocks[0]['page']})
+    return actions
+
+
+_SCENE_SCORE_CLAIM = re.compile(
+    r'(?P<scenes>[1-9]\d*)\s*项\s*场景[^，,。；;]{0,22}?(?:评价|评分)[^，,。；;]{0,16}[，,]'
+    rf'[^，,。；;]{{0,16}}?(?P<bands>[1-9]\d*)\s*个[^，,。；;\d]{{0,16}}?得分档位[，,]'
+    rf'\s*得分[^。；;\d]{{0,22}}?(?P<low>{_NUMBER.pattern})\s*[～~–—]\s*(?P<high>{_NUMBER.pattern})\s*分')
+_SCENE_SHARED_SCORE = re.compile(
+    r'(?P<first>白天|夜间)\s*(?:与|和|及)\s*(?P<second>白天|夜间)\s*'
+    rf'(?P<scenario>[\u3400-\u9fff]{{3,24}}?)(?:需求)?\s*均\s*(?:获得|得到|取得|得|为)\s*(?P<score>{_NUMBER.pattern})\s*分')
+_SCENE_TABLE_LABEL = re.compile(r'表\s*(\d+)\s*[-.．–]\s*(\d+)')
+_SCENE_TABLE_COUNT = re.compile(r'([1-9]\d*)\s*项\s*场景[^。；;]{0,24}?(?:逐项|分别)')
+_SCENE_TABLE_BANDS = re.compile(r'档位[^。；;]{0,18}得分|得分[^。；;]{0,18}档位')
+
+
+def _scenario_name_column(header):
+    columns = [index for index, label in enumerate(header) if label in {'场景', '场景名称', '场景问题需求名称'}]
+    return columns[0] if len(columns) == 1 else None
+
+
+def _native_scene_score_projection(table, *, scenario_ids=()):
+    """Confirm only the explicitly labelled identifier and final score columns."""
+    matrix, native_rows = table.get('matrix') or [], table.get('rows') or []
+    if (not table.get('native_cells_grounded') or table.get('cross_page') or not table.get('bbox')
+            or not 3 <= len(matrix) <= 40 or len(matrix) != len(native_rows) or not table.get('source_node_ids')):
+        return None
+    header = [normalized(str(cell or '')) for cell in matrix[0]]
+    if header.count('编号') != 1 or header.count('得分') != 1:
+        return None
+    columns = [header.index('编号'), header.index('得分')]
+    if scenario_ids:
+        name_column = _scenario_name_column(header)
+        if name_column is None:
+            return None
+        columns.insert(1, name_column)
+    if columns != sorted(columns):
+        return None
+    records, proof_rows, ids = [], [], set()
+    for row, evidence in zip(matrix, native_rows):
+        if len(row) != len(header) or len(evidence.get('cells', ())) != len(header):
+            return None
+        if scenario_ids and proof_rows and normalized(str(row[columns[0]] or '')) not in scenario_ids:
+            continue
+        cells = [evidence['cells'][column] for column in columns]
+        pair = [normalized(str(row[column] or '')) for column in columns]
+        if any(not cell.get('bbox') or not cell.get('native_spans')
+               or value != normalized(''.join(span['text'] for span in cell['native_spans']))
+               for cell, value in zip(cells, pair)):
+            return None
+        if proof_rows:
+            if (pair[0] in ids or not re.fullmatch(r'[A-Za-z][A-Za-z0-9–-]{1,20}', pair[0])
+                    or not re.fullmatch(r'\d+(?:\.\d+)?', pair[-1]) or (scenario_ids and not pair[1])):
+                return None
+            ids.add(pair[0])
+        boxes = [cell['bbox'] for cell in cells]
+        if (any(left[2] > right[0] for left, right in zip(boxes, boxes[1:]))
+                or min(box[3] for box in boxes) <= max(box[1] for box in boxes)):
+            return None
+        records.append(pair)
+        proof_rows.append({**evidence, 'cells': [{**cell, 'column_index': column}
+                                                 for column, cell in enumerate(cells)]})
+    # The original table may have merged headers in other columns. Its
+    # limitations remain in the trace and do not apply to these native cells.
+    if scenario_ids and ids != set(scenario_ids):
+        return None
+    return {**table, 'table_id': table['table_id'] + '-score-columns', 'matrix': records, 'rows': proof_rows,
+            'row_count': len(records),
+            'column_count': len(columns), 'column_headers': records[0], 'native_header_paths': [[title] for title in records[0]],
+            'native_spanning_cells': [], 'reliability': 'reliable', 'limitations': []}
+
+
+def _scene_score_table_sources(model):
+    for table in model.get('tables', []):
+        heading = _SCENE_TABLE_LABEL.match(table.get('caption') or '')
+        sid = table.get('section_id')
+        section = model['sections'].get(sid)
+        if not (heading and section and section.get('parent_id') and _has_native_heading(model, section)
+                and not _LOCATOR_RECAP_SECTION.search(section['title'])):
+            continue
+        projection = _native_scene_score_projection(table)
+        if not projection:
+            continue
+        count, bands = None, None
+        for block in model['blocks']:
+            if (block['section_id'] != sid or not _native_result_paragraph(block)
+                    or abs(block['page'] - table['page']) > 1):
+                continue
+            for sentence in re.split(r'[。！？；;]', block['text']):
+                if (_HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence)
+                        or _PROJECTED_COUNT.search(sentence) or not any(
+                            match.groups() == heading.groups() for match in _SCENE_TABLE_LABEL.finditer(sentence))):
+                    continue
+                if (block['page'] <= table['page'] and (reading := _SCENE_TABLE_COUNT.search(sentence))
+                        and int(reading[1]) == len(projection['matrix']) - 1):
+                    count = block
+                if block['page'] >= table['page'] and _SCENE_TABLE_BANDS.search(sentence):
+                    bands = block
+        if count and bands:
+            yield table, projection, [count, bands]
+
+
+def _recover_native_scene_counts(completed, context, model):
+    missing = {(row['abstract_span_id'], row['value'])
+               for row in _uncovered_structure_candidates(completed['declarations'], context)}
+    if not missing:
+        return []
+    actions = []
+    sources = None
+    spans = context['abstract_spans']
+    for index, span in enumerate(spans):
+        for claim in _SCENE_SCORE_CLAIM.finditer(span['text']):
+            sid = span['id']
+            pending = [(span, claim.start(key), claim[key], unit, metric, claim[0], ())
+                       for key, unit, metric in [('scenes', '项', '场景数'), ('bands', '个', '得分档位数')]
+                       if (sid, claim[key]) in missing]
+            ends = {number_value(_NUMBER.fullmatch(claim[key])) for key in ('low', 'high')}
+            if len(ends) == 2 and all((sid, value) in missing for value in ends):
+                interval = span['text'][claim.start('low'):claim.end('high')]
+                pending.append((span, claim.start('low'), interval, '分', '得分范围', claim[0], ()))
+            following = spans[index + 1] if index + 1 < len(spans) else {}
+            paired = list(_SCENE_SHARED_SCORE.finditer(following.get('text', '')))
+            comparison = paired[0] if len(paired) == 1 else None
+            shared_unbound = (comparison and comparison['first'] != comparison['second']
+                              and (following['id'], number_value(_NUMBER.fullmatch(comparison['score']))) in missing)
+            if (not (pending or shared_unbound) or _PROJECTED_COUNT.search(span['text'][:claim.start()])):
+                continue
+            if sources is None:
+                sources = list(_scene_score_table_sources(model))
+            limits = (Decimal(claim['low']), Decimal(claim['high']))
+            matches = {}
+            for table, projection, blocks in sources:
+                measurements = tuple(sorted((row[0], Decimal(row[1])) for row in projection['matrix'][1:]))
+                scores = [reading for _, reading in measurements]
+                key = (table['page'], table['section_id'], table['caption'], measurements)
+                if len(scores) == int(claim['scenes']) and (min(scores), max(scores)) == limits:
+                    matches.setdefault(key, (table, blocks))
+            if len(matches) != 1:
+                continue
+            table, blocks = next(iter(matches.values()))
+            if shared_unbound and not _PROJECTED_COUNT.search(following['text'][:comparison.start()]):
+                records = table['matrix']
+                header = [normalized(str(cell or '')) for cell in records[0]]
+                phrase = comparison['scenario'].removesuffix('需求')
+                name_column = _scenario_name_column(header)
+                if name_column is not None:
+                    id_column = header.index('编号')
+                    named = [[normalized(str(row[id_column])) for row in records[1:]
+                              if qualifier in normalized(str(row[name_column] or ''))
+                              and phrase in normalized(str(row[name_column] or ''))]
+                             for qualifier in (comparison['first'], comparison['second'])]
+                    if all(len(hits) == 1 for hits in named):
+                        scenario_ids = [hits[0] for hits in named]
+                        if len(set(scenario_ids)) == 2 and _native_scene_score_projection(table, scenario_ids=scenario_ids):
+                            pending.append((following, comparison.start('score'), comparison['score'], '分',
+                                            '两种场景得分', comparison[0], scenario_ids))
+            if not pending:
+                continue
+            section = table['section_id']
+            chapter = section
+            while model['sections'][chapter]['parent_id']:
+                chapter = model['sections'][chapter]['parent_id']
+            evidence = [{'source_node_id': block['source_node_id'], 'page': block['page'], 'quote': block['text']}
+                        for block in blocks]
+            contributions, declarations, mappings = {}, [], []
+            for written, offset, value, unit, metric, quote, labeled in pending:
+                owner = written['id']
+                contribution = contributions.setdefault(owner, next(
+                    (row for row in completed['contributions'] if row.get('abstract_span_id') == owner),
+                    {'id': 'scene-score-contribution-' + owner, 'abstract_span_id': owner, 'text': written['text']}))
+                did = f'scene-score-{owner}-{offset}'
+                declarations.append({'id': did, 'abstract_span_id': owner, 'contribution_id': contribution['id'],
+                                     'metric': metric, 'number': value, 'unit': unit, 'comparison': 'absolute',
+                                     'condition': '', 'method': '', 'dataset': '', 'baseline': '',
+                                     'text': quote, 'source_context': quote})
+                mappings.append({'declaration_id': did, 'chapter_id': chapter, 'experiment_section_ids': [section],
+                                 'evidence': evidence, 'native_scene_score_table': table['table_id'],
+                                 'native_scene_labels': labeled})
+            pair = {'contributions': list(contributions.values()), 'declarations': declarations, 'mappings': mappings,
+                    'preconditions': completed['preconditions']}
+            additions = [block for block in blocks if not any(other['block_id'] == block['block_id']
+                         and grounded_quote(block['text'], other['text']) for other in context['blocks'])]
+            scopes = {row['id']: {section: {'source_node_id': blocks[0]['source_node_id'], 'page': blocks[0]['page']}}
+                      for row in declarations}
+            pair_context = {**context, 'blocks': [*context['blocks'], *additions],
+                            'full_text_measurement_scopes': {**context.get('full_text_measurement_scopes', {}), **scopes}}
+            try:
+                if not validate_structure(pair, pair_context, model, check_coverage=False):
+                    continue
+            except ContractError:
+                continue
+            context['blocks'].extend(additions)
+            context.setdefault('full_text_measurement_scopes', {}).update(scopes)
+            completed['contributions'].extend(row for row in contributions.values() if row not in completed['contributions'])
+            completed['declarations'].extend(declarations)
+            completed['mappings'].extend(mappings)
+            for row in declarations:
+                missing.difference_update((row['abstract_span_id'], value) for value in numeric_values(row['number']))
+                actions.append({'kind': 'native_scene_score_count', 'declaration_id': row['id'],
+                                'abstract_span_id': row['abstract_span_id'], 'source_page': table['page'],
+                                'section_id': section, 'table_id': table['table_id']})
+    return actions
+
+
 _LOCATOR_TEMPERATURE = re.compile(
     r'(?<![\d.])(?P<first>[-−]?\d+(?:\.\d+)?)(?:\s*(?:℃|°\s*C)?\s*'
     r'(?:[–—−~～-]|至|到|\bto\b)\s*(?P<last>[-−]?\d+(?:\.\d+)?))?\s*(?:℃|°\s*C)', re.I)
@@ -7073,6 +7861,126 @@ def _native_optimum_composition_scope(declaration, claim, chapter, model, allowe
     return next(iter(witnesses.values())) if len(witnesses) == 1 else []
 
 
+_PEAK_ATMOSPHERE_HEATING = re.compile(
+    r'(?P<atmosphere>空气|氩气|氮气|真空)\s*(?:中|气氛下|环境下)?\s*(?:于\s*)?'
+    rf'(?P<temperature>{_NUMBER.pattern})\s*{_CELSIUS}\s*加\s*热\s*'
+    rf'(?P<duration>{_NUMBER.pattern})\s*(?:h|小时)(?=\s*(?:后|[，,。；;]))')
+_PEAK_ELEMENT = r'[A-Z][a-z]?'
+_PEAK_DOPED_MATERIAL = rf'{_PEAK_ELEMENT}\s*[-–—－−]\s*{_PEAK_ELEMENT}'
+_PEAK_MATERIAL_NOUN = r'镀层|涂层|试样|样品'
+_PEAK_MATERIAL = re.compile(rf'\b(?P<material>{_PEAK_DOPED_MATERIAL})\s*(?:{_PEAK_MATERIAL_NOUN})')
+_PEAK_AREA_SYNTAX = (
+    rf'(?P<orbital>\b(?P<element>{_PEAK_ELEMENT})\s*[1-7]\s*[spdf])\s*卫星(?:峰)?区\s*(?:与|和)\s*'
+    r'主峰区\s*(?:的\s*)?面\s*积\s*比')
+_PEAK_INCREMENT = r'(?:增\s*量\s*(?:约\s*)?为|增\s*加\s*(?:了\s*)?)'
+_PEAK_RATIO_NUMBER = r'\d+\.\d+(?![\d.]|\s*[%％])'
+_PEAK_ABSTRACT_COMPARISON = re.compile(
+    rf'(?P<treated_claim>(?P<metric>{_PEAK_AREA_SYNTAX})\s*{_PEAK_INCREMENT}\s*'
+    rf'(?P<treated_value>{_PEAK_RATIO_NUMBER}))\s*[,，]\s*'
+    rf'(?P<control_claim>(?P<direction>低于|高于)\s*相同(?:热处理)?条件下\s*(?:的\s*)?'
+    rf'未掺杂\s*(?P<control>{_PEAK_ELEMENT}|铜)\s*的\s*增量\s*(?P<control_value>{_PEAK_RATIO_NUMBER}))')
+_PEAK_NATIVE_COMPARISON = re.compile(
+    r'(?:^|[。；;！？])\s*相\s*同\s*热\s*处\s*理\s*条\s*件\s*下\s*[,，]\s*'
+    rf'(?P<control>{_PEAK_ELEMENT})\s*对照\s*(?:的\s*)?{_PEAK_AREA_SYNTAX}\s*'
+    rf'{_PEAK_INCREMENT}\s*(?P<control_value>{_PEAK_RATIO_NUMBER})\s*[,，]\s*而\s*'
+    rf'(?P<treated>{_PEAK_DOPED_MATERIAL})\s*(?:{_PEAK_MATERIAL_NOUN})\s*'
+    rf'(?:仅\s*)?{_PEAK_INCREMENT}\s*(?P<treated_value>{_PEAK_RATIO_NUMBER})(?=\s*[,，。；;！？]|\s*$)')
+
+
+def _peak_heating_identity(reading):
+    return (reading['atmosphere'], number_value(_NUMBER.fullmatch(reading['temperature'])),
+            number_value(_NUMBER.fullmatch(reading['duration'])))
+
+
+def _peak_material_identity(material):
+    return re.sub(r'\s+', '', material).translate(str.maketrans('–—－−', '----'))
+
+
+def _recover_native_peak_ratio_increments(structure, context, model):
+    """Bind each specimen's exact increment in a controlled, native peak-area comparison."""
+    missing = {(row['abstract_span_id'], row['value']) for row in
+               _uncovered_structure_candidates(structure['declarations'], context) if not row.get('unit')}
+    if not missing:
+        return []
+    spans = context['abstract_spans']
+    actions = []
+    for previous, span in zip(spans, spans[1:]):
+        claim = _PEAK_ABSTRACT_COMPARISON.search(span['text'])
+        heating = _PEAK_ATMOSPHERE_HEATING.search(previous['text'])
+        specimens = list(_PEAK_MATERIAL.finditer(previous['text']))
+        if not claim or not heating or len(specimens) != 1:
+            continue
+        treated = _peak_material_identity(specimens[0]['material'])
+        orbital = lexical(claim['orbital'])
+        control = {'铜': 'Cu'}.get(claim['control'], claim['control'])
+        if not treated.startswith(control + '-') or claim['element'] != control:
+            continue
+        values = {key: Decimal(claim[key + '_value']) for key in ('control', 'treated')}
+        if ((claim['direction'] == '低于' and values['treated'] >= values['control'])
+                or (claim['direction'] == '高于' and values['treated'] <= values['control'])):
+            continue
+        sid = span['id']
+        pending = [key for key, value in values.items() if (sid, format(value.normalize(), 'f')) in missing]
+        if not pending:
+            continue
+        witnesses = []
+        for block in model['blocks']:
+            if not _native_result_paragraph(block):
+                continue
+            source = block['text']
+            readings = list(_PEAK_NATIVE_COMPARISON.finditer(source))
+            if len(readings) != 1 or _BACKGROUND_ATTRIBUTION.search(source) or _HYPOTHETICAL_RESULT.match(source.lstrip()):
+                continue
+            reading = readings[0]
+            settings = list(_PEAK_ATMOSPHERE_HEATING.finditer(source, 0, reading.start() + 1))
+            section = block['section_id']
+            section_data = model['sections'][section]
+            if (len(settings) != 1 or _peak_heating_identity(settings[0]) != _peak_heating_identity(heating)
+                    or lexical(reading['orbital']) != orbital or reading['control'] != control
+                    or _peak_material_identity(reading['treated']) != treated
+                    or any(Decimal(reading[key + '_value']) != value for key, value in values.items())
+                    or _LOCATOR_RECAP_SECTION.search(section_data['title']) or not _has_native_heading(model, section_data)):
+                continue
+            witnesses.append(block)
+        if len(witnesses) != 1:
+            continue
+        (block,) = witnesses
+        section = block['section_id']
+        chapter = next((item for item in context['main_chapter_ids'] if descendant(model, section, item)), None)
+        if not chapter or not experimental_support(model, section):
+            continue
+        contribution = next((row for row in structure['contributions'] if row.get('abstract_span_id') == sid),
+                            {'id': f'peak-ratio-{sid}', 'abstract_span_id': sid, 'text': span['text']})
+        # Each specimen retains its own abstract claim and independent numerical assertion.
+        conditions = {'treated': specimens[0][0], 'control': f'{control} 对照'}
+        evidence = [{'source_node_id': block['source_node_id'], 'page': block['page'], 'quote': block['text']}]
+        declarations = [{'id': f'peak-ratio-{sid}-{key}', 'contribution_id': contribution['id'],
+                         'abstract_span_id': sid, 'text': claim[key + '_claim'],
+                         'metric': normalized(claim['metric']) + '增量', 'number': claim[key + '_value'],
+                         'unit': '', 'comparison': 'absolute', 'condition': conditions[key]}
+                        for key in pending]
+        mappings = [{'declaration_id': row['id'], 'chapter_id': chapter, 'experiment_section_ids': [section],
+                     'evidence': evidence, 'native_result_ownership': True} for row in declarations]
+        trial = {'contributions': [contribution], 'declarations': declarations, 'mappings': mappings,
+                 'preconditions': structure['preconditions']}
+        already_visible = block in context['blocks']
+        trial_context = context if already_visible else {**context, 'blocks': [*context['blocks'], block]}
+        try:
+            validate_structure(trial, trial_context, model, check_coverage=False)
+        except ContractError:
+            continue
+        if contribution not in structure['contributions']:
+            structure['contributions'].append(contribution)
+        if not already_visible:
+            context['blocks'].append(block)
+        structure['declarations'].extend(declarations)
+        structure['mappings'].extend(mappings)
+        actions.extend({'kind': 'native_peak_ratio_increment', 'declaration_id': row['id'],
+                        'source_page': block['page'], 'section_id': section} for row in declarations)
+    return actions
+
+
+
 def _recover_uncovered_structure(recovered, model, context, uncovered, call, trace, *,
                                  counterpart_abstract, whole_body=False, locator_proposals=()):
     """Locate experimental sections for source candidates left uncovered by the locator."""
@@ -7080,6 +7988,10 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
 
     completed = copy.deepcopy(recovered)
     actions = _recover_native_optical_transitions(completed, context, model) if whole_body else []
+    if whole_body:
+        actions.extend(_recover_native_labor_transitions(completed, context, model))
+        actions.extend(_narrow_declared_labor_scopes(completed, context, model))
+        actions.extend(_recover_native_scene_counts(completed, context, model))
     if actions:
         uncovered = _uncovered_structure_candidates(completed['declarations'], context)
     spans = {span['id']: span for span in context['abstract_spans']}
@@ -7495,6 +8407,8 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
         actions.extend(_recover_native_duration_ranges(completed, context, model, counterpart_abstract))
         actions.extend(_recover_native_percent_transitions(completed, context, model, locator_proposals, counterpart_abstract))
         actions.extend(_recover_native_ordered_angles(completed, context, model, counterpart_abstract))
+        # Run the literal ratio recovery after the legacy locator so the other claims keep their original requests.
+        actions.extend(_recover_native_peak_ratio_increments(completed, context, model))
     recovered_ids = {item['declaration_id'] for item in actions if item['kind'] in ('targeted_source_candidate',
                                                                                     'full_text_source_candidate')}
     actions.extend({'kind': 'unbound_duplicate_percentage_retired', 'declaration_id': item}
@@ -8028,6 +8942,9 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         actions.extend(targeted)
                         coverage = _incomplete_structure_coverage(
                             recovered['declarations'], unresolved, context, coverage_error)
+                refinement = _refine_operating_context(context)
+                if refinement and trace:
+                    trace('source_operating_context_refinement', {'refined_candidates': refinement})
                 source_proposals = [original, structure]
                 if fresh:
                     source_proposals.append(fresh)
@@ -8037,6 +8954,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                     actions.extend(capture_recoveries)
                     resolved_ids = {row['declaration_id'] for row in capture_recoveries}
                     unresolved = [row for row in unresolved if row['declaration_id'] not in resolved_ids]
+                if capture_recoveries or refinement:
                     coverage = _incomplete_structure_coverage(
                         recovered['declarations'], unresolved, context, coverage_error)
                 usable = bool(recovered['declarations'])
