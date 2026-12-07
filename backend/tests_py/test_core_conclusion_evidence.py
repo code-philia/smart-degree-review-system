@@ -40,6 +40,11 @@ class CoreConclusionEvidenceTests(unittest.TestCase):
     def test_full_summary_and_research_outlook_is_a_final_chapter(self):
         self.assertTrue(sections(thesis(header=None))['结论'])
 
+    def test_research_summary_and_subsequent_outlook_is_a_final_chapter(self):
+        ending = '研究总结与后续展望'
+        self.assertTrue(sections(thesis(ending=ending))['结论'])
+        self.assertFalse(sections(thesis(ending=ending, contents_only=True))['结论'])
+
     def test_repeated_contents_header_does_not_hide_real_body_conclusion(self):
         self.assertTrue(sections(thesis(ending='总结与展望'))['结论'])
 

@@ -27,7 +27,7 @@ export const fetchSupervisionReports = async (params: { page: number; q: string;
   (await apiClient.get<SupervisionPage<SupervisionReport>>('/supervision/reports', { params, signal })).data;
 export const saveSupervisionReportResolution = async (id: string, type: SupervisionReportType, resolved: boolean) =>
   (await apiClient.put<{ resolved: boolean }>(`/supervision/reports/${encodeURIComponent(id)}/resolution`, { resolved }, { params: { type } })).data;
-export const fetchSupervisionFeedback = async (params: { page: number; q: string; type: string; value: string; search_field?: string }, signal?: AbortSignal) =>
+export const fetchSupervisionFeedback = async (params: { page: number; q: string; type: string; value: string; search_field?: string; date?: string }, signal?: AbortSignal) =>
   (await apiClient.get<SupervisionPage<SupervisionFeedback>>('/supervision/feedback', { params, signal })).data;
 export const fetchSupervisionReport = async (id: string, signal?: AbortSignal, type = 'paper_lint') =>
   (await apiClient.get<SupervisionReportDetail>(`/supervision/reports/${encodeURIComponent(id)}`, { params: { type }, signal, timeout: 40_000 })).data;

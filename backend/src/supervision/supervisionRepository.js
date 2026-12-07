@@ -33,6 +33,14 @@ function searchColumn(query, columns, fallback) {
   if (!Object.hasOwn(columns, field)) invalid();
   return columns[field];
 }
+function addCalendarDateFilter(value, column, where, values) {
+  const date = text(value, 10);
+  if (!date) return;
+  const day = new Date(date + 'T00:00:00.000Z');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day.getTime()) || day.toISOString().slice(0,10) !== date) invalid();
+  where.push(`date(${column},'+8 hours')=?`);
+  values.push(date);
+}
 
 async function summary() {
   const users = await db.get('SELECT count(*) AS n FROM auth_users');
@@ -43,7 +51,7 @@ async function summary() {
 
 async function listReports(query) {
   const page = paging(query), q = text(query.q), userId = text(query.user_id, 160);
-  const resolution = text(query.resolution, 20), date = text(query.date, 10);
+  const resolution = text(query.resolution, 20);
   const where = [], values = [];
   const column = searchColumn(query, { filename: 'r.source_filename', display_name: 'u.display_name', username: 'u.username', report_id: 'r.id' }, 'filename');
   if (query.type && query.type !== 'all') { where.push('r.report_type=?'); values.push(reportType(query.type)); }
@@ -51,12 +59,7 @@ async function listReports(query) {
   if (userId) { where.push('r.user_id=?'); values.push(userId); }
   if (resolution && resolution !== 'unresolved') invalid();
   if (resolution === 'unresolved') where.push('m.resolved=0');
-  if (date) {
-    const day = new Date(date + 'T00:00:00.000Z');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day.getTime()) || day.toISOString().slice(0,10) !== date) invalid();
-    where.push("date(r.created_at,'+8 hours')=?");
-    values.push(date);
-  }
+  addCalendarDateFilter(query.date, 'r.created_at', where, values);
   const from = ` FROM (${reportIndex}) r` + ownerJoin
     + ' LEFT JOIN supervision_report_resolutions m ON m.report_type=r.report_type AND m.report_id=r.id'
     + (where.length ? ' WHERE ' + where.join(' AND ') : '');
@@ -128,6 +131,7 @@ async function listFeedback(query) {
     where.push(value === 'negative' ? '(' + negative + ')' : "((type='system' AND satisfaction_score>=4) OR feedback_value='positive')");
   }
   if (q) { where.push(`instr(lower(coalesce(${column},'')),lower(?))>0`); values.push(q); }
+  addCalendarDateFilter(query.date, 'feedback.created_at', where, values);
   const from = ' FROM (' + feedbackRowsSql + ') feedback' + (where.length ? ' WHERE ' + where.join(' AND ') : '');
   const total = (await db.get('SELECT count(*) AS n' + from, values)).n;
   const rows = await db.all('SELECT *' + from + ' ORDER BY created_at DESC,type,id DESC LIMIT ? OFFSET ?', [...values, page.page_size, page.offset]);

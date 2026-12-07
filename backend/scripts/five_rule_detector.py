@@ -87,7 +87,7 @@ _TOC_HEADING = re.compile(
     r'|chapter\s+[1-9]\d*|致谢|参考文献|附录|acknowledg(?:e)?ments?|references|bibliography'
     r'|学术论文|科研成果|研究成果|攻读.{0,20}期间|发表.{0,12}论文|个人简历|作者简介|publications?|research\s+(?:outputs?|achievements?))',
     re.I)
-_REF_LABEL = re.compile(r'^\s*[\[［](\d+)[\]］]')
+_REF_LABEL = re.compile(r'^\s*[\[［]\s*(\d+)\s*[\]］]')
 _ALT_REF_LABEL = re.compile(r'^\s*(?:[（(]\s*\d+\s*[)）]|\d{1,3}\s*[.．、)）](?!\d))')
 _UNNUMBERED_REF_AUTHOR = re.compile(
     r'^\s*[•●▪◦*–—-]?\s*(?:'

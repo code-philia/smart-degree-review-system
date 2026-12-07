@@ -196,6 +196,22 @@ describe('owner supervision access',()=>{
     await auth('get','/api/supervision/feedback?type=finding&value=negative').expect(200).expect(({body})=>expect(body.items.map(r=>r.id)).toEqual(['finding-no']));
     await auth('get','/api/supervision/feedback?value=negative').expect(200).expect(({body})=>expect(body.total).toBe(3));
   });
+  it('filters feedback by its Beijing creation date before counting and paginating', async () => {
+    await db.run("UPDATE system_feedback SET created_at='2026-11-23 15:59:59' WHERE id='sys'");
+    await db.run("UPDATE paper_lint_finding_feedback SET created_at='2026-11-23T16:00:00.000Z', updated_at='2026-11-26T00:00:00.000Z'");
+    await db.run("UPDATE paper_lint_suggestion_feedback SET created_at='2026-11-24T00:00:00.000Z' WHERE id='suggestion-no'");
+    const endpoint = '/api/supervision/feedback';
+    await auth('get', endpoint + '?date=2026-11-23').expect(200)
+      .expect(({body}) => expect(body.items.map(item => item.id)).toEqual(['sys']));
+    await auth('get', endpoint + '?date=2026-11-24&value=negative&page_size=1').expect(200)
+      .expect(({body}) => {
+        expect(body.total).toBe(2);
+        expect(body.items.map(item => item.id)).toEqual(['suggestion-no']);
+      });
+    await auth('get', endpoint + '?date=2026-11-24&type=finding&value=negative').expect(200)
+      .expect(({body}) => expect(body.items.map(item => item.id)).toEqual(['finding-no']));
+    await auth('get', endpoint + '?date=2026-02-30').expect(400);
+  });
   it.each([
     ['post','/api/normative/paper-lint/run'],['delete','/api/normative/paper-lint/reports/report-a'],
     ['post','/api/normative/paper-lint/reports/report-a/rerun'],['post','/api/normative/feedback/system-feedback'],

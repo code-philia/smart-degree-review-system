@@ -166,6 +166,43 @@ describe('Chinese read-only supervision console',()=>{
     expect(screen.getByText('这是用户点踩的已保存建议')).toBeInTheDocument();
     expect(screen.getByRole('link',{name:'查看关联报告'})).toHaveAttribute('href','/admin/reports/report-b');
   });
+  it('selects and clears a feedback calendar date, retaining it after viewing a linked report', async () => {
+    const adapter = apiClient.defaults.adapter as any;
+    apiClient.defaults.adapter = async config => {
+      const response = await adapter(config);
+      if (config.url === '/supervision/feedback') {
+        const page = Number(config.params?.page ?? 1);
+        const items = config.params?.date === '2026-11-24' ? [feedback[1]] : feedback;
+        response.data = { items: items.slice(page - 1, page), total: items.length, page, page_size: 1 };
+      }
+      return response;
+    };
+    mount('/admin/feedback');
+    const user = userEvent.setup();
+    await screen.findByText('<script>用户的原始意见</script>');
+    await user.click(screen.getByRole('button', { name: '下一页' }));
+    await screen.findByText('建议与原文不符');
+
+    const date = screen.getByLabelText('反馈日期');
+    expect(date).toHaveAttribute('type', 'date');
+    fireEvent.change(date, { target: { value: '2026-11-24' } });
+    expect(await screen.findByText('建议与原文不符')).toBeVisible();
+    expect(screen.getByRole('button', { name: '上一页' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '下一页' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: '查看反馈详情' }));
+    await user.click(await screen.findByRole('button', { name: '关闭反馈详情' }));
+    expect(date).toHaveValue('2026-11-24');
+    await user.click(screen.getByRole('link', { name: '论文乙.pdf' }));
+    expect(screen.getByLabelText('当前测试路径')).toHaveTextContent('/admin/reports/report-b');
+    await user.click(screen.getByRole('link', { name: '反馈监管' }));
+    expect(await screen.findByText('建议与原文不符')).toBeVisible();
+    expect(screen.getByLabelText('反馈日期')).toHaveValue('2026-11-24');
+
+    await user.click(screen.getByRole('button', { name: '清除日期' }));
+    expect(screen.getByLabelText('反馈日期')).toHaveValue('');
+    expect(await screen.findByText('<script>用户的原始意见</script>')).toBeVisible();
+  });
   it('returns focus to the selected feedback details button after Escape or close',async()=>{
     mount('/admin/feedback');const user=userEvent.setup();
     await screen.findByText('建议与原文不符');

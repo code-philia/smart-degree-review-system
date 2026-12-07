@@ -132,6 +132,15 @@ class FiveRuleDetectorTests(unittest.TestCase):
         self.assertEqual([f['token'] for f in result['24']['findings']], ['2'])
         self.assertEqual(result['24']['findings'][0]['page'], 2)
 
+    def test_spaces_inside_bibliography_labels_keep_citation_targets(self):
+        lines = [line(1, '第1章 绪论'), line(1, '已有研究[1]、[2]和[3]提出方法，另见[9]。', 140),
+                 line(2, '参考文献', 65), line(2, '[1] 作者. 文献一', 100),
+                 line(2, '[ 2 ] 作者. 文献二', 125), line(2, '［ 3 ］', 150),
+                 line(2, '作者. 文献三', 150, 100), line(2, '[ 4 ] 作者. 文献四', 175)]
+        result = detect_lines(lines, [22, 24])
+        self.assertEqual([f['token'] for f in result['22']['findings']], ['9'])
+        self.assertEqual([f['token'] for f in result['24']['findings']], ['4'])
+
     def test_rule_28_uses_consensus_offset_to_find_wrong_toc_page(self):
         lines = [line(1, '目录', 40)]
         for logical in range(1, 9):

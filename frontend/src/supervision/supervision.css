@@ -18,6 +18,7 @@
 .sup-resolution-control[aria-busy=true],.sup-resolution-control input:disabled{cursor:wait}
 .sup-resolution-error{display:block;font-size:12px;color:#a05158}
 .dark .sup-resolution-error{color:#efaeb8}
+.sup-feedback-toolbar{flex-wrap:wrap}
 .sup-date-filter{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 10px;border:1px solid var(--sup-line,#e2e8f0);border-radius:8px;background:var(--sup-surface,#fff);color:var(--sup-secondary,#596c86);font-size:14px;white-space:nowrap}
 .sup-date-filter:focus-within{border-color:#8aa9df;box-shadow:0 0 0 3px #8aa9df16}
 .sup-date-filter input{min-width:0;padding:0 3px;border:0;background:transparent;color:var(--sup-text,#475a76);font:inherit;outline:none;color-scheme:light}

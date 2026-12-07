@@ -689,6 +689,51 @@ def _split_brace_case_terminal(box, block, lines, width, braces, equation_number
     return False
 
 
+_HYPOTHESIS_BRANCH = re.compile(r'^\s*[H𝐻](?P<index>[01])\s*[:：]\s*[\u3400-\u9fff]+\s*[,\.]\s*$')
+_MATH_PUNCTUATION_FONT = re.compile(r'math|newtxmi', re.I)
+
+
+def _numbered_hypothesis_period(source, offset, page, equation_number):
+    """Identify a terminal glyph in a native, numbered pair of statistical hypotheses."""
+    branch = _HYPOTHESIS_BRANCH.fullmatch(source['text'])
+    block = source.get('block_id')
+    if not branch or branch['index'] != '1' or block is None:
+        return False
+
+    def glyphs(line, match, mark, mark_offset):
+        chars = {char['start']: char for char in line.get('chars', [])}
+        symbol = chars.get(match.start('index') - 1)
+        index = chars.get(match.start('index'))
+        terminal = chars.get(mark_offset)
+        if (symbol and index and terminal and terminal['text'] == mark
+                and _MATH_PUNCTUATION_FONT.search(terminal.get('font') or '')
+                and index['size'] <= symbol['size'] * .85
+                and index['bbox'][1] > symbol['bbox'][1]):
+            return terminal
+        return None
+
+    terminal = glyphs(source, branch, '.', offset)
+    if not terminal:
+        return False
+    x0, y0, x1, y1 = source['bbox']
+    height = y1 - y0
+    peers = [line for line in page['lines'] if line.get('block_id') == block]
+    for upper in peers:
+        other = _HYPOTHESIS_BRANCH.fullmatch(upper['text'])
+        left, top, right, bottom = upper['bbox']
+        if (not other or other['index'] != '0' or abs(left - x0) > height * .25
+                or not height * .75 <= y0 - top <= height * 2 or right <= x0):
+            continue
+        comma = glyphs(upper, other, ',', len(upper['text'].rstrip()) - 1)
+        if comma is None or comma['font'] != terminal['font']:
+            continue
+        return any(equation_number.fullmatch(line['text'].strip()) and
+                   line['bbox'][0] >= max(x1, right, page['width'] * .72) and
+                   (top + bottom) / 2 <= (line['bbox'][1] + line['bbox'][3]) / 2 <= (y0 + y1) / 2
+                   for line in peers)
+    return False
+
+
 def _display_math_periods(ir):
     """Only proven native display-math terminal dots, never whole paragraphs."""
     pages = {p['page_index']: p for p in ir['layout']['pages']}
@@ -748,6 +793,9 @@ def _display_math_periods(ir):
             condition = re.fullmatch(r'[\u3400-\u9fff\s]{1,12}[.]', text)
             if condition and _native_math_terminal_glyph(
                     *source_offsets[node_id, dot], pages[page], equation_number, relation):
+                result.add((node_id, dot))
+                continue
+            if _numbered_hypothesis_period(*source_offsets[node_id, dot], pages[page], equation_number):
                 result.add((node_id, dot))
                 continue
             if tags and condition and branch and left_relation:
@@ -870,14 +918,23 @@ def _keyword_block(ir, node):
                        key=lambda item: (item[0][1], item[0][0]))
     markers = list(_KEYWORD_MARKER.finditer(text))
     english = _english_keyword_block(text[markers[-1].start():] if markers else text)
+    left_edge = sources[0]['bbox'][0]
     for next_box, other in following:
-        if (other['kind'] != 'Paragraph' or next_box[1] - box[3] > (box[3] - box[1]) * 1.5
-                or next_box[0] < sources[0]['bbox'][0] - 2
+        height = box[3] - box[1]
+        # A first-line indent can move the label right of the continuation.
+        # Require a common right edge and a keyword separator across the wrap.
+        unindented_wrap = (english and left_edge - 2 * height <= next_box[0] < left_edge
+                           and abs(next_box[2] - box[2]) <= height
+                           and (text.rstrip().endswith((';', ',')) or other['text'].lstrip().startswith((';', ','))))
+        if (other['kind'] != 'Paragraph' or next_box[1] - box[3] > height * 1.5
+                or (next_box[0] < left_edge - 2 and not unindented_wrap)
                 or _KEYWORD_LABEL.search(other['text']) or _EN_KEYWORD_HEADING.fullmatch(other['text'])
                 or re.search(r'[。!?！？:：]', other['text'])
                 or (not english and re.search(r'\.\s*$', other['text']))):
             break
         text += '\n' + other['text']
+        if unindented_wrap:
+            left_edge = next_box[0]
         box = max((_source(span)['bbox'] for span in other['provenance'] if _source(span)),
                   key=lambda value: value[3])
         if english and re.search(r'\.\s*$', other['text']):

@@ -49,6 +49,26 @@ def test_english_label_variants(tmp_path,label):
 def test_wrapped_english_final_period_is_included(tmp_path):
     assert findings(paper(tmp_path,english=('Keywords: machine learning; document analysis;', 'academic review.')))==[]
 
+
+@pytest.mark.parametrize('count', [2, 4, 9])
+def test_wrap_returns_to_body_left_margin_after_indented_english_keyword_label(count):
+    from test_display_math_period_scope import native_ir
+
+    terms = ['machine learning', 'document analysis', 'academic review', 'quality control',
+             'source matching', 'search evaluation', 'author review', 'layout recognition',
+             'text arrangement'][:count]
+    rows = [
+        ('This study evaluates methods for document review and source retrieval.', [80, 150, 440, 166], 1),
+        ('KEY WORDS: ' + '; '.join(terms[:2]) + (';' if count > 2 else ''), [104, 669, 519, 685], 2),
+    ]
+    if count > 2:
+        rows.append(('; '.join(terms[2:5]), [80, 700, 519, 716], 3))
+    if count > 5:
+        rows.append(('; ' + '; '.join(terms[5:]), [80, 731, 519, 747], 4))
+    result = detect_ir(native_ir(rows), [36])['36']
+    assert result['status'] == 'completed'
+    assert [f['message'] for f in result['findings']] == ([MESSAGE.format('英文', count)] if count in (2, 9) else [])
+
 def test_label_on_its_own_line_is_not_counted_as_a_term(tmp_path):
     found=findings(paper(tmp_path,english=('Keywords', 'machine learning; document analysis')))
     assert len(found)==1 and found[0]['message']==MESSAGE.format('英文',2)

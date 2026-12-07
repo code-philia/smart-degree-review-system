@@ -26,29 +26,37 @@ export function RequireSupervision() {
 }
 
 const initialReportList = { draft: '', query: '', page: 1, type: 'all', field: 'filename', unresolvedOnly: false, date: '' };
-type ReportListState = typeof initialReportList;
+const initialFeedbackList = { draft: '', query: '', page: 1, type: 'all', value: 'all', field: 'content', date: '' };
+
+function useSupervisionList<T extends { draft: string; query: string; page: number }>(initialState: T) {
+  const [list, setList] = useState(initialState);
+  const { draft, query } = list;
+  useEffect(() => {
+    const nextQuery = draft.trim();
+    if (nextQuery === query) return;
+    const timer = window.setTimeout(() => setList(current => ({ ...current, query: nextQuery, page: 1 })), 300);
+    return () => window.clearTimeout(timer);
+  }, [draft, query]);
+  return [list, setList] as const;
+}
 
 export type SupervisionOutlet = {
   refreshKey: number;
-  reportList: ReportListState;
-  setReportList: Dispatch<SetStateAction<ReportListState>>;
+  reportList: typeof initialReportList;
+  setReportList: Dispatch<SetStateAction<typeof initialReportList>>;
+  feedbackList: typeof initialFeedbackList;
+  setFeedbackList: Dispatch<SetStateAction<typeof initialFeedbackList>>;
 };
 export default function SupervisionShell() {
   const { user, logout } = useAuthSession();
   const location = useLocation(), navigate = useNavigate();
   const [summary, setSummary] = useState<SupervisionSummary | null>(null);
   const [refreshKey, refresh] = useState(0);
-  const [reportList, setReportList] = useState(initialReportList);
-  const { draft, query } = reportList;
+  const [reportList, setReportList] = useSupervisionList(initialReportList);
+  const [feedbackList, setFeedbackList] = useSupervisionList(initialFeedbackList);
   const [updating, setUpdating] = useState(false), [updated, setUpdated] = useState('');
   const [summaryError, setSummaryError] = useState(false), [leaving, setLeaving] = useState(false);
   const [exitError, setExitError] = useState(false);
-  useEffect(() => {
-    const nextQuery = draft.trim();
-    if (nextQuery === query) return;
-    const timer = window.setTimeout(() => setReportList(current => ({ ...current, query: nextQuery, page: 1 })), 300);
-    return () => window.clearTimeout(timer);
-  }, [draft, query]);
   useEffect(() => {
     const controller = new AbortController(); setUpdating(true); setSummaryError(false);
     fetchSupervisionSummary(controller.signal).then(value => {
@@ -91,7 +99,7 @@ export default function SupervisionShell() {
         </div>
         <section className="sup-stats" aria-label="监管数据概览">{cards.map(card => <div className="sup-stat" key={card.name}><div className="sup-stat-top"><span>{card.name}</span><span className={`sup-stat-icon ${card.tone}`}><card.icon size={18} /></span></div><strong>{card.value?.toLocaleString('zh-CN') ?? '—'}</strong><p>{card.note}</p></div>)}</section>
         <div className="sup-update-status">{summaryError ? '概览暂未更新，请刷新重试' : updated ? `数据更新于 ${updated}（北京时间）` : '正在读取平台数据…'}</div>
-        <Outlet context={{ refreshKey, reportList, setReportList } satisfies SupervisionOutlet} />
+        <Outlet context={{ refreshKey, reportList, setReportList, feedbackList, setFeedbackList } satisfies SupervisionOutlet} />
         <footer className="sup-footer"><ShieldCheck size={13} />智慧学位 · 管理员监管工作台</footer>
       </div>
     </main>

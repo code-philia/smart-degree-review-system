@@ -28,4 +28,9 @@ def check_document(pdf):
 if __name__ == '__main__':
     if len(sys.argv) != 2:
         raise SystemExit(2)
+    import pymupdf
+
+    # Recovered PDF syntax diagnostics can be printed on stdout before the proof.
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    pymupdf.TOOLS.mupdf_display_warnings(False)
     print(json.dumps(check_document(sys.argv[1]), ensure_ascii=True))

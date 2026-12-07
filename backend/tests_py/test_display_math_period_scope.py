@@ -45,6 +45,35 @@ def findings(ir):
 
 
 class DisplayMathPeriodScopeTests(unittest.TestCase):
+    def paired_numbered_hypotheses(self, *, tag_block=8, math_font='NewTXMI', subscript_size=8):
+        ir = native_ir([
+            ('H0 : 没有目标反射回波,', [194, 476, 366, 490], 8),
+            ('H1 : 存在目标反射回波和背景杂波.', [194, 493, 415, 507], 8),
+            ('(5.1)', [501, 485, 525, 497], tag_block),
+            ('正文确实使用了英文句号.', [85, 519, 275, 531], 9),
+        ], merge_groups=[(0, 1)])
+        for row, digit, mark in zip(ir['layout']['pages'][0]['lines'], '01', ',.'):
+            x0, y0, x1, _ = row['bbox']
+            offset = len(row['text']) - 1
+            row['chars'] = [
+                {'text': 'H', 'start': 0, 'end': 1, 'font': 'txsys', 'size': 12,
+                 'bbox': [x0, y0, x0 + 10, y0 + 12]},
+                {'text': digit, 'start': 1, 'end': 2, 'font': 'TeXGyreTermesX-Regular', 'size': subscript_size,
+                 'bbox': [x0 + 10, y0 + 5, x0 + 14, y0 + 13]},
+                {'text': mark, 'start': offset, 'end': offset + 1, 'font': math_font, 'size': 12,
+                 'bbox': [x1 - 3, y0, x1, y0 + 12]},
+            ]
+        return ir
+
+    def test_numbered_aligned_hypotheses_exempt_math_period_only(self):
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(self.paired_numbered_hypotheses())], [519])
+
+    def test_hypothesis_prose_requires_native_math_glyph_subscript_and_same_block_tag(self):
+        for options in ({'tag_block': 9}, {'math_font': 'TimesNewRoman'}, {'subscript_size': 12}):
+            with self.subTest(options=options):
+                self.assertEqual([f['location']['bounding_rect']['y1']
+                                  for f in findings(self.paired_numbered_hypotheses(**options))], [493, 519])
+
     def fragmented_math_glyph(self, *, label_size=8, tag_box=(490, 198, 517, 211),
                               relation='𝑥=𝑦−', glyph_font='CambriaMath'):
         ir = native_ir([

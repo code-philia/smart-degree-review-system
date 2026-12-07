@@ -22,6 +22,59 @@ def test_conversion_constant_and_chemical_identifier_are_not_specific_capacity_r
     assert not any(row.get('unit') == 'mAh/g' for row in candidates)
 
 
+@pytest.mark.parametrize(('written', 'unit'), [
+    ('mol gcat−1 h−1', 'mol/gcat/h'),
+    ('μmol g_cat–1\nmin–1', 'μmol/gcat/min'),
+    ('µmol·gcat⁻¹·min⁻¹', 'μmol/gcat/min'),
+])
+def test_catalyst_normalized_rate_is_one_source_quantity(written, unit):
+    source = f'测得生成速率达到31.7 {written}。'
+    readings, _ = numeric.numeric_candidates(source)
+
+    assert [(row['value'], row['unit']) for row in readings] == [('31.7', unit)]
+    assert numeric.numeric_values(source) == {'31.7'}
+    assert numeric._locator_source_unit(source, source.index('31.7') + len('31.7')) == unit
+
+
+def test_scientific_mass_rate_retains_one_value_and_the_printed_offsets():
+    literal = '2.43×10−4'
+    source = f'沉积物产率达到{literal} g min−1 m−2，比对照提高了7%。'
+    readings, _ = numeric.numeric_candidates(source)
+
+    assert [(row['value'], row.get('unit')) for row in readings] == [('0.000243', 'g/min/m²'), ('7', None)]
+    assert source[readings[0]['start']:readings[0]['end']] == literal
+    assert numeric.numeric_values(literal) == numeric.numeric_values('2.43e-4') == {'0.000243'}
+    assert numeric.numeric_values(source) == {'0.000243', '7'}
+
+
+def test_only_labeled_oxidation_state_readings_admit_a_signed_result():
+    source = '光谱显示氧化态（+1.54）高\n于对照（+1.12），试样编号（+8.91）。已验证3e− ORR路径。'
+    readings, excluded = numeric.numeric_candidates(source)
+
+    assert [(row['value'], row['signed_oxidation_state']) for row in readings] == [
+        ('1.54', '+1.54'), ('1.12', '+1.12'),
+    ]
+    assert any(row['value'] == '3' and row['reason'] == 'identifier_or_metric_index' for row in excluded)
+
+
+def test_observation_window_stays_attached_to_the_reported_removal_percentage():
+    readings, _ = numeric.numeric_candidates('材料在17 min内去除了82.4%的杂质。另一次实测完全去除耗时21 min。')
+
+    assert [(row['value'], row.get('role')) for row in readings] == [
+        ('17', 'comparison_condition'), ('82.4', None), ('21', None),
+    ]
+
+
+def test_operating_potential_qualifies_a_rate_without_hiding_measured_voltage():
+    source = ('在−0.23 V vs. RHE的运行条件下，生成速率达到31.7 mol gcat−1 h−1。'
+              '另测得电极电位为0.34 V vs. RHE。')
+    readings, _ = numeric.numeric_candidates(source)
+
+    assert [(row['value'], row.get('role')) for row in readings] == [
+        ('0.23', 'comparison_condition'), ('31.7', None), ('0.34', None),
+    ]
+
+
 def _cycling_case(text):
     section = {'section_id': 'results', 'title': '3.3 结果与讨论', 'parent_id': 'chapter',
                'page': 52, 'heading_line_ids': ['result-heading'], 'block_ids': []}

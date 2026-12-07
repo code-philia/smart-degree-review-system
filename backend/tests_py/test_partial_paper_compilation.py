@@ -1,4 +1,9 @@
 """Partial compilation relaxes section grammar, never document identity."""
+import json
+from pathlib import Path
+import runpy
+import sys
+
 import pymupdf
 import pytest
 
@@ -6,6 +11,35 @@ from paper_compiler.frontend import build_paper
 from check_paper_document import check_document
 from test_paper_structure_compilation import thesis
 from test_document_admission import pdf_with_text
+
+
+def test_document_admission_cli_reserves_stdout_for_json(tmp_path, monkeypatch, capsys):
+    import paper_compiler.frontend as frontend
+
+    pdf = tmp_path / 'source.pdf'
+    pdf.write_bytes(b'controlled source')
+    tool = Path(__file__).resolve().parents[1] / 'scripts' / 'check_paper_document.py'
+    errors = pymupdf.TOOLS.mupdf_display_errors()
+    warnings = pymupdf.TOOLS.mupdf_display_warnings()
+
+    def compile_pdf(*args, **kwargs):
+        if pymupdf.TOOLS.mupdf_display_errors():
+            print('MuPDF error: format error: recovered document object')
+        if pymupdf.TOOLS.mupdf_display_warnings():
+            print('MuPDF warning: repaired document object')
+        return {'metadata': {'document_admission': {'status': 'accepted'}}}
+
+    monkeypatch.setattr(frontend, 'build_paper', compile_pdf)
+    monkeypatch.setattr(sys, 'argv', [str(tool), str(pdf)])
+    try:
+        pymupdf.TOOLS.mupdf_display_errors(True)
+        pymupdf.TOOLS.mupdf_display_warnings(True)
+        runpy.run_path(str(tool), run_name='__main__')
+    finally:
+        pymupdf.TOOLS.mupdf_display_errors(errors)
+        pymupdf.TOOLS.mupdf_display_warnings(warnings)
+
+    assert json.loads(capsys.readouterr().out)['compiled'] is True
 
 
 @pytest.mark.parametrize('heading,section', [
