@@ -463,6 +463,21 @@ _NATIVE_SHEAR_STRENGTH_TRANSITION = re.compile(
     r'(?![A-Za-z])')
 
 
+_DATA_SELECTED_SETTING = re.compile(
+    r'(?:因此|由此|据此|综合[^。；]{0,24}结果)[，, ]*'
+    r'[^。；，,]{0,12}?(?:将\s*)?[\u3400-\u9fff\s]{1,16}'
+    r'(?:固定|设定|确定|选定)\s*(?:为|在)\s*\d+(?:\.\d+)?\s*(?:mV|V)(?![A-Za-z])')
+_NATIVE_OPERATION_METRIC = re.compile(
+    r'自\s*(?:消\s*纳|给)\s*率|内\s*部\s*收\s*益\s*率|'
+    r'(?:平\s*准\s*化)?\s*度\s*电\s*成\s*本')
+_NATIVE_OPERATION_READING = re.compile(
+    rf'(?P<metric>{_NATIVE_OPERATION_METRIC.pattern})\s*(?:[（(][A-Z]+[）)])?\s*'
+    r'(?:达(?:到)?|约(?:为)?|为|是|[=:：])?\s*'
+    r'\d+(?:\.\d+)?\s*(?:[%％]|元\s*[/／]\s*kWh)(?![A-Za-z])', re.I)
+_OPERATION_HEADING = re.compile(r'(?:运行|项目|工程|系统).{0,30}(?:数据|分析|概况|目标|效益|评价|指标)')
+_OPERATION_FORECAST = re.compile(r'预计|预期|预测|设计目标|目标(?:值)?为|有望|假定|假设')
+
+
 def _native_reported_section_reading(title, sentence):
     statement = re.sub(r'^\s*拟\s*合\s*', '', sentence).lstrip()
     if (_HYPOTHETICAL_RESULT.match(statement) or _BACKGROUND_ATTRIBUTION.search(sentence)
@@ -472,6 +487,12 @@ def _native_reported_section_reading(title, sentence):
         return ratio['metric']
     if transition := _NATIVE_SHEAR_STRENGTH_TRANSITION.search(sentence):
         return transition['metric']
+    if ('电压' in re.sub(r'\s+', '', title) and _DATA_SELECTED_SETTING.search(sentence)
+            and not _OPERATION_FORECAST.search(sentence)):
+        return '结果选定的电压'
+    if _OPERATION_HEADING.search(title) and (operation := _NATIVE_OPERATION_READING.search(sentence)):
+        if not _OPERATION_FORECAST.search(sentence[:operation.start()]):
+            return operation['metric']
     for topic, metric, reading in _NATIVE_REPORTED_SECTION_METRICS:
         if topic.search(title) and (label := metric.search(sentence)) and reading.search(sentence):
             return label[0]
@@ -1323,21 +1344,24 @@ _REACTION_RATE_UNITS = {
     *(f'{mass}/{time}/m²' for mass in _MASS_SYMBOLS for time in ('h', 'min', 's')),
 }
 _POWER_UNITS = {'mW', 'W', 'kW', 'MW', 'GW'}
-_MONETARY_UNITS = {'元', '万元', '亿元'}
+_ENERGY_PRICE_UNIT = r'(?:元|(?i:yuan|CNY))\s*[/／]\s*(?i:kWh)'
+_MONETARY_UNITS = {'元', '万元', '亿元', '元/kWh'}
 _TEMPERATURE_MEASURE = re.compile(r'温度|峰温|温差|温升|\b(?:temperature|thermal|kelvin)\b', re.I)
 _NATIVE_RESULT_UNIT = re.compile(
     rf'\s*(?:(?P<cubic>mm\s*(?:³|\^\s*(?P<exponent>3)))|g\s*[/／]\s*株|(?P<capacity>{_SPECIFIC_CAPACITY})'
     r'|(?P<heart_rate>(?i:bpm)|次\s*[/／]\s*分钟)|(?P<conductance>[µμ]S)|(?P<decibels_per_mm>dB\s*[/／]\s*mm)|(?P<decibels>dB)'
-    r'|(?P<angle>°)(?!\s*[CF]|\s*[摄华]氏)|(?P<energy>eV)|(?P<atom_percent>at\.\s*[%％])|(?P<points>分)(?!钟|之)'
+    r'|(?P<resistivity>[μµu]\s*Ω\s*[·⋅×]\s*cm)'
+    r'|(?P<angle>°)(?!\s*[CF]|\s*[摄华]氏)|(?P<energy_per_atom>eV\s*[/／]\s*[A-Z][a-z]?)|(?P<energy>eV)|(?P<atom_percent>at\.\s*[%％])|(?P<points>分)(?!钟|之)'
     r'|(?P<equipment_count>台)(?!式|风|阶|海|湾|币|词|账|历|面)|(?P<scaled_token_count>(?i:k\s*tokens?))'
     rf'|(?P<arcsecond>″|角\s*秒|(?i:arcsec(?:ond)?s?))|(?P<inverse_minute>{_INVERSE_MINUTE})|(?P<minute>{_MINUTE})'
     rf'|(?P<mass_loading>{_MASS_LOADING})|(?P<catalyst_rate>{_CATALYST_RATE})|(?P<area_mass_rate>{_AREA_MASS_RATE})'
     rf'|(?P<mass_flow>{_MASS_FLOW})'
     rf'|(?P<person_hours>人\s*时)(?!常|间|刻|期|候|分|效|段|代|限)|(?P<hours>小时|(?i:h(?:ours?)?))'
     rf'|(?P<concentration>{_CONCENTRATION})|(?P<short_length>{_SHORT_LENGTH})'
+    rf'|(?P<energy_price>{_ENERGY_PRICE_UNIT})'
     r'|(?P<power>[mkMG]?W)|(?P<kelvin>K)(?!屏|画|视|分辨率)|(?P<currency>[万亿]?元)(?!件|素|组|数据|胞|器))'
     r'(?![A-Za-z0-9_²³]|\s*[/／])')
-_NATIVE_RESULT_UNITS = {'台', 'k Token', 'mm³', 'g/株', 'mAh/g', 'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', 'at.%', '分', '″', '人时',
+_NATIVE_RESULT_UNITS = {'μΩ·cm', '台', 'k Token', 'mm³', 'g/株', 'mAh/g', 'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', 'at.%', '分', '″', '人时',
                         'min', 'min⁻¹', 'h', *_SHORT_LENGTH_UNITS, *_CONCENTRATION_UNITS, *_MASS_LOADING_UNITS,
                         *_POWER_UNITS, *_MONETARY_UNITS, *_REACTION_RATE_UNITS, *_MASS_FLOW_UNITS, 'K'}
 _UNIT_EXPONENT_GROUPS = ('exponent', 'capacity_exponent', 'inverse_minute_exponent', 'loading_exponent')
@@ -1631,6 +1655,9 @@ def numeric_values(text):
 
 def _canonical_result_unit(match):
     if match:
+        if match['energy_per_atom']:
+            unit = re.sub(r'\s+', '', match['energy_per_atom'])
+            return unit.replace('／', '/')
         if match['short_length']:
             length = re.sub(r'\s+', '', unicodedata.normalize('NFKC', match['short_length']))
             return {'纳米': 'nm', '皮米': 'pm', '埃': 'Å'}.get(length, length)
@@ -1657,7 +1684,7 @@ def _canonical_result_unit(match):
                             ('decibels_per_mm', 'dB/mm'), ('decibels', 'dB'),
                             ('angle', '°'), ('energy', 'eV'), ('atom_percent', 'at.%'), ('points', '分'),
                             ('arcsecond', '″'), ('inverse_minute', 'min⁻¹'), ('minute', 'min'), ('hours', 'h'),
-                            ('person_hours', '人时')):
+                            ('person_hours', '人时'), ('energy_price', '元/kWh'), ('resistivity', 'μΩ·cm')):
             if match[group] is not None:
                 return unit
         if match['equipment_count'] is not None:
@@ -2032,9 +2059,61 @@ _REPORTED_DETERMINATION_SCORES = re.compile(
     r'(?=\s*(?:[，,。；;！？）)]|$))', re.I)
 
 
+_PROJECT_CONFIGURATION = re.compile(
+    r'(?:项\s*目|工\s*程|示\s*范\s*点|\bproject)\s*(?:为\s*对\s*象)?\s*[（(](?P<settings>[^()（）;；。]{8,240})[）)]', re.I)
+_CONFIGURATION_POWER = re.compile(
+    rf'(?:光\s*伏(?:电站|装机)?|风\s*电(?:装机)?|充\s*电\s*(?:桩|设施)|'
+    rf'(?i:photovoltaics?|chargers?))\s*(?:容\s*量|额\s*定\s*功\s*率)?\s*'
+    rf'(?:为|[:：])?\s*(?P<number>{_NUMBER.pattern})\s*[mkMG]?W(?![A-Za-z])')
+_CONFIGURATION_OUTCOME = re.compile(
+    r'实测|观测|测得|达到|升至|降低|提高|增至|输出|(?:实发|实际)功率|\b(?:measured|observed|output)\b', re.I)
+_CONTROL_PERIOD = re.compile(
+    rf'(?:按\s*(?P<resolution>{_NUMBER.pattern})\s*(?:min|分钟)\s*(?:的)?\s*(?:时间)?分辨率'
+    rf'|每\s*(?P<cadence>{_NUMBER.pattern})\s*(?:min|分钟)\s*(?:进行\s*)?'
+    r'(?:滚动(?:优化|调度)?|修正|更新(?:预测|计划|策略)?|重新(?:分配|求解)))', re.I)
+
+
+_FIXED_PARALLEL_PARAMETERS = re.compile(
+    rf'(?:将|把)\s*(?:占\s*空\s*比|频\s*率)\s*(?:和|与|及)\s*(?:频\s*率|占\s*空\s*比)\s*'
+    rf'固定\s*为\s*(?P<first>{_NUMBER.pattern})\s*(?:[%％]|[kM]?Hz)\s*(?:和|与|及|、)\s*'
+    rf'(?P<second>{_NUMBER.pattern})\s*(?:[%％]|[kM]?Hz)(?![A-Za-z])')
+
+
+_PROCESS_TIME_CONDITION = re.compile(
+    rf'(?:沉\s*积|加\s*热|退\s*火|浸\s*泡|冷\s*却|保\s*温)\s*'
+    rf'(?P<duration>{_NUMBER.pattern})\s*(?:min|分钟|h|小时)\s*时\s*[,，]', re.I)
+_CONDITIONAL_THICKNESS_SERIES = re.compile(
+    rf'(?:缓\s*冲\s*层|涂\s*层|镀\s*层|薄\s*膜)?\s*厚\s*度\s*(?:分别)?\s*为\s*'
+    rf'(?P<values>{_NUMBER.pattern}(?:\s*[、，,及和与]\s*{_NUMBER.pattern})+)\s*'
+    r'(?:[μµu]m|nm|mm|微米|纳米|毫米)\s*时\s*[,，]', re.I)
+
+
+_TEMPERATURE_PRESSURE_CONDITION = re.compile(
+    rf'(?:在|于)\s*(?P<temperature>{_NUMBER.pattern})\s*(?:℃|°\s*C)\s*(?:[、,，]|和|与)\s*'
+    rf'(?P<pressure>{_NUMBER.pattern})\s*MPa\s*(?:的?工况|的?条件)?\s*下(?!降|调|调低)')
+
+
+def _explicit_protocol_settings(source):
+    configurations = {setting.span('number') for context in _PROJECT_CONFIGURATION.finditer(source)
+                      if not _CONFIGURATION_OUTCOME.search(context['settings'])
+                      for setting in _CONFIGURATION_POWER.finditer(source, *context.span('settings'))}
+    periods = {m.span('resolution') if m['resolution'] else m.span('cadence')
+               for m in _CONTROL_PERIOD.finditer(source)}
+    fixed = {reading.span(key) for reading in _FIXED_PARALLEL_PARAMETERS.finditer(source)
+             for key in ('first', 'second')}
+    process_conditions = {m.span('duration') for m in _PROCESS_TIME_CONDITION.finditer(source)}
+    layer_conditions = {m.span() for marker in _CONDITIONAL_THICKNESS_SERIES.finditer(source)
+                        for m in _NUMBER.finditer(source, *marker.span('values'))}
+    combined = {m.span(key) for m in _TEMPERATURE_PRESSURE_CONDITION.finditer(source)
+                for key in ('temperature', 'pressure')}
+    return configurations | periods | fixed | process_conditions | layer_conditions | combined
+
+
 def numeric_candidates(text):
     """Classify source tokens before asking the locator to construct claims."""
     from numeric_design_counts import experimental_setup_count_spans
+    from numeric_paired_measurements import paired_reading_offsets
+
     candidates, excluded = [], []
     numbered_item = re.compile(r'\.\s+(?:揭示|实现|提出|构建|设计|发现|验证|分析|开发|获得|介绍|建立)')
     procedure = re.compile(r'(?:每(?:人|次|组)实验|每名(?:被试|参与者))\s*(?:依次|按顺序)?\s*(?:完成|进行|接受)')
@@ -2090,6 +2169,8 @@ def numeric_candidates(text):
         if _SPECTROSCOPY_AREA_RATIO.search(source):
             electron_indices.update(reading.span('shell') for reading in _SPECTROSCOPY_ORBITAL.finditer(source))
         contextual_units, contextual_exclusions = _contextual_measurements(source)
+        paired_settings, paired_results = paired_reading_offsets(source)
+        contextual_units.update(paired_settings)
         fixed_pressures = {reading.span(): setup['unit'] for setup in _FIXED_PRESSURE.finditer(source)
                            for reading in _NUMBER.finditer(source, *setup.span('values'))}
         contextual_units.update(fixed_pressures)
@@ -2100,6 +2181,7 @@ def numeric_candidates(text):
         settings.update(_numeric_field_offsets(source, (_RISK_MATRIX_DIMENSIONS,)))
         settings.update(_numeric_field_offsets(source, (_FREQUENCY_LOCATION,)))
         preparation_settings = _preparation_settings(source)
+        protocol_settings = _explicit_protocol_settings(source)
         completion_readings = [reading for reading in _COMPLETION_DURATION.finditer(source)
                                if not _PROJECTED_COUNT.search(source[:reading.start()])]
         completion_durations = {reading.span('duration') for reading in completion_readings}
@@ -2282,7 +2364,9 @@ def numeric_candidates(text):
                 reason = 'no_measurable_result_context'
             elif not (match.span() in coefficients or match.span() in oxidations
                       or match.span() in fit_scores or match.span() in thermal_settings
+                      or match.span() in paired_results
                       or match.span() in rating_values or match.span() in rating_context
+                      or match.span() in protocol_settings
                       or protocol_duration or fixed_condition or measured_statistic or measured_workdays
                       or match.span() in process_settings or match.span() in settings or match.span() in design_counts
                       or match.span() in preparation_settings
@@ -2309,10 +2393,17 @@ def numeric_candidates(text):
                     row['signed_coefficient'] = coefficients[match.span()]
                 if match.span() in oxidations:
                     row['signed_oxidation_state'] = oxidations[match.span()]
-                if match.span() in rating_context:
+                if match.span() in paired_settings:
+                    row.update(role='comparison_condition', condition_kind='paired_experiment_setting',
+                               unit=paired_settings[match.span()])
+                elif match.span() in paired_results:
+                    row['paired_condition'] = paired_results[match.span()]
+                elif match.span() in rating_context:
                     row.update(role='comparison_condition', condition_kind='rating_measurement_context')
                 elif match.span() in design_counts:
                     row.update(role='comparison_condition', condition_kind='experimental_design_count')
+                elif match.span() in protocol_settings:
+                    row.update(role='comparison_condition', condition_kind='explicit_protocol_setting')
                 elif match.span() in preparation_settings:
                     row.update(role='comparison_condition', condition_kind='sample_preparation')
                 elif match.span() in uncertainty_parts:
@@ -2771,6 +2862,229 @@ def resolve_structure(data, context, model, scope_recoveries=None, *, counterpar
     return resolved
 
 
+def _recover_named_outcome_mappings(structure, context, model):
+    from numeric_named_outcomes import named_outcomes
+
+    preconditions = _rows_by_id(structure, 'preconditions', 'id')
+    if set(preconditions) != CONDITIONS or any(
+            len(items) != 1 or items[0].get('passed') is not True for items in preconditions.values()):
+        return []
+    if not all(isinstance(structure.get(key), list) for key in ('declarations', 'contributions', 'mappings')):
+        return []
+    candidates = {c['start']: c for c in context['numeric_candidates'] if c.get('role') != 'comparison_condition'}
+    claims = [(span, reading, candidates.get(span['start'] + reading.value_offset))
+              for span in context['abstract_spans'] for reading in named_outcomes(span['text'])]
+    claims = [(span, reading, token) for span, reading, token in claims if token]
+    if not claims:
+        return []
+    needed = {reading.metric for _, reading, _ in claims}
+    sources = {metric: [] for metric in needed}
+    sections = model['sections']
+    block_ids = {block['block_id'] for block in context['blocks']}
+    for block in model['blocks']:
+        sid = block['section_id']
+        section = sections.get(sid)
+        if (not section or not section['parent_id'] or not _native_result_paragraph(block)
+                or not _has_native_heading(model, section)):
+            continue
+        for reading in named_outcomes(block['text']):
+            if reading.metric not in needed:
+                continue
+            chapter = sid
+            while sections[chapter]['parent_id']:
+                chapter = sections[chapter]['parent_id']
+            sources[reading.metric].append((block, reading, chapter))
+
+    mappings = {row['declaration_id']: row for row in structure['mappings'] if isinstance(row, dict)}
+    changes = []
+    for span, reading, token in claims:
+        possible = sources[reading.metric]
+        if not possible:
+            continue
+        values = numeric_values(reading.quantity)
+        existing = [row for row in structure['declarations'] if isinstance(row, dict)
+                    and row.get('abstract_span_id') == span['id']
+                    and (row_values := numeric_values(str(row.get('number', ''))))
+                    and row_values <= values and (not row.get('text') or grounded_quote(row['text'], span['text']))]
+        old = [row for row in existing if numeric_values(str(row.get('number', ''))) == values]
+        if len(old) > 1:
+            continue
+        declaration = old[0] if old else {}
+        old_mapping = mappings.get(declaration.get('id'), {})
+        chapter = old_mapping.get('chapter_id')
+        non_recaps = [row for row in possible if not _LOCATOR_RECAP_SECTION.match(
+            sections[row[0]['section_id']]['title'].strip())]
+        nearby = [source for source in non_recaps if source[2] == chapter]
+        possible = nearby or non_recaps or possible
+        exact = [row for row in possible if numeric_values(row[1].quantity) == values and row[1].before_after == reading.before_after]
+        # Do not validate an alternative scenario solely because its value differs or matches.
+        # When the parent chapter has no literal match, use an exact standalone source only
+        # if the broader text has one owning chapter, retaining local competing readings.
+        if not exact:
+            continue
+        owners = {chapter_id for _, _, chapter_id in exact}
+        if len(owners) != 1:
+            continue
+        owner = next(iter(owners))
+        peers = [row for row in possible if row[2] == owner and not _LOCATOR_RECAP_SECTION.match(
+            sections[row[0]['section_id']]['title'].strip())]
+        native = {}
+        for block, observed, _ in [*exact, *peers]:
+            native.setdefault(block['section_id'], (block, observed))
+        if len(native) > 5:
+            continue
+        did = declaration.get('id', f'native-outcome-{token["start"]}')
+        cid = declaration.get('contribution_id')
+        if not cid:
+            cid = f'native-outcome-contribution-{span["id"]}'
+            if not any(row.get('id') == cid for row in structure['contributions']):
+                structure['contributions'].append({'id': cid, 'text': span['text'].strip(), 'abstract_span_id': span['id']})
+        evidence = []
+        for sid, (block, observed) in native.items():
+            evidence.append({'source_node_id': block['source_node_id'], 'page': block['page'], 'quote': observed.text})
+            if block['block_id'] not in block_ids:
+                block_ids.add(block['block_id'])
+                context['blocks'].append(block)
+        context.setdefault('full_text_measurement_scopes', {})[did] = {
+            sid: {'source_node_id': block['source_node_id'], 'page': block['page']}
+            for sid, (block, _) in native.items()
+        }
+        row = {**declaration, 'id': did, 'contribution_id': cid, 'abstract_span_id': span['id'],
+               'number': reading.quantity, 'unit': reading.unit, 'metric': reading.metric,
+               'comparison': 'before_after' if reading.before_after else 'absolute',
+               'condition': declaration.get('condition') or '', 'text': reading.text,
+               'source_context': span['text'].strip()}
+        if reading.before_after:
+            retired = {old_row['id'] for old_row in existing if old_row['id'] != did
+                       and grounded_quote(old_row['text'], reading.text)}
+            if retired:
+                structure['declarations'] = [d for d in structure['declarations'] if d.get('id') not in retired]
+                structure['mappings'] = [m for m in structure['mappings'] if m.get('declaration_id') not in retired]
+        if old:
+            declaration.update(row)
+        else:
+            structure['declarations'].append(row)
+        mapping = {'declaration_id': did, 'chapter_id': owner, 'experiment_section_ids': list(native),
+                   'evidence': evidence, 'native_result_ownership': True}
+        if old_mapping:
+            old_mapping.update(mapping)
+        else:
+            structure['mappings'].append(mapping)
+        changes.append({'declaration_id': did, 'chapter_id': owner, 'evidence': evidence})
+    return changes
+
+
+def _paired_measurement_witness(reading, counterpart, model):
+    from numeric_paired_measurements import paired_body_values, paired_metric_keys
+
+    metric = paired_metric_keys(reading, counterpart)
+    witnesses = {}
+    for block in model["blocks"]:
+        if not _native_result_paragraph(block):
+            continue
+        sid = block.get("section_id")
+        section = model["sections"].get(sid)
+        if not section or not section["parent_id"] or not _has_native_heading(model, section):
+            continue
+        text = block["text"]
+        if _HYPOTHETICAL_RESULT.match(text.lstrip()) or _BACKGROUND_ATTRIBUTION.search(text):
+            continue
+        values = set(paired_body_values(text, metric_keys=metric, settings=reading.settings, unit=reading.unit))
+        if values and experimental_support(model, sid):
+            for vector in values:
+                witnesses.setdefault((sid, vector), block)
+    if len(witnesses) != 1:
+        return None
+    return next(iter(witnesses.values()))
+
+
+def _recover_paired_measurement_claims(structure, context, model, counterpart):
+    """Use the original ordered settings and a uniquely bound result paragraph."""
+    from numeric_paired_measurements import paired_measurements
+
+    preconditions = _rows_by_id(structure, 'preconditions', 'id')
+    if set(preconditions) != CONDITIONS or any(
+            len(items) != 1 or items[0].get('passed') is not True for items in preconditions.values()):
+        return []
+    try:
+        declarations = unique(rows(structure, 'declarations'))
+        contributions = unique(rows(structure, 'contributions'))
+        mappings = unique(rows(structure, 'mappings'), 'declaration_id')
+    except ContractError:
+        return []
+
+    actions = []
+    for span in context['abstract_spans']:
+        sid = span['id']
+        for reading in paired_measurements(span['text']):
+            # A repeated number elsewhere in the clause can belong to a different
+            # metric. Leave it to the normal locator if we cannot bind it uniquely.
+            counts = Counter(number_value(match) for match in _NUMBER.finditer(span['text']))
+            if any(counts[value] != 1 for value in reading.values):
+                continue
+            witness = _paired_measurement_witness(reading, counterpart, model)
+            if witness is None:
+                continue
+            source_section = witness['section_id']
+            chapter = model['sections'][source_section]['parent_id']
+            while model['sections'][chapter]['parent_id'] is not None:
+                chapter = model['sections'][chapter]['parent_id']
+            contribution = next((row for row in contributions.values()
+                                 if row.get('abstract_span_id') == sid
+                                 and grounded_quote(row.get('text') or '', span['text'])), None)
+            if contribution is None:
+                cid = 'paired-' + sid
+                if cid in contributions:
+                    continue
+                contribution = {'id': cid, 'abstract_span_id': sid, 'text': reading.source,
+                                'text_origin': 'program_abstract_span'}
+            paired_values = set(reading.values)
+            previous_ids = {row['id'] for row in declarations.values()
+                            if row.get('abstract_span_id') == sid
+                            and numeric_values(str(row.get('number', '')))
+                            and numeric_values(str(row['number'])) <= paired_values
+                            and grounded_quote(row.get('text') or '', reading.source)}
+            new_rows = []
+            bound_mappings = []
+            for setting, value, (start, _) in zip(reading.settings, reading.values, reading.value_offsets):
+                did = f'paired-{sid}-{span["start"] + start}'
+                if did in declarations and did not in previous_ids:
+                    break
+                new_rows.append({'id': did, 'contribution_id': contribution['id'], 'abstract_span_id': sid,
+                                 'number': value, 'unit': '', 'metric': reading.metric, 'comparison': 'absolute',
+                                 'condition': f'{setting} {reading.unit}', 'text': reading.source,
+                                 'source_context': span['text'], 'text_origin': 'program_abstract_span'})
+                bound_mappings.append({'declaration_id': did, 'chapter_id': chapter,
+                                       'experiment_section_ids': [source_section], 'native_result_ownership': True,
+                                       'evidence': [{'source_node_id': witness['source_node_id'],
+                                                     'page': witness['page'], 'quote': witness['text']}]})
+            if len(new_rows) != len(reading.values):
+                continue
+            pair_context = context
+            if witness not in context['blocks']:
+                pair_context = {**context, 'blocks': [*context['blocks'], witness]}
+            pair_structure = {'preconditions': structure['preconditions'], 'contributions': [contribution],
+                              'declarations': new_rows, 'mappings': bound_mappings}
+            try:
+                validate_structure(pair_structure, pair_context, model, check_coverage=False)
+            except ContractError:
+                continue
+            if pair_context is not context:
+                context['blocks'].append(witness)
+            contributions.setdefault(contribution['id'], contribution)
+            for old in previous_ids:
+                declarations.pop(old)
+                mappings.pop(old, None)
+            declarations.update((row['id'], row) for row in new_rows)
+            mappings.update((row['declaration_id'], row) for row in bound_mappings)
+            actions.extend({'kind': 'source_paired_measurement', 'declaration_id': row['id'],
+                            'section_id': source_section, 'witness_node_id': witness['source_node_id']}
+                           for row in new_rows)
+    if actions:
+        structure.update(declarations=list(declarations.values()), contributions=list(contributions.values()),
+                         mappings=list(mappings.values()))
+    return actions
+
 def prune_non_numeric_declarations(data, context):
     """Remove only source-proven extra rows, without hiding real candidates.
 
@@ -2802,7 +3116,9 @@ def prune_non_numeric_declarations(data, context):
         represented = numeric_values(str(d.get('number', '')))
         local = by_span.get(sid, set())
         setup_reasons = {'rating_measurement_context': 'explicit_rating_context',
-                         'sample_preparation': 'explicit_sample_preparation'}
+                         'sample_preparation': 'explicit_sample_preparation',
+                         'paired_experiment_setting': 'paired_experiment_setting',
+                         'explicit_protocol_setting': 'explicit_protocol_setting'}
         matching = [row for row in candidates if row['abstract_span_id'] == sid and row['value'] in represented]
         if any(row.get('condition_kind') in setup_reasons for row in matching):
             locations = _source_quote_locations(d['text'], span)
@@ -3017,6 +3333,8 @@ def structure_prompt(context):
                          if any(c.get('condition_kind') == 'validation_setup' for c in typed_candidates) else '')
     preparation_instruction = ('condition_kind=sample_preparation标注配方和制备条件，仅在相关声明中填写为实验条件。'
                                if any(c.get('condition_kind') == 'sample_preparation' for c in typed_candidates) else '')
+    paired_instruction = ('paired_condition是结果与实验设置按原文顺序配对后的条件，必须填入相应声明的condition。'
+                          if any('paired_condition' in c for c in typed_candidates) else '')
     scientific_instruction = ('normalization=native-scientific-number/1.0为一个完整的科学计数法数值，保留其量纲，不得拆成底数和指数。'
                               if any(c.get('normalization') == 'native-scientific-number/1.0' for c in typed_candidates) else '')
     oxidation_instruction = ('signed_oxidation_state标记原文中的氧化态读数；number保留正负号，不含单位，按原文区分比较对象。'
@@ -3032,7 +3350,7 @@ def structure_prompt(context):
             'signed_coefficient标记摘要原文中明确列出的回归系数；number保留其正负号，不含单位，按原文区分对象和交互项。'
             f'{oxidation_instruction}'
             'role=comparison_condition只描述原文中的预留余量或比较基准，写入相关声明的condition，不需要单列为实验结论。'
-            f'{setup_instruction}{preparation_instruction}{scientific_instruction}'
+            f'{setup_instruction}{preparation_instruction}{paired_instruction}{scientific_instruction}'
             'declarations还可提供dataset、method、baseline字符串，便于本地检索。只使用给定真实section_id和source_node_id。每项声明必须关联贡献、正文主要研究章节和其下级实验子章节；'
             'condition只填写区分实验数值的具体设置，如硬件、数据、负载或工作模式；一般设计目标或方法性质不单独作为实验条件，没有具体设置时填空字符串，原文限定仍保留在摘要上下文中。'
             '输出前逐项核对declarations的每个id在mappings中恰好出现一次；新增或保留声明时不得漏掉其映射。'
@@ -3488,7 +3806,8 @@ def validate_structure(data, context, model, *, check_coverage=True):
             declared_unit = _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(d['unit'].strip()))
             for value in represented:
                 matching = [c for c in scoped if c['value'] == value]
-                setup_kinds = {'simulation_effect', 'experimental_design_count', 'sample_preparation'}
+                setup_kinds = {'simulation_effect', 'experimental_design_count', 'sample_preparation',
+                               'paired_experiment_setting', 'explicit_protocol_setting'}
                 if any(c.get('condition_kind') in setup_kinds for c in matching):
                     span = next(span for span in context['abstract_spans'] if span['id'] == sid)
                     locations = _source_quote_locations(d['text'], span)
@@ -4056,6 +4375,8 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
     Matching a number is never sufficient or required. This also recalls rival
     values and equivalent units; the verifier still decides the full conditions.
     """
+    from numeric_fulltext_recall import cohort_measurement_target, native_cohort_measurement_witness
+
     sections, blocks = model['sections'], model['blocks']
     chapter = mapping.get('chapter_id')
     audit = {'chapter_id': chapter, 'selected_block_ids': [], 'omitted_block_ids': []}
@@ -4104,9 +4425,11 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
     plan_target, plan_peers = _reported_portfolio_peers(declaration) if native_navigation else (set(), set())
     direct_reading = _direct_reading_pattern(declaration)
     average_duration = _paired_average_duration(declaration)
+    cohort_measurement = cohort_measurement_target(declaration)
     spectral_range = _spectral_range_scope(declaration)
     if not any((terms, physical_recall, capacity_recall, thermal_cohort, gray_parent_sections, ratio_anchors,
-                chosen_ratio, named_percent, plan_peers, direct_reading, average_duration, spectral_range)):
+                chosen_ratio, named_percent, plan_peers, direct_reading, average_duration, cohort_measurement,
+                spectral_range)):
         return [], audit
     peers_by_section = {}
     if plan_peers:
@@ -4183,7 +4506,9 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
             native_result and plan_scope and len(peers_by_section.get(sid, set())) >= 2
             and not (_HYPOTHETICAL_RESULT.match(source.lstrip()) or _BACKGROUND_ATTRIBUTION.search(source))
             and (plan_target <= numeric_values(source) or metric and lexical(metric) in lexical(source)))
+        cohort_result = measurement_scope and native_cohort_measurement_witness(cohort_measurement, block)
         native_signals = [kind for matched, kind in (
+            (cohort_result, 'native_cohort_measurement'),
             (chosen_ratio_result, 'native_selected_formulation_ratio'),
             (named_percent_values, 'native_named_percentage'),
             (plan_result, 'native_optimized_plan_fields'),
@@ -4223,7 +4548,8 @@ def chapter_recall_blocks(declaration, mapping, model, experiment_ids, max_chars
         if native_signals:
             # Keep alternate values for the same measured subject and metric so
             # the verifier can assess conflicting readings under their conditions.
-            weight = 9 if plan_result or (named_percent_values and named_percent[2] in named_percent_values) else 6
+            weight = (24 if cohort_result else 9
+                      if plan_result or (named_percent_values and named_percent[2] in named_percent_values) else 6)
             score += weight
             signals.append({'kind': native_signals[0], 'weight': weight})
         native_paths[sid] = [{'section_id': chapter, 'title': sections[chapter].get('title', '')}] + list(reversed(source_path))
@@ -8853,6 +9179,16 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                 params['excluded_non_numeric_declarations'] = excluded
                 if trace:
                     trace('structure_non_numeric_exclusions', excluded)
+            named_recoveries = _recover_named_outcome_mappings(resolved, context, model)
+            if named_recoveries:
+                recovered_scopes.extend(named_recoveries)
+                if trace:
+                    trace('structure_native_outcome_recovery', named_recoveries)
+            paired_recoveries = _recover_paired_measurement_claims(resolved, context, model, counterpart)
+            if paired_recoveries:
+                recovered_scopes.extend(paired_recoveries)
+                if trace:
+                    trace('structure_paired_measurement_recovery', paired_recoveries)
             resolved, merged = merge_duplicate_ranges(resolved)
             if merged:
                 params['merged_interval_declarations'] = merged

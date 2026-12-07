@@ -14,6 +14,82 @@ _RESULT_SECTION = re.compile(
 _AUTHORED_RESULT = re.compile(
     r'本(?:文|研究|实验|试验|方法|模型|系统)|实测|测得|实验结果|试验结果|'
     r'\b(?:our|we measured|measured|experimental results?)\b', re.I)
+_TEST_COHORT = re.compile(
+    r'(?<![\d.,])(?P<count>\d+(?:,\d{3})*)\s*'
+    r'(?:(?P<chinese>组|次|例|名|份|条|个)'
+    r'(?=(?P<subject>(?:(?!训练|调参)[\u3400-\u9fff]){0,12}?)(?:测试|验证|试验|实验|评估))'
+    r'|(?:test|experiment(?:al)?|validation|evaluation)\s+(?P<english>cases?|samples?|trials?|groups?|participants?)\b)',
+    re.I,
+)
+_OBSERVED_DURATION_PREFIX = re.compile(
+    r'\s*(?:仅(?:为)?|约(?:为)?|为|是|达到?|was|is|of|only|approximately)?\s*', re.I)
+_UNMEASURED_DURATION = re.compile(r'预计|预期|计划|假设|设定|并未|未能|\b(?:expected|planned|hypothetical)\b', re.I)
+_RECOGNITION_RATE_NAMES = {'识别率', '识别准确率', '识别成功率', '识别正确率'}
+_METHOD_JOIN = re.compile(r'与|和|及|结合|融合|[+＋&＆]|\band\b', re.I)
+_METHOD_COMPARISON = re.compile(r'[，,。；;]|优于|相比|比较|对比|高于|低于|\b(?:versus|vs\.?)\b', re.I)
+
+
+def _test_cohorts(text):
+    return {(match['count'].replace(',', ''), match['chinese'] or match['english'].lower().rstrip('s'))
+            for match in _TEST_COHORT.finditer(text)}
+
+
+def cohort_measurement_target(declaration):
+    """Prepare a witnessed time or percentage reading for a declared test cohort."""
+    from numeric_consistency import _ACQUISITION_DURATION, _NUMBER, normalized
+
+    unit = declaration.get('unit') or ''
+    percentage = unit in {'%', '％'}
+    if (declaration.get('comparison') not in (None, '', 'absolute')
+            or not (percentage or _ACQUISITION_DURATION.fullmatch(f'0 {unit}'))):
+        return None
+    metric = normalized(declaration.get('metric') or '')
+    condition = normalized(declaration.get('condition') or '')
+    cohorts = _test_cohorts(condition)
+    method = declaration.get('method') or ''
+    method_names = [normalized(part) for part in re.split(r'[+＋&＆]', method)] if method.strip() else []
+    if not metric or len(cohorts) != 1 or not all(len(part) >= 3 for part in method_names):
+        return None
+    subjects = {match['subject'] for match in _TEST_COHORT.finditer(condition) if match['subject']}
+    aliases = _RECOGNITION_RATE_NAMES if percentage and metric in _RECOGNITION_RATE_NAMES else {metric}
+    metric_pattern = '(?:' + '|'.join(re.escape(alias) for alias in sorted(aliases)) + ')'
+    reading = rf'{_NUMBER.pattern}\s*[%％]' if percentage else _ACQUISITION_DURATION.pattern
+    bound = rf'{metric_pattern}{_OBSERVED_DURATION_PREFIX.pattern}{reading}'
+    if percentage:
+        bound += rf'|(?:实现|达到|测得|取得|获得)\s*{reading}(?:的)?[\u3400-\u9fff]{{0,12}}?{metric_pattern}'
+    methods = tuple(re.compile(rf'(?<![A-Za-z0-9_-]){re.escape(part)}(?![A-Za-z0-9_-])', re.I)
+                    for part in method_names)
+    return re.compile(bound, re.I), cohorts, subjects, methods
+
+
+def _cohort_method_matches(statement, methods):
+    end = 0
+    for name in methods:
+        match = name.search(statement, end)
+        if not match:
+            return False
+        if end:
+            join = statement[end:match.start()]
+            if len(join) > 40 or not _METHOD_JOIN.search(join) or _METHOD_COMPARISON.search(join):
+                return False
+        end = match.end()
+    return True
+
+
+def native_cohort_measurement_witness(target, block):
+    from numeric_consistency import _BACKGROUND_ATTRIBUTION, _native_result_paragraph, normalized
+
+    if not target or not _native_result_paragraph(block):
+        return False
+    measurement, cohorts, subjects, methods = target
+    for statement in re.split(r'[。；;！？!?]|(?<!\d)\.\s+|\.\s+(?=[A-Z])', normalized(block['text'])):
+        if (_BACKGROUND_ATTRIBUTION.search(statement) or _UNMEASURED_DURATION.search(statement)
+                or _test_cohorts(statement) != cohorts or not _cohort_method_matches(statement, methods)
+                or (not methods and any(subject not in statement for subject in subjects))):
+            continue
+        if measurement.search(statement):
+            return True
+    return False
 
 
 def _section_paths(sections):

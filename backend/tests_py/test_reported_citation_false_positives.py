@@ -103,6 +103,26 @@ def test_aligned_score_intervals_are_not_citations_but_the_adjacent_column_is():
     assert [f['token'] for f in result['24']['findings']] == ['26', '50', '63']
 
 
+@pytest.mark.parametrize('context', [
+    'Previous studies cover a range of representation choices',
+    'Prior authors discuss image sizes, and we use the same model',
+])
+def test_ordinary_prose_about_ranges_keeps_bibliographic_citations(context):
+    lines = [line(1, 'Chapter 1 Introduction', 50),
+             line(1, f'{context} [32,\u00a033].', 100),
+             line(1, 'The confidence interval is [32, 95].', 130),
+             line(1, 'The valid range is set to [33, 96].', 160),
+             line(1, 'The range of valid scores is [33, 97].', 190),
+             line(1, 'See reference [98] for more details.', 220),
+             line(2, 'References', 50),
+             line(2, '[32] Author. First cited work.', 100),
+             line(2, '[33] Author. Second cited work.', 130),
+             line(2, '[34] Author. Unused work.', 160)]
+    rules = detect_lines(lines, [22, 24])
+    assert [finding['token'] for finding in rules['24']['findings']] == ['34']
+    assert [finding['token'] for finding in rules['22']['findings']] == ['98']
+
+
 @pytest.mark.parametrize('marked_reference', [False, True])
 def test_appendix_defect_record_codes_do_not_hide_real_citations(marked_reference):
     description = '[MOD] [0189] Control response failed; see [5].'

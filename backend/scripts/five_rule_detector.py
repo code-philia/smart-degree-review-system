@@ -799,6 +799,14 @@ def _inline_tensor_dimension(text: str, match: re.Match[str], marker_ratio: floa
     return False
 
 
+_NUMERIC_BRACKET_ENGLISH_PREFIX = re.compile(
+    r'\b(?:ranges?|sizes?|shapes?|dimensions?|intervals?)\b'
+    r'(?:\s+of(?:\s+[\w-]+){1,5}(?=\s+(?:is|are|was|were)\b))?'
+    r'(?:\s+(?:(?:is|are|was|were)(?:\s+(?:set to|given by|defined as))?|of|from|within))?'
+    r'\s*[:=]?\s*$', re.I,
+)
+
+
 def _numeric_bracket_is_data(text: str, match: re.Match[str], numbers: list[int], max_ref: int,
                              marker_ratio: float | None, citation_style: float | None) -> bool:
     """Reject common numeric arrays, years and subscripts before citation lookup."""
@@ -850,9 +858,10 @@ def _numeric_bracket_is_data(text: str, match: re.Match[str], numbers: list[int]
         if (len(set(numbers)) < len(numbers)
                 and re.fullmatch(r'\s*\[\d+(?:\s*[,，]\s*\d+)+\]\s*', text)):
             return True
-        if (re.search(r'(?:∈|(?:维数|维度|尺寸|大小|形状)(?:为|是|设为)?|(?:隐藏层|网络层|神经元)?(?:配置为|设置为|设为)|range|size|shape)\s*$', before, re.I)
-                or re.search(r'\b(?:ranges?|sizes?|dimensions?|intervals?)\b',
-                             text[:match.start()], re.I)
+        # A range described earlier in a prose sentence does not make a later
+        # bracketed citation an interval. Match only a direct lead-in.
+        if (re.search(r'(?:∈|(?:维数|维度|尺寸|大小|形状)(?:为|是|设为)?|(?:隐藏层|网络层|神经元)?(?:配置为|设置为|设为))\s*$', before)
+                or _NUMERIC_BRACKET_ENGLISH_PREFIX.search(before)
                 or re.match(r'\s*(?:range\b|维数|维度|尺寸)', after, re.I)):
             return True
         if (min(numbers) >= 30 and before.endswith(' ')
