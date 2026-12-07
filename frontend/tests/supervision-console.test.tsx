@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
@@ -117,6 +117,43 @@ describe('Chinese read-only supervision console',()=>{
     expect(screen.getByText('论文甲.pdf')).toBeInTheDocument();
     expect(screen.queryByRole('button',{name:/删除/})).not.toBeInTheDocument();
     expect(screen.queryByRole('button',{name:/开始检测/})).not.toBeInTheDocument();
+  });
+  it('restores the report list filters and page after opening a report', async () => {
+    const adapter = apiClient.defaults.adapter as any;
+    const reportRequest = vi.fn();
+    apiClient.defaults.adapter = async config => {
+      const response = await adapter(config);
+      if (config.url === '/supervision/reports') {
+        reportRequest(config.params);
+        const page = Number(config.params?.page ?? 1);
+        response.data = { items: page === 1 ? [reports[1]] : [reports[0]], total: 2, page, page_size: 1 };
+      }
+      return response;
+    };
+    mount();
+    const user = userEvent.setup();
+    await screen.findByText('论文乙.pdf');
+    fireEvent.change(screen.getByLabelText('检测日期'), { target: { value: '2026-11-24' } });
+    await user.selectOptions(screen.getByLabelText('报告类型'), 'paper_lint');
+    await user.selectOptions(screen.getByLabelText('修复状态'), 'unresolved');
+    await user.selectOptions(screen.getByLabelText('报告搜索类别'), 'display_name');
+    await user.type(screen.getByRole('searchbox', { name:'搜索报告' }), '学生');
+    await waitFor(() => expect(reportRequest).toHaveBeenLastCalledWith({ page:1, q:'学生', type:'paper_lint',
+      search_field:'display_name', resolution:'unresolved', date:'2026-11-24' }));
+    expect(await screen.findByText('论文乙.pdf')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name:'下一页' }));
+    await screen.findByText('论文甲.pdf');
+    await user.click(screen.getByRole('link', { name:'查看报告' }));
+    await user.click(await screen.findByRole('link', { name:'返回全部报告' }));
+    expect(screen.getByLabelText('检测日期')).toHaveValue('2026-11-24');
+    expect(screen.getByLabelText('报告类型')).toHaveValue('paper_lint');
+    expect(screen.getByLabelText('修复状态')).toHaveValue('unresolved');
+    expect(screen.getByLabelText('报告搜索类别')).toHaveValue('display_name');
+    expect(screen.getByRole('searchbox', { name:'搜索报告' })).toHaveValue('学生');
+    expect(await screen.findByText('论文甲.pdf')).toBeInTheDocument();
+    expect(reportRequest).toHaveBeenLastCalledWith({ page:2, q:'学生', type:'paper_lint',
+      search_field:'display_name', resolution:'unresolved', date:'2026-11-24' });
+    expect(screen.getByRole('button', { name:'上一页' })).toBeEnabled();
   });
   it('opens complete feedback safely and links its exact saved suggestion version to the report',async()=>{
     mount('/admin/feedback');const user=userEvent.setup();

@@ -53,37 +53,40 @@ function ReportResolution({ report, onSaved }: { report: SupervisionReport; onSa
 }
 
 export function SupervisionReportsPage() {
-  const { refreshKey } = useOutletContext<SupervisionOutlet>();
-  const search = useSearchQuery(); const [page, setPage] = useState(1), [type, setType] = useState('all'), [field, setField] = useState('filename');
-  const [unresolvedOnly, setUnresolvedOnly] = useState(false);
-  const [date, setDate] = useState('');
+  const { refreshKey, reportList, setReportList } = useOutletContext<SupervisionOutlet>();
+  const { draft, query, page, type, field, unresolvedOnly, date } = reportList;
   const [resultsRevision, refreshResults] = useState(0);
   const [data, setData] = useState<SupervisionPage<SupervisionReport> | null>(null), [loading, setLoading] = useState(true), [error, setError] = useState(false);
-  useEffect(() => { setPage(1); }, [search.query, type, field, unresolvedOnly, date]);
+  function changeFilter(change: Partial<Pick<typeof reportList, 'type' | 'field' | 'unresolvedOnly' | 'date'>>) {
+    setReportList(current => ({ ...current, ...change, page: 1 }));
+  }
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError(false);
     fetchSupervisionReports({
-      page, q: search.query, type, search_field: field,
+      page, q: query, type, search_field: field,
       resolution: unresolvedOnly ? 'unresolved' : undefined,
       date: date || undefined,
     }, controller.signal).then(value => {
       if (controller.signal.aborted) return;
       setData(value);
       const lastPage = Math.max(1, Math.ceil(value.total / value.page_size));
-      if (page > lastPage) setPage(lastPage);
+      if (page > lastPage) setReportList(current => current.page === page ? { ...current, page: lastPage } : current);
     })
       .catch(() => { if (!controller.signal.aborted) setError(true); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [page, search.query, type, field, unresolvedOnly, date, refreshKey, resultsRevision]);
+  }, [page, query, type, field, unresolvedOnly, date, refreshKey, resultsRevision, setReportList]);
   return <section className="sup-panel"><div className="sup-panel-heading"><div><h1>全部报告</h1><p>查看各用户已保存的检测结果与论文原文</p></div><span className="sup-total-badge">{data?.total ?? '—'} 份报告</span></div>
-    <div className="sup-toolbar"><div className="sup-search"><select aria-label="报告搜索类别" value={field} onChange={event => setField(event.target.value)}><option value="filename">论文名称</option><option value="display_name">用户姓名</option><option value="username">用户账号</option><option value="report_id">报告编号</option></select><Search size={17} /><input type="search" aria-label="搜索报告" placeholder="输入搜索内容" value={search.draft} maxLength={200} onChange={event => search.setDraft(event.target.value)} /></div><select aria-label="报告类型" value={type} onChange={event => setType(event.target.value)}><option value="all">全部报告类型</option><option value="paper_lint">论文规范检测</option><option value="normative">早期规范检测</option><option value="duplication">查重检测</option><option value="example">示例规则检测</option></select>
-      <select aria-label="修复状态" value={unresolvedOnly ? 'unresolved' : 'all'} onChange={event => setUnresolvedOnly(event.target.value === 'unresolved')}>
+    <div className="sup-toolbar"><div className="sup-search"><select aria-label="报告搜索类别" value={field} onChange={event => changeFilter({ field: event.target.value })}><option value="filename">论文名称</option><option value="display_name">用户姓名</option><option value="username">用户账号</option><option value="report_id">报告编号</option></select><Search size={17} /><input type="search" aria-label="搜索报告" placeholder="输入搜索内容" value={draft} maxLength={200} onChange={event => {
+      const draft = event.target.value;
+      setReportList(current => ({ ...current, draft }));
+    }} /></div><select aria-label="报告类型" value={type} onChange={event => changeFilter({ type: event.target.value })}><option value="all">全部报告类型</option><option value="paper_lint">论文规范检测</option><option value="normative">早期规范检测</option><option value="duplication">查重检测</option><option value="example">示例规则检测</option></select>
+      <select aria-label="修复状态" value={unresolvedOnly ? 'unresolved' : 'all'} onChange={event => changeFilter({ unresolvedOnly: event.target.value === 'unresolved' })}>
         <option value="all">全部状态</option><option value="unresolved">未修复</option>
       </select>
       <div className="sup-date-filter">
         <label htmlFor="supervision-report-date">检测日期</label>
-        <input id="supervision-report-date" type="date" value={date} onChange={event => setDate(event.target.value)} />
-        {date && <button type="button" aria-label="清除日期" onClick={() => setDate('')}><X size={15} /></button>}
+        <input id="supervision-report-date" type="date" value={date} onChange={event => changeFilter({ date: event.target.value })} />
+        {date && <button type="button" aria-label="清除日期" onClick={() => changeFilter({ date: '' })}><X size={15} /></button>}
       </div>
     </div>
     <div className="sup-table-scroll"><table className="sup-table sup-reports-table" aria-label="全部用户检测报告" aria-busy={loading}><thead><tr><th>论文 / 报告</th><th>所属用户</th><th>检测结果</th><th>检测时间</th><th><span className="sup-sr-only">操作</span></th><th scope="col" className="sup-resolution-column">未修复</th></tr></thead><tbody>
@@ -97,7 +100,7 @@ export function SupervisionReportsPage() {
           setData(current => current && { ...current, items: current.items.map(item =>
             item.id === report.id && item.report_type === report.report_type ? { ...item, unresolved } : item) });
         }} /></td></tr>) : null}
-    </tbody></table></div><Pagination page={page} total={data?.total ?? 0} pageSize={data?.page_size ?? 20} onPage={setPage} />
+    </tbody></table></div><Pagination page={page} total={data?.total ?? 0} pageSize={data?.page_size ?? 20} onPage={page => setReportList(current => ({ ...current, page }))} />
   </section>;
 }
 
