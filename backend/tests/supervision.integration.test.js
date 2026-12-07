@@ -11,7 +11,6 @@ const app = require('../src/app');
 const db = require('../src/database');
 const reports = require('../src/normative/paperLintReportRepository');
 const { trialAttempts } = require('../src/auth/trialLoginPolicy');
-const { supervisionAttempts } = require('../src/auth/supervisionPolicy');
 const harness = db.createTestDatabaseHarness({ label: 'supervision', seedDefault: true });
 const password = 'supervision-fixture-only';
 const origin = 'http://review.example.test';
@@ -28,7 +27,6 @@ beforeEach(async () => {
   Object.assign(process.env,{NODE_ENV:'production',ARC_AUTH_MODE:'jaccount-only',APP_PUBLIC_URL:origin,
     ARC_TRIAL_LOGIN_ENABLED:'1',ARC_TRIAL_LOGIN_ORIGINS:origin,PAPER_LINT_REPORTS_DIR:directory,ARC_QPDF_BINARY:'missing-supervision-test-qpdf'});
   trialAttempts.clear();
-  supervisionAttempts.clear();
   await harness.setup();
   const hash=await bcrypt.hash(password,4);
   await db.run('UPDATE auth_users SET password_hash=?',[hash]);
@@ -71,9 +69,9 @@ describe('owner supervision access',()=>{
   it.each([['https://attacker.example','review.example.test'],[origin,'attacker.example']])('rejects mismatched browser origin %s / %s',async(originHeader,host)=>{
     await request(app).post('/api/auth/supervision-login').set('Origin',originHeader).set('Host',host).send({username:'admin',password}).expect(403);
   });
-  it('bounds repeated password attempts',async()=>{
-    for(let i=0;i<5;i++)await login({username:'admin',password:'wrong'}).expect(401);
-    const limited=await login().expect(429);expect(limited.headers['retry-after']).toBeTruthy();
+  it('still checks credentials after repeated attempts on the supervision login',async()=>{
+    for(let i=0;i<21;i++)await login({username:'admin',password:'wrong'}).expect(401);
+    await login().expect(200);
   });
   it('does not consume trial login budget when console passwords fail',async()=>{
     for(let i=0;i<20;i++)await login({username:'unknown-'+i,password:'wrong'}).expect(401);

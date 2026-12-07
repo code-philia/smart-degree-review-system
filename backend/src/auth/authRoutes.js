@@ -4,7 +4,7 @@ const { parseCookies, requireAuth } = require('./authMiddleware');
 const jaccount = require('./jaccountService');
 const { ADMIN_ROLES, campusOnlyAuth, privateAdminRequest, sessionAllowed } = require('./loginPolicy');
 const { trialUserAllowed, trialLoginRequest, trialAttempts } = require('./trialLoginPolicy');
-const { isSupervisionAccount, supervisionJsonRequest, supervisionAttempts } = require('./supervisionPolicy');
+const { isSupervisionAccount, supervisionJsonRequest } = require('./supervisionPolicy');
 const { normalizeEmail, notificationEmail, fixedNotificationEmail, campusIdentity } = require('../notifications/emailPolicy');
 const { mailConfig } = require('../notifications/mailConfig');
 const { run } = require('../database');
@@ -27,11 +27,6 @@ router.post('/supervision-login', async (req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
   try {
     if (!supervisionJsonRequest(req)) return res.status(403).json({ code: 403, message: '请从本站管理员登录页登录' });
-    const retryAfter = supervisionAttempts.consume(req);
-    if (retryAfter) {
-      res.set('Retry-After', String(retryAfter));
-      return res.status(429).json({ code: 429, message: '尝试次数过多，请稍后再试' });
-    }
     const { username, password } = req.body || {};
     const result = typeof username === 'string' && username.length <= 128
       && typeof password === 'string' && password.length <= 256

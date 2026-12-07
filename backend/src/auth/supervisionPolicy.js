@@ -20,5 +20,4 @@ function supervisionJsonRequest(req) {
   } catch { return false; }
 }
 
-const supervisionAttempts = require('./loginAttemptLimiter').createLoginAttempts();
-module.exports = { SUPERVISION_SESSION_PREFIX, isSupervisionAccount, supervisionSessionAllowed, supervisionJsonRequest, supervisionAttempts };
+module.exports = { SUPERVISION_SESSION_PREFIX, isSupervisionAccount, supervisionSessionAllowed, supervisionJsonRequest };
