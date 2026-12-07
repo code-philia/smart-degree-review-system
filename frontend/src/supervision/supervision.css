@@ -74,6 +74,34 @@
 @media(min-width:821px){.sup-login-story-body{justify-self:center;width:100%;max-width:430px}}
 
 .sup-account{margin-top:auto}
+.sup-login-password {
+  position: relative;
+  margin-bottom: 23px;
+}
+.sup-login .sup-login-password input {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 0;
+  padding-inline-end: 48px;
+}
+.sup-login-password input::-ms-reveal { display: none; }
+.sup-login-password-toggle {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--sup-secondary, #65758d);
+  background: transparent;
+  cursor: pointer;
+}
+.sup-login-password-toggle:hover { background: var(--sup-soft, #f2f5fa); }
+.sup-login-password-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 @media(min-width:821px){.sup-login-story-body{min-height:0;margin:0;align-self:center;transform:translateY(-12px)}.sup-login-story-body>p:not(.sup-eyebrow){line-height:2}.sup-login-story-body h2{margin-bottom:30px}.sup-login-features{margin-top:40px}}
 
 .sup-search{max-width:490px;gap:10px;padding-left:0;min-width:230px}.sup-search select{flex:none;max-width:128px;height:24px;border:0;border-right:1px solid var(--sup-line,#dce5f0);border-radius:0;background:transparent;padding:0 22px 0 12px;font-size:14px}.sup-search>svg{flex-shrink:0;width:16px}.sup-search input{font-size:14px}@media(max-width:820px){.sup-search{max-width:none;flex-basis:100%}.sup-search select{flex:none;max-width:128px}}

@@ -65,6 +65,22 @@ describe('Chinese read-only supervision console',()=>{
     expect(screen.queryByRole('link',{name:'使用 jAccount 登录'})).not.toBeInTheDocument();
     expect(screen.queryByRole('button',{name:/^EN$/})).not.toBeInTheDocument();
   });
+  it('toggles the password visibility without submitting or changing the password', async () => {
+    vi.mocked(authApi.fetchCurrentSession).mockRejectedValue({response:{status:401}});
+    mount('/admin/login');
+    const user = userEvent.setup();
+    const input = await screen.findByLabelText('密码');
+    expect(input).toHaveAttribute('type', 'password');
+    await user.type(input, 'sample-password');
+    await user.click(screen.getByRole('button', {name:'显示密码'}));
+    expect(input).toHaveAttribute('type', 'text');
+    expect(input).toHaveValue('sample-password');
+    expect(screen.getByRole('button', {name:'隐藏密码'})).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(input).toHaveAttribute('type', 'password');
+    expect(input).toHaveValue('sample-password');
+    expect(authApi.loginWithSupervisionAccount).not.toHaveBeenCalled();
+  });
   it('routes the administrator away from the upload workflow',async()=>{
     mount('/paper-upload');expect(await screen.findByRole('heading',{name:'全部报告'})).toBeInTheDocument();
     expect(screen.getByLabelText('当前测试路径')).toHaveTextContent('/admin/reports');
