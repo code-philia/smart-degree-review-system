@@ -214,3 +214,26 @@ def test_two_column_article_keeps_source_headings_and_keywords_without_colon(tmp
     assert assessment['status'] == 'accepted'
     assert assessment['signals']['keywords']
     assert build_paper(path)['nodes'][0]['kind'] == 'Paper'
+
+
+def test_outline_only_document_reports_missing_extractable_text(tmp_path):
+    from scripts.check_paper_document import check_document
+
+    path = tmp_path / 'outlines.pdf'
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.draw_rect(pymupdf.Rect(50, 70, 500, 200), fill=(0, 0, 0))
+        document.save(path)
+    proof = check_document(path)
+    assert proof['status'] == 'rejected'
+    assert proof['stage'] == 'identity'
+    assert proof['compiled'] is False
+    assert proof['reason_code'] == 'pdf_no_extractable_text'
+    assert proof['signals']['text_units'] == 0
+
+
+def test_readable_cover_only_document_keeps_identity_failure(tmp_path):
+    from scripts.check_paper_document import check_document
+
+    proof = check_document(pdf_with_text(tmp_path, '上海交通大学硕士学位论文'))
+    assert proof['reason_code'] == 'paper_identity_unconfirmed'

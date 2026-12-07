@@ -94,7 +94,7 @@ it.each([
   expect(result.summary).toMatchObject({ rule_count: 0, completed_rule_count: 0, error_finding_count: 1 });
 });
 
-it.skipIf(process.platform === 'win32').each(['rejected', 'broken', 'crashed', 'stale', 'identity-only', 'truncated-proof', 'incomplete-proof', 'structure', 'language', 'article', 'compiled-article', 'proposal', 'invalid-proposal'])('blocks all detectors and records one severe document finding when admission is %s', async mode => {
+it.skipIf(process.platform === 'win32').each(['rejected', 'broken', 'crashed', 'stale', 'identity-only', 'truncated-proof', 'incomplete-proof', 'structure', 'language', 'article', 'compiled-article', 'proposal', 'invalid-proposal', 'no-text', 'invalid-no-text'])('blocks all detectors and records one severe document finding when admission is %s', async mode => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'paper-admission-test-'));
   const worker = path.join(directory, 'worker');
   const calls = path.join(directory, 'calls');
@@ -119,6 +119,12 @@ if(args[0].endsWith('check_paper_document.py')) {
  if(['proposal','invalid-proposal'].includes(${JSON.stringify(mode)})) {
   console.log(JSON.stringify({version:'paper-admission/2.0',status:'rejected',stage:'identity',
    compiled:${JSON.stringify(mode)}==='invalid-proposal',reason_code:'thesis_proposal_not_thesis',reason:'明确的开题报告。',
+   sha256:crypto.createHash('sha256').update(fs.readFileSync(args[1])).digest('hex')}));process.exit(0);
+ }
+ if(['no-text','invalid-no-text'].includes(${JSON.stringify(mode)})) {
+  console.log(JSON.stringify({version:'paper-admission/2.0',status:'rejected',stage:'identity',compiled:false,
+   reason_code:'pdf_no_extractable_text',reason:'PDF 没有可提取的文本。',
+   signals:{text_units:${JSON.stringify(mode)}==='no-text'?0:5},
    sha256:crypto.createHash('sha256').update(fs.readFileSync(args[1])).digest('hex')}));process.exit(0);
  }
  if(${JSON.stringify(mode)}==='language') {
@@ -181,7 +187,13 @@ else { console.error('DETECTOR MUST NOT RUN');process.exit(9); }
       expect(checked.result.rule_runs[0].message).toBe('系统只支持学位论文，不支持开题报告检测。');
       expect(snapshots.at(-1).completed_rule_ids).toEqual([]);
     }
-    if (['compiled-article', 'invalid-proposal'].includes(mode)) {
+    if (mode === 'no-text') {
+      expect(checked.result.document_validation.reason_code).toBe('pdf_no_extractable_text');
+      expect(checked.result.rule_runs[0].findings[0].message)
+        .toBe('PDF 没有可提取的文本，请从源文件重新导出可选中、可搜索文字的 PDF 后再上传。');
+      expect(snapshots.at(-1).completed_rule_ids).toEqual([]);
+    }
+    if (['compiled-article', 'invalid-proposal', 'invalid-no-text'].includes(mode)) {
       expect(checked.result.document_validation.reason_code).toBe('validation_unavailable');
     }
     if (mode === 'rejected') expect(checked.result.document_validation.reason_code).toBe('non_paper_identity');
@@ -192,4 +204,18 @@ else { console.error('DETECTOR MUST NOT RUN');process.exit(9); }
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     await fs.rm(directory, { recursive: true, force: true });
   }
+});
+
+
+it('shows the exact re-export instruction once for a PDF with no extractable text', () => {
+  const selected = ['required_section_completeness_check', 'abstract_numeric_consistency_check'];
+  const result = documentRejectionResult({ status: 'rejected', stage: 'identity', compiled: false,
+    reason_code: 'pdf_no_extractable_text', reason: 'PDF 没有可提取的文本。', signals: { text_units: 0 } }, selected);
+  const message = 'PDF 没有可提取的文本，请从源文件重新导出可选中、可搜索文字的 PDF 后再上传。';
+  expect(result.rule_runs).toEqual([expect.objectContaining({
+    rule_id: 'document_type_check', severity: 'error', message,
+    findings: [expect.objectContaining({ finding_id: 'pdf_no_extractable_text', message, suggestion: '' })],
+  })]);
+  expect(result.summary).toMatchObject({ rule_count: 0, completed_rule_count: 0, error_finding_count: 1 });
+  expect(result.document_validation.skipped_rule_ids).toEqual(selected);
 });

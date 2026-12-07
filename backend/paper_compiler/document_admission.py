@@ -171,6 +171,9 @@ def assess_pages(pages):
     signals = {'academic_cover': cover, 'abstract': abstract, 'references': references,
                'keywords': keywords, 'section_count': len(sections),
                'research_heading_count': len(research), 'text_units': units}
+    if not rows:
+        return {'version': VERSION, 'status': 'rejected', 'reason_code': 'pdf_no_extractable_text',
+                'reason': 'PDF 没有可提取的文本。', 'signals': signals}
     if proposal:
         return {'version': VERSION, 'status': 'rejected', 'reason_code': 'thesis_proposal_not_thesis',
                 'reason': '文档首页表明这是学位论文开题报告或开题答辩材料。', 'signals': signals}

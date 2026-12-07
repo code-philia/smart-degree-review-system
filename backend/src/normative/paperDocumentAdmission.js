@@ -8,6 +8,8 @@ const { documentCheckText, documentCheckTitle } = require('../../../shared/paper
 const DOCUMENT_CHECK_ID = 'document_type_check';
 const VERSION = 'paper-admission/2.0';
 const SCRIPT = path.resolve(__dirname, '../../scripts/check_paper_document.py');
+const NO_EXTRACTABLE_TEXT = 'pdf_no_extractable_text';
+const NO_EXTRACTABLE_TEXT_MESSAGE = 'PDF 没有可提取的文本，请从源文件重新导出可选中、可搜索文字的 PDF 后再上传。';
 const THESIS_ONLY_MESSAGES = new Map([
   ['thesis_proposal_not_thesis', '系统只支持学位论文，不支持开题报告检测。'],
   ['research_article_not_thesis', '系统只支持学位论文，不支持会议期刊论文检测。'],
@@ -64,6 +66,9 @@ async function assessPaperDocument(pdfPath, pdfBuffer, { python, signal } = {}) 
       || (result.status === 'accepted' && !hasCompiledStructureProof(result))
       || (THESIS_ONLY_MESSAGES.has(result.reason_code)
         && (result.status !== 'rejected' || result.stage !== 'identity' || result.compiled !== false))
+      || (result.reason_code === NO_EXTRACTABLE_TEXT
+        && (result.status !== 'rejected' || result.stage !== 'identity' || result.compiled !== false
+          || result.signals?.text_units !== 0))
       || (result.reason_code === 'unsupported_thesis_language' && !hasUnsupportedLanguageProof(result))) {
       throw new Error('Invalid document admission proof');
     }
@@ -77,6 +82,7 @@ async function assessPaperDocument(pdfPath, pdfBuffer, { python, signal } = {}) 
 }
 
 function documentRejectionResult(assessment, selectedRuleIds) {
+  const noExtractableText = assessment.reason_code === NO_EXTRACTABLE_TEXT;
   const confirmed = assessment.reason_code === 'non_paper_identity';
   const unsupportedLanguage = assessment.reason_code === 'unsupported_thesis_language';
   const unsupportedDocumentMessage = THESIS_ONLY_MESSAGES.get(assessment.reason_code);
@@ -86,22 +92,23 @@ function documentRejectionResult(assessment, selectedRuleIds) {
     .flatMap(sections => Array.isArray(sections) ? sections : [])
     .filter(section => typeof section === 'string' && section.trim()))]
     .map(section => sectionName(section, assessment.structure?.profile || assessment.profile));
-  const message = documentCheckText(unsupportedDocumentMessage || (unsupportedLanguage ? '该论文不是中文或英文的学位论文' : structureError
+  const message = noExtractableText ? NO_EXTRACTABLE_TEXT_MESSAGE : documentCheckText(unsupportedDocumentMessage || (unsupportedLanguage ? '该论文不是中文或英文的学位论文' : structureError
     ? `${assessment.reason} Paper Model 编译失败，所有论文规则均未检测。`
     : compilationError ? 'Paper Model 编译校验未完成，所有论文规则均未检测。'
     : confirmed
     ? '上传的 PDF 不是论文，不能被 Paper Model 解析编译。所有论文规则均未检测。'
     : '无法确认上传的 PDF 是论文，不能被 Paper Model 解析编译。所有论文规则均未检测。'));
-  const suggestion = documentCheckText(unsupportedLanguage || unsupportedDocumentMessage
+  const suggestion = noExtractableText ? '' : documentCheckText(unsupportedLanguage || unsupportedDocumentMessage
     ? '请上传正文为中文或英文的学位论文 PDF。' : structureError
     ? `请核对并补齐${affectedSections.length ? affectedSections.join('、') : '缺失或不完整的核心章节'}，上传完整、文字可读取的论文 PDF 后重试。`
     : compilationError ? '请确认论文 PDF 完整且文字可读取，然后重试；若仍失败，请联系管理员核查编译过程，联系邮箱：j82279240@gmail.com'
     : '请上传论文正文 PDF；推荐表、申请材料、说明文档等不能作为论文检测。');
   const run = { rule_id: DOCUMENT_CHECK_ID, rule_run_id: 'document_admission', severity: 'error',
     execution_status: 'completed', evidence_mode: 'native', outcome: 'issues_found',
-    message, findings: [{ finding_id: unsupportedLanguage ? 'unsupported_thesis_language' : 'document_not_paper',
+    message, findings: [{
+      finding_id: noExtractableText ? NO_EXTRACTABLE_TEXT : unsupportedLanguage ? 'unsupported_thesis_language' : 'document_not_paper',
       rule_id: DOCUMENT_CHECK_ID,
-      severity: 'error', message: unsupportedLanguage || unsupportedDocumentMessage || structureError
+      severity: 'error', message: noExtractableText || unsupportedLanguage || unsupportedDocumentMessage || structureError
         ? message : message + ' ' + documentCheckText(assessment.reason),
       suggestion }] };
   return { type: 'paper_lint', paper_title: '上传文档的 Paper Model 编译失败',
