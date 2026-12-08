@@ -241,12 +241,21 @@ def extract_bilingual_facts(ir):
         return False
 
     keywords = []
+    bare_keywords = {}
     keyword_locations = {}
     for index, (page, line) in enumerate(flat):
         match = _KEYWORDS.match(text_at(index))
+        bare = False
+        if not match and _BARE_KEYWORD_LABEL.fullmatch(text_at(index)) and index + 1 < len(flat):
+            following_page, following_line = flat[index + 1]
+            if page is following_page and line.get("bbox") and following_line.get("bbox") and not noise(index + 1):
+                # Reuse the inline list requirement, then let the native row loop
+                # collect the terms so wrapped lines retain the usual boundaries.
+                match = _KEYWORDS.match(f"{text_at(index)} {text_at(index + 1)}")
+                bare = bool(match)
         if not match:
             continue
-        parts = [match.group(2)]
+        parts = ["" if bare else match.group(2)]
         previous = line
         previous_page = page.get("page_index")
         joined_fragments = set()
@@ -317,7 +326,10 @@ def extract_bilingual_facts(ir):
         item = {"label": match.group(1), "values": values,
                 "match_values": [item.strip() for item in _SEPARATOR.split(match_combined) if item.strip()],
                 "text": combined}
-        keywords.append(item)
+        if bare:
+            bare_keywords[index] = item
+        else:
+            keywords.append(item)
         keyword_locations[id(item)] = location(index)
 
     if not flat:
@@ -382,12 +394,17 @@ def extract_bilingual_facts(ir):
             first_body = None
             previous_body = None
             matched_keywords = False
+            bare_ending = None
             cursor = end + 1
             while cursor < len(flat):
                 text = text_at(cursor)
                 keyword = _KEYWORDS.match(text)
-                if keyword:
-                    matched_keywords = bool(_CJK.search(keyword.group(1))) == (label == "摘要")
+                bare_keyword = bare_keywords.get(cursor)
+                if keyword or bare_keyword:
+                    keyword_label = keyword.group(1) if keyword else bare_keyword["label"]
+                    matched_keywords = bool(_CJK.search(keyword_label)) == (label == "摘要")
+                    if matched_keywords:
+                        bare_ending = bare_keyword
                     break
                 repeated_heading = heading_end(cursor, source_label)
                 if repeated_heading is not None:
@@ -417,7 +434,7 @@ def extract_bilingual_facts(ir):
                     language_matches = (words >= 6 and words > han * 2) if label == "abstract" else (han >= 8 and han > words * 2)
                     if not matched_keywords or not language_matches:
                         continue
-                candidates.append((matched_keywords, text, first_body))
+                candidates.append((matched_keywords, text, first_body, bare_ending))
         if label == "abstract" and not any(item[0] for item in candidates):
             # The source structure check provides the prose and keyword
             # boundaries for an image-backed English abstract.
@@ -430,21 +447,21 @@ def extract_bilingual_facts(ir):
                         if line.get("bbox") and start <= (page["page_index"], line["bbox"][1]) < end
                         and not noise(index)]
                 if body:
-                    candidates.append((True, "\n".join(text_at(index) for index in body), location(body[0])))
+                    candidates.append((True, "\n".join(text_at(index) for index in body), location(body[0]), None))
         if candidates:
             # A matching keyword terminator corroborates the actual abstract,
             # rather than a title mentioned elsewhere in the front matter.
             selected = next((item for item in candidates if item[0]), candidates[0])
-            return selected[1], selected[2]
+            return selected[1], selected[2], selected[3]
         if not flat:
             abstracts = [_node_text(node, by_id) for node in nodes if node.get("kind") == "Abstract"]
-            return next((text for text in abstracts if text and bool(_CJK.search(text)) == (label == "摘要")), None), None
-        return None, None
+            return next((text for text in abstracts if text and bool(_CJK.search(text)) == (label == "摘要")), None), None, None
+        return None, None, None
 
-    chinese_abstract, chinese_abstract_location = section("摘要")
-    english_abstract, english_abstract_location = section("abstract")
-    chinese_keywords = next((item for item in keywords if _CJK.search(item["label"])), None)
-    english_keywords = next((item for item in keywords if not _CJK.search(item["label"])), None)
+    chinese_abstract, chinese_abstract_location, chinese_bare_keywords = section("摘要")
+    english_abstract, english_abstract_location, english_bare_keywords = section("abstract")
+    chinese_keywords = chinese_bare_keywords or next((item for item in keywords if _CJK.search(item["label"])), None)
+    english_keywords = english_bare_keywords or next((item for item in keywords if not _CJK.search(item["label"])), None)
     return {
         "model_version": ir.get("model_version"),
         "schema_version": ir.get("schema_version"),

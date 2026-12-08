@@ -132,3 +132,43 @@ def test_keyword_like_english_prose_is_not_taken_as_an_unlabelled_list():
     ]))
     assert facts["english_keywords"] is None
     assert facts["english_abstract"].startswith("Keywords are useful")
+
+
+def test_reads_colonless_keyword_heading_and_terms_from_an_abstract_continuation_page():
+    ir = _ir([
+        ("Abstract", [270, 100, 330, 118]),
+        ("We present a practical method for checking documents.", [80, 126, 500, 138]),
+    ])
+    continuation = _ir([
+        ("The resulting checks preserve useful structure.", [80, 110, 500, 122]),
+        ("Key words", [80, 150, 140, 162]),
+        ("document analysis; native text; multilingual", [80, 174, 500, 186]),
+        ("comparison", [80, 196, 140, 208]),
+        ("II", [290, 780, 310, 792]),
+    ])["layout"]["pages"][0]
+    ir["layout"]["pages"].append({**continuation, "page_index": 1})
+    facts = extract_bilingual_facts(ir)
+    assert facts["english_abstract"].endswith("The resulting checks preserve useful structure.")
+    assert facts["english_keywords"]["values"] == ["document analysis", "native text", "multilingual comparison"]
+    assert facts["locations"]["english_keywords"]["page_number"] == 2
+
+
+def test_colonless_keyword_heading_cannot_borrow_values_from_the_main_text():
+    facts = extract_bilingual_facts(_ir([
+        ("Abstract", [270, 100, 330, 118]),
+        ("We present a practical method for checking documents.", [80, 126, 500, 138]),
+        ("1 Introduction", [80, 170, 190, 187]),
+        ("Key words", [80, 215, 140, 227]),
+        ("document analysis; native text; multilingual comparison", [80, 239, 500, 251]),
+    ]))
+    assert facts["english_keywords"] is None
+
+
+def test_colonless_keyword_heading_does_not_consume_following_prose():
+    facts = extract_bilingual_facts(_ir([
+        ("Abstract", [270, 100, 330, 118]),
+        ("We present a practical method for checking documents.", [80, 126, 500, 138]),
+        ("Key words", [80, 150, 140, 162]),
+        ("We use evidence from several sources; illustrative cases follow.", [80, 174, 500, 186]),
+    ]))
+    assert facts["english_keywords"] is None
