@@ -85,3 +85,72 @@ def test_native_outcome_evaluation_includes_measurements_under_child_headings(se
 
     assert bool(numeric.experimental_support(model, 'parent')) == supported
     assert bool(numeric.experimental_support(model, 'child')) == supported
+
+
+@pytest.mark.parametrize(('source', 'values', 'conditions'), [
+    ('对于𝐵> 0、0 ≤𝐴< 𝐵2 的常系数系统，确定最小泛函值。', [], []),
+    ('用双(4-羟基苯基)二硫醚与甲烷-4,4′-二异氰酸酯反应，产率为96%。',
+     [('96', None)], []),
+    ('在3.5 W cm−2 条件下运行55 h，生成速率分别达到99.76 和773.32 µmol cm−2 h−1。',
+     [('55', 'h'), ('99.76', 'μmol/cm²/h'), ('773.32', 'μmol/cm²/h')], [('3.5', 'W/cm²')]),
+    ('在−70 °C 下压缩12 h，测得准确率为97%。', [('97', None)], [('70', None), ('12', None)]),
+    ('投料\n质量比为0.50 时，实测产率为84%。', [('84', None)], [('0.5', None)]),
+    ('5 W cm−2 时，测得产率为98%。', [('98', None)], [('5', 'W/cm²')]),
+    ('275 和365 nm 的净表观量子效率分别约为21.35%和17.82%。',
+     [('21.35', None), ('17.82', None)], [('275', 'nm'), ('365', 'nm')]),
+    ('用365 nm 光激发，测得发射峰为420 nm。', [('420', 'nm')], [('365', 'nm')]),
+    ('相对\n介电常数达到系列样品中的最高值12.09。', [('12.09', None)], []),
+    ('相对介电常数由7.88 升至10.86，介电损耗角正切为0.014。',
+     [('7.88', None), ('10.86', None), ('0.014', None)], []),
+    ('分割Dice 为0.83、强支持子集为0.94。', [('0.83', None), ('0.94', None)], []),
+    ('1 mm/1◦下达标率92.88%，解析轴误差0.90◦。',
+     [('92.88', None), ('0.9', '°')], [('1', None), ('1', '°')]),
+])
+def test_native_quantity_roles_for_pdf_glyphs_and_shared_measurements(source, values, conditions):
+    accepted, _ = numeric.numeric_candidates(source)
+    assert [(x['value'], x.get('unit')) for x in accepted if x.get('role') != 'comparison_condition'] == values
+    assert [(x['value'], x.get('unit')) for x in accepted if x.get('role') == 'comparison_condition'] == conditions
+
+
+@pytest.mark.parametrize('unit', ['mmol cm−2 h−1', 'mmol·cm⁻²·h⁻¹', 'mmol/cm²/h'])
+def test_areal_molar_rate_is_read_consistently_in_full_text(unit):
+    text = f'CO生成速率达到57.89 {unit}'
+    readings = list(numeric._locator_numeric_readings(text, 'mmol/cm²/h'))
+    assert [value for value, _, _ in readings] == ['57.89']
+
+
+@pytest.mark.parametrize(('text', 'supported'), [
+    ('三种界面上的反应自由能增量分别为0.83、0.69和0.64 eV。', True),
+    ('计划将反应自由能变化低于0.80 eV作为设计目标。', False),
+    ('据已有研究，反应自由能变化约为0.80 eV。', False),
+    ('在0.83 eV的能量截断值下构建初始模型。', False),
+])
+def test_provenanced_computational_outcomes_can_support_numeric_verification(text, supported):
+    from test_numeric_historical_comparison import comparison_case
+
+    _, _, model = comparison_case(text)
+    title = '3.4.4 DFT 计算揭示的催化反应机理'
+    model['sections']['exp']['title'] = title
+    model['pages'][8]['lines'][0]['text'] = title
+    assert bool(numeric.experimental_support(model, 'exp')) == supported
+
+
+@pytest.mark.parametrize('spelling', ['◦', '°', 'deg', 'degrees'])
+def test_angle_declaration_units_can_be_bound_to_native_reading(spelling):
+    assert numeric._canonical_result_unit(numeric._NATIVE_RESULT_UNIT.fullmatch(spelling)) == '°'
+    assert numeric._locator_source_unit('轴偏差0.9◦', len('轴偏差0.9')) == '°'
+
+
+@pytest.mark.parametrize(('text', 'supported'), [
+    ('累计滑动距离达到51.89±6.68 mm，显著高于对照组。', True),
+    ('已有研究指出累计滑动距离约为51.89 mm。', False),
+    ('本节介绍测量方法，计划采集样本。', False),
+])
+def test_quantitative_result_comparison_section_can_supply_experiment_evidence(text, supported):
+    from test_numeric_historical_comparison import comparison_case
+
+    _, _, model = comparison_case(text)
+    title = '4.2.2 在体运动学结果与驱动因子对照'
+    model['sections']['exp']['title'] = title
+    model['pages'][8]['lines'][0]['text'] = title
+    assert bool(numeric.experimental_support(model, 'exp')) == supported

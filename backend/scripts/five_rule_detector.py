@@ -1002,6 +1002,13 @@ def _citation_numbers(line: Line, max_ref: int, citation_style: float | None) ->
             continue
         if numbers == [0]:
             before = text[:match.start()]
+            # A reduced marker attached to a math-alphabet variable is a zero
+            # index unless the PDF explicitly links it to a citation.
+            if (ratio is not None and ratio < .82 and before
+                    and '\U0001d400' <= before[-1] <= '\U0001d7cb' and before[-1].isalpha()
+                    and not any(start < match.end() and end > match.start()
+                                for start, end in line.citation_links)):
+                continue
             variable = re.search(r'([A-Za-z_][A-Za-z0-9_]*)$', before)
             if variable and re.search(
                     r'(?<![A-Za-z0-9_])' + re.escape(variable.group(1)) + r'\[[1-9]\d*\]',

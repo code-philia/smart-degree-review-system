@@ -8,12 +8,14 @@ from typing import Any, Awaitable, Callable
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paper_compiler.frontend import build_paper
-from paper_compiler.local_checks import BARE_KEYWORD_SEPARATOR, keyword_row_fragments, keyword_row_text
+from paper_compiler.local_checks import (
+    BARE_KEYWORD_SEPARATOR, KEYWORD_LABEL_COLONS, keyword_row_fragments, keyword_row_text,
+)
 from paper_compiler.structure import english_chapter_prefix
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _KEYWORD_LABEL = r"关键词|关键字|key\s*words?|index\s+terms"
-_KEYWORDS = re.compile(rf"^[ \t]*({_KEYWORD_LABEL})(?:[ \t]*[:：][ \t]*|{BARE_KEYWORD_SEPARATOR})(.*)$", re.I)
+_KEYWORDS = re.compile(rf"^[ \t]*({_KEYWORD_LABEL})(?:[ \t]*[{KEYWORD_LABEL_COLONS}][ \t]*|{BARE_KEYWORD_SEPARATOR})(.*)$", re.I)
 _BARE_KEYWORD_LABEL = re.compile(rf"(?:{_KEYWORD_LABEL})", re.I)
 _KEYWORD_LABEL_FRAGMENT = re.compile(rf"(?:{_KEYWORD_LABEL}|key|index)", re.I)
 _SEPARATOR = re.compile(r"\s*[,，;；、]\s*")

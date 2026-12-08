@@ -92,6 +92,22 @@ def test_abstracts_stop_before_keyword_rows_and_following_sections():
     assert facts["english_abstract"] == "We propose a federated learning method."
 
 
+def test_ratio_glyph_after_keyword_label_keeps_wrapped_terms_outside_the_abstract():
+    facts = extract_bilingual_facts(_ir([
+        ("摘要", [80, 80, 120, 92]),
+        ("本文提出论文检测方法。", [80, 104, 320, 116]),
+        ("关键词∶ 文档；方法；检测", [80, 128, 320, 140]),
+        ("Abstract", [80, 170, 140, 182]),
+        ("We present a document verification method.", [80, 195, 420, 207]),
+        ("Key words∶ documents; methods;", [80, 220, 430, 232]),
+        ("verification", [80, 242, 165, 254]),
+    ]))
+    assert facts["chinese_abstract"] == "本文提出论文检测方法。"
+    assert facts["chinese_keywords"]["values"] == ["文档", "方法", "检测"]
+    assert facts["english_abstract"] == "We present a document verification method."
+    assert facts["english_keywords"]["values"] == ["documents", "methods", "verification"]
+
+
 def test_overprinted_keyword_labels_do_not_enter_the_abstract_and_colon_is_optional():
     facts = extract_bilingual_facts(_ir([
         ("摘要", [80, 80, 120, 92]),

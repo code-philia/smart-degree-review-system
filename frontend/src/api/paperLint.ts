@@ -1,4 +1,5 @@
-import apiClient from './index';
+import type { AxiosResponse } from 'axios';
+import apiClient, { unexpectedApiResponseMessage } from './index';
 import { getLocale } from '../i18n/locale';
 import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 
@@ -214,11 +215,29 @@ export type PaperLintJobResponse = {
   progress?: { completed_rule_ids?: string[]; total_rule_ids?: string[]; rule_runs?: PaperLintRuleRun[] } | null;
 };
 
-export function isPaperLintJobResponse(
-  value: PaperLintRunResponse | PaperLintJobResponse,
-): value is PaperLintJobResponse {
-  return 'job_id' in value;
+const paperLintJobStatuses = new Set(['pending', 'running', 'completed', 'failed', 'cancelled']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+export function isPaperLintJobResponse(value: unknown): value is PaperLintJobResponse {
+  return isRecord(value)
+    && typeof value.job_id === 'string' && value.job_id.trim().length > 0
+    && typeof value.status === 'string' && paperLintJobStatuses.has(value.status);
+}
+
+function isPaperLintRunResponse(value: unknown): value is PaperLintRunResponse {
+  return isRecord(value)
+    && typeof value.id === 'string' && value.id.trim().length > 0
+    && isRecord(value.result) && value.result.type === 'paper_lint' && Array.isArray(value.result.rule_runs);
+}
+
+function readPaperLintJobResponse({ data, status }: AxiosResponse<unknown>): PaperLintJobResponse {
+  if (isPaperLintJobResponse(data)) return data;
+  throw new Error(unexpectedApiResponseMessage(data, status));
+}
+
 export type PaperLintActivity = {
   user_id: string; limited: boolean; busy: boolean; uploading: boolean; source_filename?: string | null;
   active_job: (PaperLintJobResponse & { request_id?: string | null }) | null;
@@ -292,7 +311,7 @@ export async function runReviewPilotPaperLint(
       // Compression is optional. The original File can still be uploaded directly.
     }
   }
-  const response = await apiClient.post<PaperLintRunResponse | PaperLintJobResponse>(
+  const response = await apiClient.post<unknown>(
     '/normative/paper-lint/run',
     body,
     {
@@ -310,17 +329,18 @@ export async function runReviewPilotPaperLint(
       onUploadProgress: (event) => onUploadProgress?.(Math.min(100, Math.round(event.loaded * 100 / (event.total || body.size)))),
     },
   );
-  return response.data;
+  if (isPaperLintJobResponse(response.data) || isPaperLintRunResponse(response.data)) return response.data;
+  throw new Error(unexpectedApiResponseMessage(response.data, response.status));
 }
 
 export async function fetchPaperLintJob(jobId: string): Promise<PaperLintJobResponse> {
-  const response = await apiClient.get<PaperLintJobResponse>(`/normative/paper-lint/jobs/${jobId}`);
-  return response.data;
+  const response = await apiClient.get<unknown>(`/normative/paper-lint/jobs/${jobId}`);
+  return readPaperLintJobResponse(response);
 }
 
 export async function cancelPaperLintJob(jobId: string): Promise<PaperLintJobResponse> {
-  const response = await apiClient.post<PaperLintJobResponse>(`/normative/paper-lint/jobs/${jobId}/cancel`);
-  return response.data;
+  const response = await apiClient.post<unknown>(`/normative/paper-lint/jobs/${jobId}/cancel`);
+  return readPaperLintJobResponse(response);
 }
 
 export async function deletePaperLintReport(reportId: string): Promise<void> {
@@ -382,10 +402,10 @@ export async function fetchPaperLintBuiltInCasePdf(caseId: string): Promise<Blob
 
 
 export async function rerunPaperLintReport(reportId: string, selectedRuleIds: string[], requestId: string): Promise<PaperLintJobResponse> {
-  const response = await apiClient.post<PaperLintJobResponse>(
+  const response = await apiClient.post<unknown>(
     `/normative/paper-lint/reports/${encodeURIComponent(reportId)}/rerun`,
     { selected_rule_ids: selectedRuleIds },
     { headers: { 'X-Paper-Lint-Request-Id': requestId, 'X-Paper-Lint-Notification-Locale': getLocale() }, timeout: 60_000 },
   );
-  return response.data;
+  return readPaperLintJobResponse(response);
 }

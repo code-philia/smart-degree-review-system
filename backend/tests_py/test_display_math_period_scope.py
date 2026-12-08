@@ -45,6 +45,23 @@ def findings(ir):
 
 
 class DisplayMathPeriodScopeTests(unittest.TestCase):
+    def test_terminal_math_glyph_in_a_separate_display_annotation(self):
+        for expression, tail in [('𝑢−→𝑣', '于每个有限阶空间.'), ('2+𝑔/𝑢,', 'S不可行.')]:
+            for font, block, expected in [('NewTXMI', 8, 1), ('SimSun', 8, 2), ('NewTXMI', 9, 2)]:
+                with self.subTest(expression=expression, font=font, block=block):
+                    ir = native_ir([
+                        (expression, [224, 200, 287, 212], 8),
+                        (tail, [301, 199, 377, 212], block),
+                        ('正文确实用了英文句号.', [85, 229, 250, 242], 10),
+                    ])
+                    left, annotation, _ = ir['layout']['pages'][0]['lines']
+                    offset = next(i for i, char in enumerate(expression) if char in '𝑢𝑔')
+                    left['chars'] = [{'text': expression[offset], 'start': offset, 'end': offset + 1,
+                                      'font': 'NewTXMI', 'size': 12, 'bbox': [224, 200, 233, 212]}]
+                    annotation['chars'] = [{'text': '.', 'start': len(tail) - 1, 'end': len(tail),
+                                            'font': font, 'size': 12, 'bbox': [374, 200, 377, 212]}]
+                    self.assertEqual(len(findings(ir)), expected)
+
     def paired_numbered_hypotheses(self, *, tag_block=8, math_font='NewTXMI', subscript_size=8):
         ir = native_ir([
             ('H0 : 没有目标反射回波,', [194, 476, 366, 490], 8),

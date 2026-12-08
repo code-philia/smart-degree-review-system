@@ -18,6 +18,20 @@ def bibliography():
             line(2, '[2] Author. Unused work.', 130)]
 
 
+def test_zero_superscript_on_math_variable_is_an_index_unless_linked_as_a_citation():
+    mathematical_index = '令初始种群为𝑿[0]，并进行更新。'
+    plain_marker = '前人称该方法为X[0]，并进行比较。'
+    rows = [line(1, '第1章 绪论', 50)]
+    for text, y, linked in [(mathematical_index, 100, False), (mathematical_index, 130, True),
+                            (plain_marker, 160, False)]:
+        start = text.index('[')
+        spans = ((0, start, 12), (start, start + 3, 8), (start + 3, len(text), 12))
+        rows.append(Line(1, text, (70, y, 530, y + 12), 600, 800, spans,
+                         ((start + 1, start + 2),) if linked else (), ((start, start + 3),)))
+    result = detect_lines(rows + bibliography(), [22])['22']
+    assert [(f['token'], f['bbox'][1]) for f in result['findings']] == [('0', 130), ('0', 160)]
+
+
 def test_funding_identifiers_do_not_hide_genuine_missing_citations():
     lines = [line(1, '第1章 绪论', 50),
              line(1, '已有研究[1]，另见文献[99]。', 100),

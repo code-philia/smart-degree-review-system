@@ -353,7 +353,8 @@ _NATIVE_RESULTS_HEADING = re.compile(
     re.I,
 )
 _NATIVE_EFFECT_OBSERVATION_HEADING = re.compile(r'(?:\d+(?:\.\d+)*[.、]?\s*)?效\s*果\s*观\s*察')
-_NATIVE_OUTCOME_EVALUATION_HEADING = re.compile(r'[^。；;！？]{0,35}结\s*果\s*评\s*价')
+_NATIVE_OUTCOME_EVALUATION_HEADING = re.compile(
+    r'[^。；;！？]{0,35}结\s*果(?:\s*评\s*价|\s*与[^。；;！？]{1,22}(?:对\s*照|比\s*较))')
 _NATIVE_COST_COMPARISON_HEADING = re.compile(
     r'(?:\d+(?:\.\d+)*[.、]?\s*)?(?:单节点)?库存优化的?效果对比(?:与局限性分析)?'
 )
@@ -443,6 +444,10 @@ _NATIVE_REPORTED_SECTION_METRICS = (
     (re.compile(r'反射率|透射率'),
      re.compile(r'反射率|透射率'),
      re.compile(r'\d+(?:\.\d+)?\s*[%％]')),
+    (re.compile(r'\bDFT\b|密度泛函|第一性原理|density\s+functional|first[- ]principles', re.I),
+     re.compile(r'自由\s*能(?:增量|变化|差)?|(?:活化|反应|吸附)\s*(?:能(?:垒)?|焓)'
+                r'|(?:free[- ]energy|activation energy|adsorption energy|energy barrier)', re.I),
+     re.compile(r'\d+(?:\.\d+)?\s*eV(?![A-Za-z0-9/])')),
 )
 _REPORTED_SECTION_ASSUMPTION = re.compile(r'产品说明书|产品规格|^\s*(?:假设|预计|预期|要求|目标|计划)|(?:须|应当|设计目标)\s*(?:为|达到)', re.I)
 _NATIVE_HISTORICAL_RATE_HEADING = re.compile(
@@ -1304,6 +1309,18 @@ _AREA_MASS_RATE = (
     rf'{_RATE_JOIN}m\s*{_RECIPROCAL_TWO}'
     rf'|\s*/\s*(?P<area_denominator_time>h|min|s)\s*/\s*m(?:²|\s*\^?\s*2))'
 )
+_AREA_SYMBOL = r'(?:cm|m)'
+_AREA_DIVISOR = r'(?:²|\s*\^?\s*2)'
+_AREAL_MOLE_RATE = (
+    rf'(?P<areal_mole>[mμµun]?mol)(?:{_RATE_JOIN}(?P<inverse_area>{_AREA_SYMBOL})\s*{_RECIPROCAL_TWO}'
+    rf'{_RATE_JOIN}(?P<areal_inverse_time>h|min|s)\s*{_RECIPROCAL_ONE}'
+    rf'|\s*[/／]\s*(?P<divisor_area>{_AREA_SYMBOL}){_AREA_DIVISOR}\s*[/／]\s*(?P<areal_divisor_time>h|min|s))'
+)
+_IRRADIANCE = (
+    rf'(?P<irradiance_power>[mkMG]?W)(?:{_RATE_JOIN}(?P<irradiance_inverse_area>{_AREA_SYMBOL})\s*{_RECIPROCAL_TWO}'
+    rf'|\s*[/／]\s*(?P<irradiance_divisor_area>{_AREA_SYMBOL}){_AREA_DIVISOR})'
+)
+_IRRADIANCE_UNITS = {f'{power}/{area}²' for power in ('mW', 'W', 'kW', 'MW', 'GW') for area in ('cm', 'm')}
 _MASS_FLOW = (
     rf'(?P<flow_mass>{_MASS_SYMBOL})(?:\s*[/／]\s*(?P<flow_divisor>h|min|s)'
     rf'|{_RATE_JOIN}(?P<flow_inverse>h|min|s)\s*{_RECIPROCAL_ONE})'
@@ -1342,6 +1359,8 @@ def _authored_mass_flow_result(sentence):
 _REACTION_RATE_UNITS = {
     *(f'{mole}/gcat/{time}' for mole in ('mol', 'mmol', 'μmol', 'nmol') for time in ('h', 'min', 's')),
     *(f'{mass}/{time}/m²' for mass in _MASS_SYMBOLS for time in ('h', 'min', 's')),
+    *(f'{mole}/{area}²/{time}' for mole in ('mol', 'mmol', 'μmol', 'nmol')
+      for area in ('cm', 'm') for time in ('h', 'min', 's')),
 }
 _POWER_UNITS = {'mW', 'W', 'kW', 'MW', 'GW'}
 _ENERGY_PRICE_UNIT = r'(?:元|(?i:yuan|CNY))\s*[/／]\s*(?i:kWh)'
@@ -1351,11 +1370,11 @@ _NATIVE_RESULT_UNIT = re.compile(
     rf'\s*(?:(?P<cubic>mm\s*(?:³|\^\s*(?P<exponent>3)))|g\s*[/／]\s*株|(?P<capacity>{_SPECIFIC_CAPACITY})'
     r'|(?P<heart_rate>(?i:bpm)|次\s*[/／]\s*分钟)|(?P<conductance>[µμ]S)|(?P<decibels_per_mm>dB\s*[/／]\s*mm)|(?P<decibels>dB)'
     r'|(?P<resistivity>[μµu]\s*Ω\s*[·⋅×]\s*cm)'
-    r'|(?P<angle>°)(?!\s*[CF]|\s*[摄华]氏)|(?P<energy_per_atom>eV\s*[/／]\s*[A-Z][a-z]?)|(?P<energy>eV)|(?P<atom_percent>at\.\s*[%％])|(?P<points>分)(?!钟|之)'
+    r'|(?P<angle>[°◦]|(?i:deg(?:ree)?s?)\b)(?!\s*[CF]|\s*[摄华]氏)|(?P<energy_per_atom>eV\s*[/／]\s*[A-Z][a-z]?)|(?P<energy>eV)|(?P<atom_percent>at\.\s*[%％])|(?P<points>分)(?!钟|之)'
     r'|(?P<equipment_count>台)(?!式|风|阶|海|湾|币|词|账|历|面)|(?P<scaled_token_count>(?i:k\s*tokens?))'
     rf'|(?P<arcsecond>″|角\s*秒|(?i:arcsec(?:ond)?s?))|(?P<inverse_minute>{_INVERSE_MINUTE})|(?P<minute>{_MINUTE})'
     rf'|(?P<mass_loading>{_MASS_LOADING})|(?P<catalyst_rate>{_CATALYST_RATE})|(?P<area_mass_rate>{_AREA_MASS_RATE})'
-    rf'|(?P<mass_flow>{_MASS_FLOW})'
+    rf'|(?P<areal_mole_rate>{_AREAL_MOLE_RATE})|(?P<irradiance>{_IRRADIANCE})|(?P<mass_flow>{_MASS_FLOW})'
     rf'|(?P<person_hours>人\s*时)(?!常|间|刻|期|候|分|效|段|代|限)|(?P<hours>小时|(?i:h(?:ours?)?))'
     rf'|(?P<concentration>{_CONCENTRATION})|(?P<short_length>{_SHORT_LENGTH})'
     rf'|(?P<energy_price>{_ENERGY_PRICE_UNIT})'
@@ -1363,7 +1382,7 @@ _NATIVE_RESULT_UNIT = re.compile(
     r'(?![A-Za-z0-9_²³]|\s*[/／])')
 _NATIVE_RESULT_UNITS = {'μΩ·cm', '台', 'k Token', 'mm³', 'g/株', 'mAh/g', 'bpm', 'μS', 'dB', 'dB/mm', '°', 'eV', 'at.%', '分', '″', '人时',
                         'min', 'min⁻¹', 'h', *_SHORT_LENGTH_UNITS, *_CONCENTRATION_UNITS, *_MASS_LOADING_UNITS,
-                        *_POWER_UNITS, *_MONETARY_UNITS, *_REACTION_RATE_UNITS, *_MASS_FLOW_UNITS, 'K'}
+                        *_POWER_UNITS, *_MONETARY_UNITS, *_REACTION_RATE_UNITS, *_IRRADIANCE_UNITS, *_MASS_FLOW_UNITS, 'K'}
 _UNIT_EXPONENT_GROUPS = ('exponent', 'capacity_exponent', 'inverse_minute_exponent', 'loading_exponent')
 _AVERAGE_EQUIPMENT_COUNT = re.compile(
     r'(?:平\s*均(?:\s*值)?|均\s*值)\s*(?:仅(?:为)?|约(?:为)?|大约(?:为)?|为|达到?|约在)?\s*$'
@@ -1669,6 +1688,13 @@ def _canonical_result_unit(match):
         if mass := match['mass_unit']:
             time = match['area_inverse_time'] or match['area_denominator_time']
             return f"{unicodedata.normalize('NFKC', mass).replace('u', 'μ')}/{time}/m²"
+        if mole := match['areal_mole']:
+            area = match['inverse_area'] or match['divisor_area']
+            time = match['areal_inverse_time'] or match['areal_divisor_time']
+            return f"{unicodedata.normalize('NFKC', mole).replace('u', 'μ')}/{area}²/{time}"
+        if power := match['irradiance_power']:
+            area = match['irradiance_inverse_area'] or match['irradiance_divisor_area']
+            return f'{power}/{area}²'
         if mass := match['flow_mass']:
             time = match['flow_inverse'] or match['flow_divisor']
             return f"{unicodedata.normalize('NFKC', mass).replace('u', 'μ')}/{time}"
@@ -1697,7 +1723,7 @@ def _canonical_result_unit(match):
 
 def _native_unit_exponent_spans(text):
     for unit in _NATIVE_RESULT_UNIT.finditer(text):
-        if unit['catalyst_rate'] or unit['area_mass_rate'] or unit['mass_flow']:
+        if any(unit[group] for group in ('catalyst_rate', 'area_mass_rate', 'areal_mole_rate', 'irradiance', 'mass_flow')):
             yield from (digit.span() for digit in _NUMBER.finditer(text, *unit.span()))
         else:
             yield from (unit.span(group) for group in _UNIT_EXPONENT_GROUPS if unit[group] is not None)
@@ -1822,6 +1848,8 @@ _COMPOSITION_UNIT = r'(?:wt|vol)\.?\s*[%％]'
 _COMPOSITION_VALUE = rf'{_NUMBER.pattern}(?:\s*{_COMPOSITION_UNIT})?'
 _COMPOSITION_LEVELS = rf'{_COMPOSITION_VALUE}(?:\s*(?:[、,，]|以及|和|与|及|and\b)\s*{_COMPOSITION_VALUE})*'
 _MATERIAL_COMPOSITION_SETTINGS = (
+    re.compile(rf'投\s*料\s*(?:质\s*量|摩\s*尔)\s*比\s*(?:为|[=＝:：])\s*'
+               rf'(?P<values>{_NUMBER.pattern})\s*(?:时|条件下)'),
     re.compile(rf'(?P<values>{_COMPOSITION_LEVELS})\s*{_COMPOSITION_UNIT}\s*(?:时|条件下)', re.I),
     re.compile(rf'(?:随着|随)[^，；。]{{0,24}}?(?:含量|质量分数|体积分数)\s*(?:由|从)\s*'
                rf'(?P<values>{_COMPOSITION_VALUE}\s*(?:增至|升至|降至|增大到|降低到)\s*'
@@ -1832,6 +1860,9 @@ _MATERIAL_COMPOSITION_SETTINGS = (
 _AGING_STEP = r'(?:预\s*时\s*效|时\s*效|退\s*火|固\s*化|烧\s*结)'
 _AGING_DURATION = rf'{_NUMBER.pattern}\s*(?:小时|h(?:ours?)?(?![A-Za-z0-9_]))'
 _MATERIAL_PROCESS_SETTINGS = (
+    re.compile(rf'(?:在|于)\s*(?P<values>[+−-]?{_NUMBER.pattern}\s*{_CELSIUS}\s*下\s*'
+               rf'(?:压\s*缩|拉\s*伸|浸\s*泡|冷\s*却|保\s*温)\s*{_AGING_DURATION})'
+               r'\s*(?:后\s*|[,，]\s*)(?:测\s*得|实\s*测|测\s*量|测\s*定)', re.I),
     re.compile(rf'(?P<values>(?:{_NUMBER.pattern}\s*{_CELSIUS}\s*[、,，]\s*)?'
                rf'{_AGING_DURATION}(?:\s*(?:[、,，]|以及|和|及|与)\s*{_AGING_DURATION})*)\s*{_AGING_STEP}'),
     re.compile(rf'{_AGING_STEP}\s*(?P<values>{_AGING_DURATION})\s*(?:之)?后'),
@@ -1846,6 +1877,20 @@ _REPORTED_DIMENSIONLESS_FACTOR = re.compile(
     r'(?:损\s*耗\s*因\s*[子数]|阻\s*尼\s*(?:比|系\s*数)|\b(?:loss factor|damping ratio|damping coefficient))'
     r'\s*(?:分别|均)?\s*(?:(?:约(?:为)?|为|达到?|降至|升至|[=＝:：])|(?:is|was|were|of|about|approximately)\b)\s*'
     rf'(?P<values>{_NUMBER.pattern})(?![.\d])', re.I)
+_DIMENSIONLESS_READING = re.compile(
+    r'(?:相\s*对\s*介\s*电\s*常\s*数|介\s*电\s*损\s*耗\s*角\s*正\s*切'
+    r'|(?<![A-Za-z0-9_])(?:relative\s+permittivity|dielectric\s+loss\s+tangent)(?![A-Za-z0-9_]))'
+    r'\s*(?:分别|平均)?\s*(?:由|从|约?为|[=＝:：]|达(?:到)?|[升降]至|(?:is|was|were)\b)'
+    r'\s*(?:[\u3400-\u9fff]{0,18}?[最高低]+值\s*)?'
+    rf'(?P<values>{_NUMBER.pattern}(?:\s*{_FLOW_TRANSITION}\s*{_NUMBER.pattern})?)', re.I
+)
+_DICE_READING = re.compile(
+    r'(?<![A-Za-z0-9_])Dice(?![A-Za-z0-9_])(?:\s*(?:系数|coefficient|score))?'
+    r'\s*(?:分别|平均)?\s*(?:约?为|[=＝:：]|达(?:到)?|(?:is|was|were)\b)\s*'
+    r'(?P<values>(?:0(?:\.\d+)?|1(?:\.0+)?)(?![.\d])'
+    r'(?:\s*、\s*[\u3400-\u9fff]{1,18}(?:约?为|达(?:到)?)\s*(?:0(?:\.\d+)?|1(?:\.0+)?)(?![.\d]))*)',
+    re.I
+)
 _REPORTED_RISK_RATIO = re.compile(
     rf'风险\s*(?:增加|削减|减小|降低|增大)\s*比\s*(?:最[高低大小]\s*)?'
     rf'(?:约?为|[=＝:：]|[（(])\s*(?P<values>{_NUMBER.pattern})(?![\d.])')
@@ -2093,6 +2138,33 @@ _TEMPERATURE_PRESSURE_CONDITION = re.compile(
     rf'(?P<pressure>{_NUMBER.pattern})\s*MPa\s*(?:的?工况|的?条件)?\s*下(?!降|调|调低)')
 
 
+_WAVELENGTH_LIST = rf'{_NUMBER.pattern}(?:\s*(?:nm\s*)?(?:和|与|及|、|,|(?i:and)\b)\s*{_NUMBER.pattern})*'
+_ILLUMINATION_WAVELENGTH = re.compile(
+    rf'(?P<values>{_WAVELENGTH_LIST})\s*nm\s*'
+    r'(?:的?\s*(?:单色光|光照|光激发|激发光)|的\s*(?:净\s*)?(?:表观\s*)?量子效率\s*分别)',
+    re.I
+)
+_ACCURACY_THRESHOLDS = re.compile(
+    rf'(?P<values>{_NUMBER.pattern}\s*(?:mm|cm|m)\s*[/／]\s*{_NUMBER.pattern}\s*[°◦])'
+    r'\s*(?:条件)?下\s*(?:达标率|成功率|满足|达标)'
+)
+
+_FORMULA_VARIABLE = r'[\U0001D400-\U0001D6A5](?:\s*(?:\^\s*)?[²³⁴⁵⁶⁷⁸⁹0-9])?'
+_FORMULA_COMPARISON = re.compile(
+    rf'(?:{_FORMULA_VARIABLE}\s*[<>≤≥=]\s*{_NUMBER.pattern}(?![.\dA-Za-z%])'
+    rf'|{_NUMBER.pattern}\s*[<>≤≥]\s*{_FORMULA_VARIABLE}\s*[<>≤≥]\s*{_FORMULA_VARIABLE})'
+)
+_CHEMICAL_LOCANT = re.compile(
+    r'(?P<values>\d{1,2}(?:[′’\'](?:\d+)?|(?:[,，]\s*\d{1,2}[′’\'])+))'
+    r'[-‐‑]\s*(?=[A-Za-z\u3400-\u9fff])'
+    r'|(?<=[(（])(?P<single>\d{1,2})[-‐‑]\s*(?=(?:羟基|甲基|乙基|苯基|氨基|卤|氟|氯|溴|碘))'
+)
+_OPERATION_READING = re.compile(
+    r'(?:运\s*行时[长间]|运\s*行|持\s*续时间|工作时长|续航(?:时长|时间)?|历时|耗时)'
+    r'\s*(?:(?:了|时长|时间)\s*)?(?:为|达到?|约)?\s*$'
+)
+
+
 def _explicit_protocol_settings(source):
     configurations = {setting.span('number') for context in _PROJECT_CONFIGURATION.finditer(source)
                       if not _CONFIGURATION_OUTCOME.search(context['settings'])
@@ -2106,7 +2178,8 @@ def _explicit_protocol_settings(source):
                         for m in _NUMBER.finditer(source, *marker.span('values'))}
     combined = {m.span(key) for m in _TEMPERATURE_PRESSURE_CONDITION.finditer(source)
                 for key in ('temperature', 'pressure')}
-    return configurations | periods | fixed | process_conditions | layer_conditions | combined
+    measurement_settings = _numeric_field_offsets(source, (_ILLUMINATION_WAVELENGTH, _ACCURACY_THRESHOLDS))
+    return configurations | periods | fixed | process_conditions | layer_conditions | combined | measurement_settings
 
 
 def numeric_candidates(text):
@@ -2158,7 +2231,8 @@ def numeric_candidates(text):
         uncertainty_parts = _numeric_field_offsets(source, (_REPORTING_UNCERTAINTY,))
         reported_values = {number.span() for measurement in reported_statistic.finditer(source)
                            for number in _NUMBER.finditer(source, *measurement.span('values'))}
-        reported_values.update(_numeric_field_offsets(source, (_REPORTED_DIMENSIONLESS_FACTOR, _REPORTED_RISK_RATIO)))
+        reported_values.update(_numeric_field_offsets(
+            source, (_REPORTED_DIMENSIONLESS_FACTOR, _REPORTED_RISK_RATIO, _DIMENSIONLESS_READING, _DICE_READING)))
         range_years = {number.span() for window in year_range.finditer(source)
                        for number in _NUMBER.finditer(source, *window.span())}
         coefficients = _coefficient_tokens(source)
@@ -2224,6 +2298,10 @@ def numeric_candidates(text):
         unit_exponents = set(_native_unit_exponent_spans(source))
         position_ranges = {position.span(group) for position in _RESIDUE_POSITION_RANGE.finditer(source)
                            for group in ('start', 'end')}
+        symbol_offsets = {number.span() for formula in _FORMULA_COMPARISON.finditer(source)
+                          for number in _NUMBER.finditer(source, *formula.span())}
+        for locant in _CHEMICAL_LOCANT.finditer(source):
+            symbol_offsets.update(number.span() for number in _NUMBER.finditer(source, *locant.span()))
         for match in _NUMBER.finditer(source):
             if match.span() in atom_components:
                 continue
@@ -2279,7 +2357,7 @@ def numeric_candidates(text):
                                               or _CORPUS_DURATION_ANNOTATION.match(after[native_unit.end():])))
             if (literal_unit == 'h' and not observed_duration_context and match.span() not in completion_durations
                     and not collected_corpus_duration
-                    and not re.search(r'(?:运行时[长间]|持续时间|工作时长|续航(?:时长|时间)?|历时|耗时)\s*(?:为|达到?|约)?\s*$', before)):
+                    and not _OPERATION_READING.search(before)):
                 native_unit = None
                 literal_unit = None
             labeled_assignment = (
@@ -2334,6 +2412,8 @@ def numeric_candidates(text):
             elif (re.search(r'(?:^|[：:；;，,\n])\s*$', before)
                   and re.match(r'\s*[）)](?!\s*\d)', after)):
                 reason = 'citation_or_list_index'
+            elif match.span() in symbol_offsets:
+                reason = 'symbolic_expression_or_chemical_identifier'
             elif (match.span() in vickers_loads or match.span() in unit_exponents or match.span() in position_ranges
                   or match.span() in electron_indices
                   or validation_roles.get(match.span()) == 'identifier'
@@ -2349,14 +2429,14 @@ def numeric_candidates(text):
             elif literal_unit in {'Å', 'pm'} and _BARE_MODEL_OUTPUT.search(before):
                 reason = 'no_measurable_result_context'
             elif (native_unit and not labeled_assignment and not (literal_unit == 'nm' and scientific_unit)
-                  and re.search(r'[@/_=<>^+*]\s*$', before)):
+                  and match.span() not in protocol_settings and re.search(r'[@/_=<>^+*]\s*$', before)):
                 reason = 'identifier_or_metric_index'
             elif (match.group() == '2' and re.search(r'(?<![A-Za-z0-9_])R\s*(?:\^\s*)?$',
                     unicodedata.normalize('NFKC', before), re.I)):
                 reason = 'identifier_or_metric_index'
             elif (match.span() not in coefficients and match.span() not in atomic_percent_parts
                     and not (negative_measure or interval_endpoint or measured_statistic
-                             or match.span() in preparation_settings)
+                             or match.span() in preparation_settings or match.span() in protocol_settings)
                     and (re.search(r'[A-Za-z@/_-]$', before) or re.match(r'\s*/\s*\d', after)
                   or (re.search(r'[A-Za-z]\s+$', before) and re.match(r'\s*-\s*\d+[A-Za-z]', after)))):
                 reason = 'identifier_or_metric_index'
@@ -2402,7 +2482,11 @@ def numeric_candidates(text):
                     row.update(role='comparison_condition', condition_kind='rating_measurement_context')
                 elif match.span() in design_counts:
                     row.update(role='comparison_condition', condition_kind='experimental_design_count')
-                elif match.span() in protocol_settings:
+                elif (match.span() in protocol_settings
+                      or (literal_unit in _IRRADIANCE_UNITS
+                          and (re.match(r'\s*(?:时|条件下|工况下)', after[native_unit.end():])
+                               or (re.search(r'(?:在|以|于)\s*$', before) and re.match(
+                                   r'[^。！？；;，,]{1,36}(?:条件下|工况下)', after[native_unit.end():]))))):
                     row.update(role='comparison_condition', condition_kind='explicit_protocol_setting')
                 elif match.span() in preparation_settings:
                     row.update(role='comparison_condition', condition_kind='sample_preparation')

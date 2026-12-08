@@ -26,21 +26,22 @@ _ZH_PERIOD = re.compile(r'(?<=[\u4e00-\u9fff])\s*(\.)(?!\s*\.)(?=[\u4e00-\u9fff\
 _CONTENTS_PAGE_NUMBER = r'(?:\d{1,4}|[ivxlcdm]{1,8})\s*$'
 _CONTENTS_DOTTED_ENTRY = re.compile(r'(?:(?:[.．]\s*){3,}|…+|·{3,})\s*' + _CONTENTS_PAGE_NUMBER, re.I)
 _CONTENTS_SINGLE_DOT = re.compile(r'(?<![.．…·])\.(?=[ \t]+' + _CONTENTS_PAGE_NUMBER + ')', re.I)
+KEYWORD_LABEL_COLONS = ":：∶"
 BARE_KEYWORD_SEPARATOR = (r'[ \t]+(?=[^,，;；、.!?。！？\r\n]*[,，;；、][ \t]*[^\s,，;；、])'
                           r'(?=[^.!?。！？\r\n]*(?:$|[\r\n]))')
 _BARE_KEYWORD_MARKER = rf'(?:^|(?<=[\r\n]))[ \t]*(?:关键词|关键字|key[ \t]*words?\b|index[ \t]+terms\b){BARE_KEYWORD_SEPARATOR}'
 _KEYWORD_MARKER = re.compile(
-    r'(?:(?:关键词|关键字)\s*[:：]|(?:^|(?<=[\r\n]))[ \t]*(?:key\s*words?|index\s+terms)\b'
-    r'(?:\s*[:：—–]|[ \t]+-[ \t]+|[ \t]*-[ \t]*(?=[\r\n])|[ \t]*[\r\n])|'
+    rf'(?:(?:关键词|关键字)\s*[{KEYWORD_LABEL_COLONS}]|(?:^|(?<=[\r\n]))[ \t]*(?:key\s*words?|index\s+terms)\b'
+    rf'(?:\s*[{KEYWORD_LABEL_COLONS}—–]|[ \t]+-[ \t]+|[ \t]*-[ \t]*(?=[\r\n])|[ \t]*[\r\n])|'
     + _BARE_KEYWORD_MARKER + r')[ \t]*', re.I)
 _KEYWORD_LABEL = re.compile(_KEYWORD_MARKER.pattern + r'(.*)', re.I | re.S)
-_EN_KEYWORD_HEADING = re.compile(r'^\s*(?:key\s*words?|index\s+terms)\b\s*[:：—–-]?\s*$', re.I)
+_EN_KEYWORD_HEADING = re.compile(rf'^\s*(?:key\s*words?|index\s+terms)\b\s*[{KEYWORD_LABEL_COLONS}—–-]?\s*$', re.I)
 _EN_KEYWORD_START = re.compile(r'^\s*(?:key\s*words?|index\s+terms)\b', re.I)
 _TERM_SPLIT = re.compile(r'[；;，,、]')
 _FRONT_TEXT = {'摘要', '中文摘要', 'abstract', '目录', '目次', 'contents', 'tableofcontents'}
 _ABSTRACT_HEADING = {'摘要', '中文摘要', '英文摘要', 'abstract'}
 _ABSTRACT_KEYWORDS = re.compile(
-    r'^(?:关键词|关键字|key\s*words?|index\s+terms)(?:\s*[:：]|\s*$)|' + _BARE_KEYWORD_MARKER, re.I)
+    rf'^(?:关键词|关键字|key\s*words?|index\s+terms)(?:\s*[{KEYWORD_LABEL_COLONS}]|\s*$)|' + _BARE_KEYWORD_MARKER, re.I)
 _ABSTRACT_END_HEADING = {'目录', '目次', 'contents', 'tableofcontents', '插图', '插图目录',
                          '表格', '表格目录', '图表目录', '算法', '算法目录', '符号对照表',
                          'listoffigures', 'listoftables', 'ccsconcepts', 'acmreferenceformat',
@@ -698,6 +699,37 @@ def _split_brace_case_terminal(box, block, lines, width, braces, equation_number
 
 _HYPOTHESIS_BRANCH = re.compile(r'^\s*[H𝐻](?P<index>[01])\s*[:：]\s*[\u3400-\u9fff]+\s*[,\.]\s*$')
 _MATH_PUNCTUATION_FONT = re.compile(r'math|newtxmi', re.I)
+_DISPLAY_ANNOTATION_OPERATOR = re.compile(r'[=≠≡∼≈≤≥∈∉→←⇒+−×÷∑∫]')
+
+
+def _native_display_annotation_period(source, offset, page):
+    """Verify a terminal math glyph attached to a separate, aligned formula fragment."""
+    block = source.get('block_id')
+    if block is None or offset != len(source['text'].rstrip()) - 1:
+        return False
+    terminal = next((char for char in source.get('chars', []) if char['start'] == offset), None)
+    if (terminal is None or terminal['text'] != '.' or not terminal['size']
+            or not _MATH_PUNCTUATION_FONT.search(terminal.get('font') or '')):
+        return False
+
+    width = page['width']
+    size = terminal['size']
+    left, _, _, _ = source['bbox']
+    _, top, right, bottom = terminal['bbox']
+    for line in page['lines']:
+        start, _, end, _ = line['bbox']
+        if (line.get('block_id') != block or not size * .4 <= left - end <= size * 3
+                or right - start > width * .55 or abs((start + right) / 2 - width / 2) > width * .08
+                or re.search(r'[\u3400-\u9fff]', line['text'])
+                or not _DISPLAY_ANNOTATION_OPERATOR.search(line['text'])):
+            continue
+        # Equal font and glyph height place the expression and dot on one baseline.
+        if any(char['font'] == terminal['font'] and char['text'].isalpha()
+               and abs(char['size'] - size) <= size * .05
+               and abs(char['bbox'][1] - top) <= size * .18 and abs(char['bbox'][3] - bottom) <= size * .18
+               for char in line.get('chars', [])):
+            return True
+    return False
 
 
 def _numbered_hypothesis_period(source, offset, page, equation_number):
@@ -781,6 +813,9 @@ def _display_math_periods(ir):
         case_braces = tuple(_native_case_braces(pages[page]))
         for box, text, node_id, dot, block in lines:
             if (not text.endswith('.') or re.search(r'[。！？!?]|\.(?!\d)', text[:-1])):
+                continue
+            if _native_display_annotation_period(*source_offsets[node_id, dot], pages[page]):
+                result.add((node_id, dot))
                 continue
             # Ascents differ across native CJK/math fonts. Require actual
             # vertical intersection, not an expanded neighboring-line window.
