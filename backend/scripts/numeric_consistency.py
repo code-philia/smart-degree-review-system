@@ -2069,7 +2069,7 @@ _EXACT_DIASTEREOMERIC_RATIO = re.compile(
     r'(?<![A-Za-z0-9@._/／:：])\d+(?:[.．]\d+)?\s*[:：]\s*[1-9]\d*(?:[.．]\d+)?(?![\d_:/／:：]|[.．]\d)')
 _DIASTEREOMERIC_METRIC = r'(?:非\s*对\s*映\s*(?:选\s*择\s*性|体\s*(?:比\s*例|比))|(?i:d\.?\s*r\.?(?![A-Za-z])))'
 _DIASTEREOMERIC_PREFIX = re.compile(
-    rf'{_DIASTEREOMERIC_METRIC}\s*(?:值\s*)?(?:[为达:：=＝]|约为|达到|大于|小于|高于|低于|超过|不低于|不高于)?\s*[>＞<＜≥≤]?\s*$')
+    rf'{_DIASTEREOMERIC_METRIC}\s*(?:值\s*)?(?:[为达:：=＝]|约为|达到|大于|小于|高于|低于|超过|不大于|不小于|不低于|不高于|不超过)?\s*[>＞<＜≥≤]?\s*$')
 _DIASTEREOMERIC_SUFFIX = re.compile(rf'\s*(?:的\s*)?{_DIASTEREOMERIC_METRIC}')
 
 
@@ -5172,6 +5172,12 @@ def retrieve_candidates(declarations, mappings, model, top_k=6):
             candidates.append({**block, 'candidate_id': d['id'] + ':r' + str(recall_index),
                                'declaration_id': d['id'], 'retrieval_rank': recall_index})
             selected_ids.append(block['block_id'])
+        ratio_sources, _ = _native_diastereomeric_sources(d, mapping, model)
+        for ratio_index, (block, quote) in enumerate(ratio_sources, 1):
+            if block['block_id'] not in selected_ids:
+                candidates.append({**block, 'text': quote, 'candidate_id': d['id'] + ':dr' + str(ratio_index),
+                                   'declaration_id': d['id'], 'is_primary': True, 'retrieval_rank': ratio_index})
+                selected_ids.append(block['block_id'])
         traces.append({'declaration_id': d['id'], 'scope': experiment_ids, 'fallback': fallback,
                        **({'aggregate_measurement_scope': aggregate_scope} if aggregate_scope else {}),
                        **({'miller_index_target': miller_index} if miller_index else {}),
@@ -5606,6 +5612,120 @@ def _native_reaction_maximum_proof(row, mapping, model):
     return ('consistent', evidence, f'本章小结明确报告该指标最高为{label}，实验正文另有对应的实测数值。')
 
 
+_DIASTEREOMERIC_STRICT_LOWER_BOUND = re.compile(
+    r'(?:[>＞](?![=＝])|(?<!不)(?:大于|高于|超过)|(?<!no )(?<!not )\b(?:greater|more)\s+than)\s*$', re.I)
+_DIASTEREOMERIC_OTHER_BOUND = re.compile(r'(?:[<>＜＞≤≥]=?|至少|至多|不大于|不小于|不高于|不低于|小于|低于|不超过)\s*$')
+_ADJUSTED_REACTION_CONDITIONS = re.compile(
+    r'(?:改变|更改|调整|更换|改用)\s*(?:了|的)?\s*(?:反应|实验)?\s*条件'
+    r'|在[^。；;]{0,70}(?:改用|更换|并\s*加\s*入)[^。；;]{0,35}条件下'
+    r'|\b(?:under|with)\s+(?:(?:the|an?)\s+)?(?:modified|adjusted|altered|different)\s+(?:reaction\s+)?conditions?\b', re.I)
+_ALL_REACTION_CONDITIONS = re.compile(
+    r'(?:所有|全部|各类)\s*(?:产物|底物|反应条件)|(?:均|都)\s*(?:大于|高于|超过)'
+    r'|\ball\s+(?:products|substrates|conditions)\b', re.I)
+_REACTION_CONDITIONS_LABEL = re.compile(r'反应条件|实验条件|(?<![A-Za-z])(?:[a-z]\s*)?reaction\s+conditions\b', re.I)
+_THESIS_SUMMARY_TITLE = re.compile(r'全文(?:总结|小结|结论)|\b(?:overall|general)\s+(?:summary|conclusions?)\b', re.I)
+
+
+def _diastereomeric_bound_readings(source):
+    for sentence in re.split(r'[。；;！？]', source):
+        if _HYPOTHETICAL_RESULT.match(sentence.lstrip()) or _BACKGROUND_ATTRIBUTION.search(sentence):
+            continue
+        for token in _proportional_result_tokens(sentence):
+            if token.get('unit') != 'dr':
+                continue
+            prefix = ' '.join(sentence[:token['start']].split())
+            bounded_below = bool(_DIASTEREOMERIC_STRICT_LOWER_BOUND.search(prefix))
+            bounded = bounded_below or bool(_DIASTEREOMERIC_OTHER_BOUND.search(prefix))
+            yield token['value'], bounded_below, bounded, sentence.strip()
+
+
+def _compare_diastereomeric_ratios(measurement, threshold):
+    first, second = map(Decimal, measurement.split(':'))
+    third, fourth = map(Decimal, threshold.split(':'))
+    return first * fourth - second * third
+
+
+def _native_diastereomeric_table_counterevidence(model, scoped, target):
+    from numeric_statistical_evidence import _cell, _header_count, _headers, _safe_table
+
+    sections = {block['section_id'] for block in scoped}
+    for table in model.get('tables') or []:
+        if table.get('section_id') not in sections or not _safe_table(table):
+            continue
+        for column, header in enumerate(_headers(table)):
+            if not (re.search(r'\bdiastereomeric\s+ratio\b', header, re.I) or re.search(_DIASTEREOMERIC_METRIC, header)):
+                continue
+            for index in range(_header_count(table), len(table['matrix'])):
+                native = (_cell(table, index, column) or '').strip()
+                printed = re.sub(r'^(?:[<＜][=＝]?|≤)\s*', '', native)
+                if (_EXACT_DIASTEREOMERIC_RATIO.fullmatch(printed)
+                        and _compare_diastereomeric_ratios(_proportion_value(printed), target) <= 0):
+                    return True
+    return False
+
+
+def _native_diastereomeric_sources(declaration, mapping, model):
+    method = lexical(declaration.get('method') or '')
+    if (not method or declaration.get('comparison') not in {'greater', 'greater_than', 'greater than', '>'}
+            or any(declaration.get(field) for field in ('condition', 'dataset', 'baseline'))
+            or _ALL_REACTION_CONDITIONS.search(declaration.get('source_context') or declaration['text'])):
+        return [], False
+    values = numeric_declaration_values(declaration)
+    if len(values) != 1:
+        return [], False
+    target, = values
+    if not any(value == target and greater for value, greater, _, _ in _diastereomeric_bound_readings(declaration['text'])):
+        return [], False
+    chapter = mapping['chapter_id']
+    scoped, chapter_summary, thesis_summary = [], [], []
+    for block in model['blocks']:
+        if not _native_result_paragraph(block):
+            continue
+        sid = block['section_id']
+        section = model['sections'][sid]
+        if not _has_native_heading(model, section):
+            continue
+        if (any(sid == item or descendant(model, sid, item) for item in mapping['experiment_section_ids'])
+                and _within_native_results(model, sid, include_section=True)):
+            scoped.append(block)
+            continue
+        title = section['title'].strip()
+        if not _LOCATOR_RECAP_SECTION.search(title) or not _contains_named_method(block, method):
+            continue
+        in_chapter = descendant(model, sid, chapter)
+        if not in_chapter and not _THESIS_SUMMARY_TITLE.search(title):
+            continue
+        summary = chapter_summary if in_chapter else thesis_summary
+        for value, greater, _, sentence in _diastereomeric_bound_readings(block['text']):
+            if value == target and greater and _contains_named_method({**block, 'text': sentence}, method):
+                summary.append((block, sentence))
+                break
+    if not chapter_summary:
+        return [], False
+    conditions = [block for block in scoped if _REACTION_CONDITIONS_LABEL.search(block['text'])
+                  and _contains_named_method(block, method)]
+    observations, conflicts = [], []
+    for block in scoped:
+        for value, greater, bounded, sentence in _diastereomeric_bound_readings(block['text']):
+            different = _ADJUSTED_REACTION_CONDITIONS.search(sentence)
+            delta = _compare_diastereomeric_ratios(value, target)
+            if not different and ((not bounded and delta <= 0) or (bounded and not greater and delta <= 0)):
+                conflicts.append((block, sentence))
+            if different or (bounded and not greater) or (delta < 0 or delta == 0 and not greater):
+                continue
+            setup = next((item for item in conditions if item['section_id'] == block['section_id']
+                          and abs(item['page'] - block['page']) <= 2), None)
+            if _contains_named_method({**block, 'text': sentence}, method) or setup:
+                observations.append((block, sentence, setup))
+    if not observations:
+        return [], False
+    measured, quote, setup = observations[0]
+    witnesses = [(measured, quote), *chapter_summary[:1], *thesis_summary[:1]]
+    if setup and setup is not measured:
+        witnesses.append((setup, setup['text']))
+    return [*witnesses, *conflicts[:1]], not conflicts and not _native_diastereomeric_table_counterevidence(model, scoped, target)
+
+
 def conservative_evidence_guard(results, *, model=None, mappings=None, context=None):
     """Apply source-backed tolerance and statistical checks."""
     from numeric_statistical_evidence import conservative_guard
@@ -5618,6 +5738,19 @@ def conservative_evidence_guard(results, *, model=None, mappings=None, context=N
             if row['declaration_id'] in proven:
                 continue
             mapping = by_id.get(row['declaration_id'], {})
+            sources, verified = (_native_diastereomeric_sources(row['declaration'], mapping, model)
+                                 if mapping and row['status'] == 'inconclusive' else ([], False))
+            if verified:
+                evidence = [{**{key: block[key] for key in ('block_id', 'page', 'section_id', 'source_node_id', 'provenance')},
+                             'candidate_id': f'{row["declaration_id"]}:native-dr:{index}', 'quote': quote,
+                             'quote_origin': 'program_native_diastereomeric_bound'}
+                            for index, (block, quote) in enumerate(sources, 1)]
+                row.update(model_status=row['status'], model_reason=row['reason'], status='consistent', evidence=evidence,
+                           reason='正文实验和本章小结均报告了该催化方法在相应条件下的非对映选择性。',
+                           suggestion='', evidence_quote='\n'.join(item['quote'] for item in evidence),
+                           evidence_page=evidence[0]['page'])
+                proven.add(row['declaration_id'])
+                continue
             reaction = (_native_reaction_maximum_proof(row, mapping, model)
                         if row['status'] in {'consistent', 'inconclusive', 'inconsistent'} else None)
             if reaction:

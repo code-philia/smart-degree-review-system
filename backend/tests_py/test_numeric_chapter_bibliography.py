@@ -212,3 +212,58 @@ def test_reaction_maximum_uses_chapter_summary_and_separate_native_results(
 
     assert result['status'] == status
     assert {e['page'] for e in result['evidence']} == pages
+
+
+@pytest.mark.parametrize(('reported_lower', 'body_method', 'table_ratio', 'expected'), [
+    ('在改变反应条件后，产物B的非对映选择性为4:1。', 'Ir-X', '', 'consistent'),
+    ('在相同反应条件下，产物B的非对映选择性为4:1。', 'Ir-X', '', 'inconclusive'),
+    ('在改变反应条件后，产物B的非对映选择性为4:1。', 'Ir-Y', '', 'inconclusive'),
+    ('在改变反应条件后，产物B的非对映选择性为4:1。', 'Ir-X', '5:1', 'inconclusive'),
+    ('在改变反应条件后，产物B的非对映选择性为4:1。', 'Ir-X', '<=20:1', 'inconclusive'),
+    ('在相同条件下，产物B的非对映选择性不大于20:1。', 'Ir-X', '', 'inconclusive'),
+])
+def test_native_diastereomeric_threshold_uses_method_and_changes_in_setup(
+        monkeypatch, reported_lower, body_method, table_ratio, expected):
+    outline = [
+        (1, '第三章 反应研究', 4), (2, '3.2 结果与讨论', 4),
+        (3, '3.2.1 底物拓展', 4), (2, '3.3 本章小结', 9),
+        (1, '第四章 全文总结', 11),
+    ]
+    rows = [
+        row(4, '第三章 反应研究'), row(4, '3.2 结果与讨论', y=190), row(4, '3.2.1 底物拓展', y=240),
+        row(5, '标准反应的产物A非对映选择性大于20:1。' + reported_lower, y=180, size=12, font='SimSun'),
+        row(6, f'aReaction conditions: {body_method}.', y=180, size=12, font='SimSun'),
+        row(9, '3.3 本章小结'),
+        row(9, '使用Ir-X时，产物的非对映选择性大于20:1。', y=180, size=12, font='SimSun'),
+        row(11, '第四章 全文总结'),
+        row(11, 'Ir-X制得相应产品，非对映选择性大于20:1。', y=180, size=12, font='SimSun'),
+    ]
+    model = navigation_model(attach_navigation('unused.pdf', native_ir(monkeypatch, rows, outline)))
+    for block in model['blocks']:
+        for provenance in block['provenance']:
+            provenance.update(kind='source', source_id='pdf')
+    sections = {s['title']: s['section_id'] for s in model['sections'].values()}
+    declaration = {'id': 'd1', 'metric': '非对映选择性', 'unit': 'dr', 'number': '20:1',
+                   'method': 'Ir-X', 'comparison': 'greater', 'condition': '', 'text': '非对映选择性大于20:1'}
+    mapping = {'declaration_id': 'd1', 'chapter_id': sections['第三章 反应研究'],
+               'experiment_section_ids': [sections['3.2.1 底物拓展']]}
+    result = {'declaration_id': 'd1', 'status': 'inconclusive', 'reason': '未定位匹配催化剂。', 'suggestion': '',
+              'evidence': [], 'declaration': declaration}
+
+    if table_ratio:
+        headers = ['Catalyst', 'Diastereomeric ratio']
+        model['tables'] = [{
+            'table_id': 'p5-t1', 'section_id': sections['3.2.1 底物拓展'], 'page': 5,
+            'native_cells_grounded': True, 'row_count': 2, 'column_count': 2, 'reliability': 'reliable',
+            'bbox': [25, 75, 150, 200],
+            'matrix': [headers, ['Ir-X', table_ratio]], 'column_headers': headers,
+        }]
+
+    candidates, _ = numeric.retrieve_candidates([declaration], [mapping], model)
+    numeric.conservative_evidence_guard([result], model=model, mappings=[mapping])
+
+    selected_summaries = {c['page'] for c in candidates if c['is_primary'] and c['page'] in {9, 11}}
+    assert selected_summaries == ({9, 11} if body_method == 'Ir-X' else set())
+    assert result['status'] == expected
+    if expected == 'consistent':
+        assert {e['page'] for e in result['evidence']} == {5, 6, 9, 11}
