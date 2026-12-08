@@ -313,7 +313,8 @@ def _split_intro_title(page, position, normal):
         if (.9 * size <= other_size <= 1.1 * size
                 and abs(box[1] - other[1]) <= max(3, size * .3)
                 and 0 <= other[0] - box[2] <= size * 2.2
-                and source_structure._INTRO.fullmatch(re.sub(r'\s+', '', title['text']))
+                and (source_structure._INTRO.fullmatch(re.sub(r'\s+', '', title['text']))
+                     or source_structure.is_numbered_preface_heading(label['text'] + ' ' + title['text']))
                 and not _contents_page(page)):
             return title
     return None

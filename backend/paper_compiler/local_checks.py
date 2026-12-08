@@ -12,7 +12,7 @@ _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'
     r'(?:作者简介及)?(?:攻读(?:硕士|博士)?(?:学位)?期间|作者在学期间)'
-    r'(?:(?:已|所)?发表(?:的|或录用的)?(?:学术)?论文(?:[和与及]科研成果)?(?:目录|清单)?|'
+    r'(?:(?:已发表[和与及]待发表的|(?:已|所)?发表(?:的|或录用的)?)(?:学术)?论文(?:[和与及]科研成果)?(?:目录|清单)?|'
     r'(?:学术)?论文[和与及]科研成果(?:目录|清单)?|(?:取得的|的)?(?:研究|科研|学术)成果(?:目录|清单)?)|'
     r'listofpapers|publications?list|'
     r'(?:listof)?(?:(?:academic|research)?publications(?:and(?:research)?achievements)?|(?:research)?achievements))$', re.I)
@@ -38,6 +38,7 @@ _KEYWORD_LABEL = re.compile(_KEYWORD_MARKER.pattern + r'(.*)', re.I | re.S)
 _EN_KEYWORD_HEADING = re.compile(rf'^\s*(?:key\s*words?|index\s+terms)\b\s*[{KEYWORD_LABEL_COLONS}—–-]?\s*$', re.I)
 _EN_KEYWORD_START = re.compile(r'^\s*(?:key\s*words?|index\s+terms)\b', re.I)
 _TERM_SPLIT = re.compile(r'[；;，,、]')
+_ENGLISH_SEMICOLON_TERM_SPLIT = re.compile(r'[；;，、]|(?<!\w),|,(?!\w)')
 _FRONT_TEXT = {'摘要', '中文摘要', 'abstract', '目录', '目次', 'contents', 'tableofcontents'}
 _ABSTRACT_HEADING = {'摘要', '中文摘要', '英文摘要', 'abstract'}
 _ABSTRACT_KEYWORDS = re.compile(
@@ -880,6 +881,15 @@ def _display_math_periods(ir):
     return result
 
 
+def split_keyword_values(text: str, *, english: bool) -> list[str]:
+    separator = _TERM_SPLIT
+    # In English semicolon lists, a comma inside a compact expression can
+    # belong to the term. Spaced commas still separate mixed lists.
+    if english and re.search(r'[;；]', text.strip(' \t;；')):
+        separator = _ENGLISH_SEMICOLON_TERM_SPLIT
+    return [value.strip() for value in separator.split(text) if value.strip()]
+
+
 def _keyword_terms(text):
     """Join wrapped continuations then split on keyword delimiters."""
     m = _KEYWORD_MARKER.search(text or '')
@@ -887,8 +897,9 @@ def _keyword_terms(text):
         return None
     following = _KEYWORD_MARKER.search(text, m.end())
     content = text[m.end():following.start() if following else len(text)]
-    merged = re.sub(r'[\r\n]+', ' ' if _EN_KEYWORD_START.match(m.group(0).lstrip()) else '', content)
-    return [t for t in (x.strip(' \t。.；;，,、:：') for x in _TERM_SPLIT.split(merged)) if t]
+    english = bool(_EN_KEYWORD_START.match(m.group(0).lstrip()))
+    merged = re.sub(r'[\r\n]+', ' ' if english else '', content)
+    return [t for t in (x.strip(' \t。.；;，,、:：') for x in split_keyword_values(merged, english=english)) if t]
 
 
 def _english_keyword_block(text):

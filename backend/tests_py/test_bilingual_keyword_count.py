@@ -90,6 +90,11 @@ def test_multiword_english_terms_are_not_split_on_spaces(tmp_path):
     assert len(found)==1 and found[0]['message']==MESSAGE.format('英文',2)
 
 
+def test_compact_scientific_comma_does_not_increase_english_keyword_count(tmp_path):
+    found = findings(paper(tmp_path, english=('Keywords: chiral compounds; P,N ligands',)))
+    assert [item['message'] for item in found] == [MESSAGE.format('英文', 2)]
+
+
 def test_keyword_level_prose_is_not_a_keyword_label(tmp_path):
     from paper_compiler.local_checks import _keyword_terms
     assert _keyword_terms('It introduces a benchmark with domain instructions and\nkeyword-level annotations, prompting, decoding, evaluation.') is None

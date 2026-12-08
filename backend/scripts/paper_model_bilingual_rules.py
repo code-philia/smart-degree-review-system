@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paper_compiler.frontend import build_paper
 from paper_compiler.local_checks import (
-    BARE_KEYWORD_SEPARATOR, KEYWORD_LABEL_COLONS, keyword_row_fragments, keyword_row_text,
+    BARE_KEYWORD_SEPARATOR, KEYWORD_LABEL_COLONS, keyword_row_fragments, keyword_row_text, split_keyword_values,
 )
 from paper_compiler.structure import english_chapter_prefix
 
@@ -320,11 +320,13 @@ def extract_bilingual_facts(ir):
             previous_page = next_page
         combined = _join_wrapped_keyword_lines(parts)
         match_combined = _join_wrapped_keyword_lines(parts, remove_wrap_hyphen=True)
-        values = [item.strip() for item in _SEPARATOR.split(combined) if item.strip()]
+        label = match.group(1)
+        english = not _CJK.search(label)
+        values = split_keyword_values(combined, english=english)
         if not values:
             continue
-        item = {"label": match.group(1), "values": values,
-                "match_values": [item.strip() for item in _SEPARATOR.split(match_combined) if item.strip()],
+        item = {"label": label, "values": values,
+                "match_values": split_keyword_values(match_combined, english=english),
                 "text": combined}
         if bare:
             bare_keywords[index] = item
@@ -337,7 +339,7 @@ def extract_bilingual_facts(ir):
             for part in str(node.get("text") or "").splitlines():
                 match = _KEYWORDS.match(part)
                 if match:
-                    values = [value.strip() for value in _SEPARATOR.split(match.group(2)) if value.strip()]
+                    values = split_keyword_values(match.group(2), english=not _CJK.search(match.group(1)))
                     if values:
                         keywords.append({"label": match.group(1), "values": values,
                                          "match_values": _keyword_match_values(values), "text": part})

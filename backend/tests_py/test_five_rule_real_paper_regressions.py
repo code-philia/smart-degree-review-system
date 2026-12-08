@@ -49,6 +49,20 @@ class RealPaperRegressionTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed')
         self.assertEqual([item['token'] for item in result['findings']], ['2-9'])
 
+    def test_wide_display_equation_with_encoded_subscript_counts_as_a_target(self):
+        def wide_row(text, y):
+            return Line(2, text, (86, y, 527, y + 15), 600, 800,
+                        ((0, 2, 12), (2, 5, 8.52), (5, len(text), 12)))
+
+        lines = [line(1, '第1章 方法', 60),
+                 line(1, '按式（5.3）计算，与式（5.8）及式（5.9）对比。', 120),
+                 line(1, '(5.1)', 150, 490),
+                 wide_row('𝛥𝐷ୱୣୡ(𝑐) = 𝐷(𝑎) − 𝐷(𝑏)(5.3)', 145),
+                 wide_row('𝛥𝐷ୱୣୡ(𝑐) = 𝐷(𝑎) − 𝐷(𝑏) 用于比较（5.9）', 190)]
+        result = detect_lines(lines, [18])['18']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['token'] for item in result['findings']], ['5.8', '5.9'])
+
     def test_wrapped_display_equation_with_native_chinese_subscripts_counts_as_a_target(self):
         def equation_row(text, bbox, subscript):
             start = text.index(subscript)

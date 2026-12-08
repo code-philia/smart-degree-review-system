@@ -80,6 +80,25 @@ def test_recovered_source_quote_allows_only_documented_wrap(monkeypatch, source,
     assert result['params']['validation_incomplete'] == (expected == 'inconclusive')
 
 
+@pytest.mark.parametrize('source,quote,expected', [
+    ('Al2-\nbased material', 'Al2-based material', 'passed'),
+    ('α-\nphase material', 'α-phase material', 'passed'),
+    ('α-\nphase material', 'αphase material', 'inconclusive'),
+    ('Al2- based material', 'Al2-based material', 'inconclusive'),
+    ('not\nable to deform', 'notable to deform', 'inconclusive'),
+])
+def test_abstract_quote_preserves_literal_hyphen_across_native_wrap(monkeypatch, source, quote, expected):
+    alignment = dict(from_chinese=[matched(1, 1)],
+                     from_english=[dict(source_id=1, target_ids=[1], status='partial')])
+    review = dict(candidate_id='from_english:1', verdict='equivalent', target_ids=[1],
+                  fact_checks=[dict(source_quote=quote, relation='covered', target_quote='材料')])
+    replies = iter([alignment])
+    monkeypatch.setattr(lint, 'request_json', lambda _, **options: (next(replies, {'reviews': [review]}), {}))
+    result = lint._run_aligned_abstract({}, dict(english_abstract=source + '.', chinese_abstract='材料。'))
+    assert result['outcome'] == expected
+    assert result['params']['validation_incomplete'] == (expected == 'inconclusive')
+
+
 @pytest.mark.parametrize('direction', ['from_chinese', 'from_english'])
 @pytest.mark.parametrize('original,expected', [('qual-\nity', 'passed'), ('qual-ity', 'inconclusive')])
 def test_ordinary_review_checks_original_line_boundaries_on_both_sides(monkeypatch, direction, original, expected):

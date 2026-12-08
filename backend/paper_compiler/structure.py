@@ -9,6 +9,7 @@ _ENGLISH_CHAPTER_PREFIX = re.compile(
     rf'^chapter\s+(?P<number>\d+|{_ROMAN_NUMBER})(?=$|[\s:：\-–—]|[.．](?!\d))'
     r'(?:\s*[:：\-–—.．]\s*|\s+)?', re.I)
 _INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview))?)$', re.I)
+_PREFACE_CHAPTER = re.compile(r'^第\s*[一1]\s*章[\s:：-]*前\s*言$')
 _CONCLUSION_COMPOSITE_TITLES = (
     r'(?:讨论[与和及](?:全文)?总结|(?:研究)?结论[与和及](?:相关|政策)建议|'
     r'(?:全文)?讨论[与和及]结论|'
@@ -55,6 +56,11 @@ def is_conclusion_heading(text):
     if re.search(r'[\u3400-\u9fff]', title):
         title = re.sub(r'\s+', '', title)
     return bool(_CONCLUSION.fullmatch(title))
+
+
+def is_numbered_preface_heading(text):
+    """Distinguish a documented first chapter from an unnumbered preface."""
+    return bool(_PREFACE_CHAPTER.fullmatch(unicodedata.normalize('NFKC', text).strip()))
 
 
 def is_contents_heading(text):
@@ -537,13 +543,22 @@ def assess_structure(pages, identity):
                 if index not in contents_pages and len(text) <= 120 and not _LEADER.search(text)]
     keywords = any(re.match(r'^(?:关键词|关键字|key\s*words?|index\s+terms)(?:\s*[:：—–-]\s*|\s+)\S', text, re.I)
                    or re.match(r'^(?:关键词|关键字)[:：]\S', compact(text)) for _, _, text in source_rows)
-    intro = [(order, text) for order, _, text, heading in headings if _INTRO.fullmatch(heading)]
+    last_contents = max(contents_pages, default=-1)
+    intro = [(order, text) for order, index, text, heading in headings
+             if _INTRO.fullmatch(heading) or (index > last_contents and is_numbered_preface_heading(text))]
     references = [(order, text) for order, index, text, _ in headings if is_bibliography_heading(text)
                   and _standalone_reference_heading(positioned_rows[order][1], page_rows[index])]
     first_body = min((order for order, _ in intro), default=-1)
     intro_key = _section_key(intro[0][1]) if intro else None
     intro_source = next(((index, text) for order, index, text in source_rows if order == first_body), None)
     intro_style = styles.get(intro_source, (0, False))
+    def prominent_opening(index, text):
+        return bool(normal_sizes[index] and any(
+            row['text'] == text and (box := row.get('bbox'))
+            and box[1] < pages[index].get('height', 842) * .25
+            and row.get('font_size', 0) > normal_sizes[index] * 1.15
+            for row in page_rows[index]))
+
     def core_conclusion(index, text):
         size, _ = styles.get((index, text), (0, False))
         # A conclusion label in an introductory diagram or a summary subsection
@@ -555,11 +570,7 @@ def assess_structure(pages, identity):
             return True
         # A chapter's introduction may be a subsection even when the final
         # conclusion is an independently prominent main chapter.
-        return (intro_key[2] > 1 and key[2] == 1 and bool(normal_sizes[index])
-                and any(row['text'] == text and (box := row.get('bbox'))
-                        and box[1] < pages[index].get('height', 842) * .25
-                        and row.get('font_size', 0) > normal_sizes[index] * 1.15
-                        for row in page_rows[index]))
+        return intro_key[2] > 1 and key[2] == 1 and prominent_opening(index, text)
     conclusion = [(order, text) for order, index, text, heading in headings
                   if order > first_body and is_conclusion_heading(text) and core_conclusion(index, text)]
     # A stale Contents running label must not hide an independently prominent
@@ -599,7 +610,9 @@ def assess_structure(pages, identity):
                 conclusion.append((order, text))
     body_end = min((order for order, _ in conclusion + references if order > first_body), default=len(rows))
     def body_heading(index, text, heading):
-        if re.search(r'[。；;]|[.!?]$', heading):
+        if (len(heading) > 80 or re.search(r'[。；;]|[.!?]$', heading)
+                or _INTRO.fullmatch(heading) or is_conclusion_heading(text)
+                or is_bibliography_heading(text)):
             return False
         size, bold = styles.get((index, text), (0, False))
         key = _section_key(text)
@@ -617,11 +630,18 @@ def assess_structure(pages, identity):
             return bool(key and key[0] == intro_key[0] and key[2] == intro_key[2]
                         and key[1] != intro_key[1] and heading)
         return bool((key and key[2] == 1 and heading) or (not key and _BODY.fullmatch(heading)))
-    body = any(first_body < order < body_end and not _INTRO.fullmatch(heading)
-               and not is_conclusion_heading(text)
-               and not is_bibliography_heading(text)
-               and len(heading) <= 80 and body_heading(index, text, heading)
+    body = any(first_body < order < body_end and body_heading(index, text, heading)
                for order, index, text, heading in headings)
+    if not body and intro_key and intro_key[0] == 'chapter' and conclusion:
+        final_chapter = min(order for order, _ in conclusion)
+        # With separate chapter bibliographies, a peer body chapter can open
+        # after the first references. Require a distinct bibliography after
+        # the conclusion and a prominent chapter opening within that interval.
+        if body_end < final_chapter and any(rows[order][0] > rows[final_chapter][0]
+                                            for order, _ in references):
+            body = any(body_end < order < final_chapter and index > rows[body_end][0]
+                       and body_heading(index, text, heading) and prominent_opening(index, text)
+                       for order, index, text, heading in headings)
     if not body and intro_source and not intro_key:
         # Some theses print unnumbered chapter titles but retain the chapter
         # number in the first subsection. Corroborate both levels on the page.

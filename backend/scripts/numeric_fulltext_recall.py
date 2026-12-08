@@ -111,7 +111,7 @@ def add_fulltext_candidates(declaration, current, model):
     from numeric_consistency import (
         _BACKGROUND_ATTRIBUTION, _HYPOTHETICAL_RESULT, _NATIVE_RESULT_UNIT, _NUMBER,
         _canonical_result_unit, _locator_source_unit, _physical_table_candidate, _table_quote,
-        number_value, numeric_values, retrieval_signals,
+        number_value, numeric_declaration_values, numeric_values, retrieval_signals,
     )
     from numeric_native_tables import native_caption_context, preferred_table_alternatives
 
@@ -120,7 +120,7 @@ def add_fulltext_candidates(declaration, current, model):
     identities = {'method', 'dataset', 'condition', 'baseline'}
     has_identity = any(declaration.get(field) for field in identities)
     expected_unit = _canonical_result_unit(_NATIVE_RESULT_UNIT.fullmatch(str(declaration.get('unit') or '').strip()))
-    expected_values = numeric_values(str(declaration.get('number') or ''))
+    expected_values = numeric_declaration_values(declaration)
 
     def rank(source):
         path = paths.get(source['section_id'], [])
@@ -183,7 +183,8 @@ def add_fulltext_candidates(declaration, current, model):
 
 def recover_verifier_results(structure, results, candidates, errors, model, call, *, compact_available):
     """Retry only affected claims and retain earlier valid answers and citations."""
-    from numeric_consistency import numeric_values, require, resolve_citations, retrieval_signals, validated_results, verifier_prompt
+    from numeric_consistency import (numeric_declaration_values, numeric_values, require, resolve_citations,
+                                     retrieval_signals, validated_results, verifier_prompt)
 
     group_errors = {issue['declaration_id'] for issue in errors if issue.get('declaration_id')}
     unassigned_errors = [issue for issue in errors if not issue.get('declaration_id')]
@@ -200,7 +201,7 @@ def recover_verifier_results(structure, results, candidates, errors, model, call
         if not failed and not expanded:
             continue
         if recheck_warning:
-            expected = numeric_values(str(declaration['number']))
+            expected = numeric_declaration_values(declaration)
             direct_matches = {
                 candidate['candidate_id'] for candidate in expanded
                 if expected and expected <= numeric_values(candidate['text'])

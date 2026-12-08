@@ -515,9 +515,17 @@ def navigation_model(ir):
     sections = {s['section_id']: {**s, 'block_ids': []} for s in nav['sections']}
     pages = {p['page_index'] + 1: p for p in ir['layout']['pages']}
     uncertain = [dict(s, section_id=None) for s in nav.get('unresolved', []) if 'y' in s]
-    boundaries = sorted(nav['sections'] + uncertain, key=lambda s: (s['page'], s['y'], s['level']))
+    # A top-level bibliography can belong to a single chapter. Disable
+    # ownership until the next witnessed body chapter starts.
+    ends = [dict(s, section_id=None, level=0) for s in nav['end_boundaries']]
+    boundaries = sorted(nav['sections'] + uncertain + ends, key=lambda s: (s['page'], s['y'], s['level']))
+    chapter_active = False
+    for index, boundary in enumerate(boundaries):
+        if boundary['level'] <= 1:
+            chapter_active = boundary['section_id'] is not None
+        if not chapter_active and boundary['section_id'] is not None:
+            boundaries[index] = dict(boundary, section_id=None)
     real_heading_lines = {lid for s in nav['sections'] for lid in s['heading_line_ids']}
-    end = min(((b['page'], b['y']) for b in nav['end_boundaries']), default=(10**9, 0))
     excluded_roles = {'running_header', 'running_footer', 'page_number'}
     blocks = []
     for node in ir['nodes']:
@@ -531,8 +539,6 @@ def navigation_model(ir):
             if type(page) is not int or type(start) is not int or type(stop) is not int or not box or not 0 <= start < stop <= len(text):
                 continue
             position = (page+1, float(box[1]))
-            if position >= end:
-                continue
             eligible = [s for s in boundaries if (s['page'], s['y']-.5) <= position]
             if not eligible:
                 continue

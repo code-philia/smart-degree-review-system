@@ -1616,3 +1616,17 @@ def test_source_cleanup_does_not_intercept_original_successful_narrow_fallback(m
 def test_source_cleanup_requires_positive_collection_membership_not_system_or_per_item_results(source):
     model, context, st = count_cleanup_structure(source, '4'); before=copy.deepcopy(st)
     assert n.source_proven_structure_cleanup(st,context,model)==(None,[]) and st==before
+
+
+@pytest.mark.parametrize('technology', ['5G Open RAN', '4G 移动通信', '6 G无线接入网'])
+def test_network_generation_is_not_an_abstract_result(technology):
+    abstract = f'{technology} 可提升网络性能。实测吞吐量提升20%。'
+    candidates, excluded = n.numeric_candidates(abstract)
+    assert [row['value'] for row in candidates] == ['20']
+    assert [row['reason'] for row in excluded] == ['technology_identifier']
+
+
+@pytest.mark.parametrize('measurement', ['实测峰值频率达到5 GHz', '实测磁感应强度为5 G'])
+def test_measurement_with_g_prefix_still_requires_verification(measurement):
+    candidates, _ = n.numeric_candidates(f'{measurement}，准确率为95%。')
+    assert [row['value'] for row in candidates] == ['5', '95']

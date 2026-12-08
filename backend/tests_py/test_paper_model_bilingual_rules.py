@@ -65,6 +65,30 @@ def test_reads_wrapped_values_after_a_standalone_keyword_label():
     ]) == ["Federated Learning", "Backdoor Attack"]
 
 
+def test_english_semicolon_list_keeps_compact_comma_inside_keyword():
+    facts = extract_bilingual_facts(_ir([
+        ("Key words: catalysis; chiral compounds;", [80, 100, 470, 112]),
+        ("P,N ligands; reaction methods", [80, 124, 420, 136]),
+    ]))
+    expected = ["catalysis", "chiral compounds", "P,N ligands", "reaction methods"]
+    assert facts["english_keywords"]["values"] == expected
+    assert facts["english_keywords"]["match_values"] == expected
+
+
+def test_english_keyword_commas_still_separate_comma_lists_and_spaced_mixed_lists():
+    assert _english_values([
+        ("Key words: catalysis,chiral compounds,ligands", [80, 100, 470, 112]),
+    ]) == ["catalysis", "chiral compounds", "ligands"]
+    assert _english_values([
+        ("Key words: catalysis; chiral compounds, ligands；reaction methods", [80, 100, 470, 112]),
+    ]) == ["catalysis", "chiral compounds", "ligands", "reaction methods"]
+
+
+def test_node_fallback_recognizes_english_semicolon_list():
+    ir = {"nodes": [{"kind": "Paragraph", "text": "Keywords: chiral compounds; C,N ligands"}]}
+    assert extract_bilingual_facts(ir)["english_keywords"]["values"] == ["chiral compounds", "C,N ligands"]
+
+
 def test_a_bare_keyword_label_is_not_a_nonempty_keyword_fact():
     ir = _ir([
         ("Key words: ", [80, 100, 140, 112]),

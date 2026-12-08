@@ -41,6 +41,7 @@ def test_missing_school_section_is_reported():
     'Publications and Research Achievements', 'List of Publications',
     '论文和科研成果目录', 'Achievements', 'List of Research Achievements',
     '攻读博士期间已发表或录用的论文', '作者简介及攻读学位期间研究成果',
+    '攻读学位期间已发表和待发表的学术论文',
 ])
 def test_school_heading_aliases_are_accepted(heading):
     assert core_parts(paper(heading)).get(PART) is True
@@ -53,6 +54,7 @@ def test_school_heading_aliases_are_accepted(heading):
     ('[1] 张三. 学术论文和科研成果目录[J]. 期刊, 2020.','BibliographyEntry'),
     ('研究成果总结','Heading'),('个人简历','Heading'),('参考文献','Heading'),
     ('攻读学位期间发表的学术论文与科研成果说明如下','Heading'),
+    ('攻读学位期间已发表和待发表的学术论文说明如下','Heading'),
 ])
 def test_mentions_and_other_back_matter_do_not_supply_the_section(text,kind):
     assert len(missing(paper(text,kind)))==1
@@ -108,7 +110,7 @@ def native_pdf(tmp_path, title, *, split=False, contents_only=False):
 
 @pytest.mark.parametrize('title',[PART,'论文和科研成果目录','攻读学位期间发表的学术论文目录',
     'Publications and Research Achievements','List of Research Achievements','Achievements',
-    '攻读博士学位期间发表的学术论文和科研成果目录'])
+    '攻读博士学位期间发表的学术论文和科研成果目录', '攻读学位期间已发表和待发表的学术论文'])
 def test_native_back_heading_after_references_passes(tmp_path,title):
     assert missing(native_pdf(tmp_path,title))==[]
 

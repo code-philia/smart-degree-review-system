@@ -1766,6 +1766,9 @@ def _alignment_target_repair_rows(alignment, chinese, english):
 
 
 def _abstract_quote_key(value):
+    # Quotes can omit a native line break while retaining a literal hyphen,
+    # including after a digit or a non-ASCII letter in a scientific term.
+    value = re.sub(r'(?<=\w)-[ \t]*\r?\n[ \t]*(?=\w)', '-', value)
     # CJK PDF layout whitespace carries no word-boundary meaning. Latin and
     # numeric boundaries must survive: "not able" must not match "notable".
     collapsed = ' '.join(value.split())

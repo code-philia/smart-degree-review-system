@@ -81,6 +81,45 @@ def test_running_intro_header_cannot_supply_removed_actual_intro():
     assert "引言" in result["missing_sections"]
 
 
+def test_preface_is_the_opening_chapter_after_contents():
+    pages = native_thesis()
+    pages[4]["lines"][0] = line("第一章 前 言")
+    result = assess_document_pages(pages)
+    assert result["stage"] == "complete"
+    assert result["structure"]["observed_sections"]["引言"]
+
+
+def test_preface_contents_entry_and_longer_title_do_not_supply_introduction():
+    pages = native_thesis()
+    pages[3]["lines"].append(line("第一章 前 言 ............ 1", y=172))
+    pages[4]["lines"][0] = line("第一章 前言所用数据说明")
+    assert "引言" in assess_document_pages(pages)["missing_sections"]
+
+
+def test_unnumbered_front_matter_preface_does_not_replace_a_missing_introduction():
+    pages = native_thesis()
+    pages[4]["lines"].pop(0)
+    pages.insert(1, {"height": 842, "width": 595, "lines": [
+        line("前 言"), line("论文写作的起因与说明。", y=172, size=12, bold=False),
+    ]})
+    result = assess_document_pages(pages)
+    assert "引言" in result["missing_sections"]
+    assert "摘要" not in result["missing_sections"]
+    assert "英文摘要" not in result["missing_sections"]
+
+
+@pytest.mark.parametrize("body_present", [True, False])
+def test_chapter_bibliography_does_not_truncate_remaining_body_chapters(body_present):
+    pages = native_thesis()
+    if not body_present:
+        pages[5]["lines"].pop(0)
+    pages.insert(5, {"height": 842, "width": 595, "lines": [
+        line("参考文献"), line("[1] Research publication.", y=180, size=12, bold=False),
+    ]})
+    result = assess_document_pages(pages)
+    assert result["structure"]["observed_sections"]["主体"] is body_present
+
+
 def test_peer_chapter_body_still_requires_actual_heading():
     pages = native_thesis(body_bold=False)
     pages[5]["lines"] = [row for row in pages[5]["lines"] if row["bbox"][1] != 132]

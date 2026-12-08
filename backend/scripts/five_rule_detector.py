@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import sys
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -579,8 +580,12 @@ def _rule_18(body: list[Line]) -> dict:
                                 or _FORMULA_DERIVATIVE_LEFT_HAND_SIDE.match(expression))
                                and not _FORMULA_PROSE.search(expression))
         x0, _, x1, _ = line.bbox
-        wide_equation = (x1 > line.page_width * .8 and equation_expression
-                         and _FORMULA_MATH_SYNTAX.search(expression))
+        label_start = len(line.text) - len(line.text.lstrip()) + trailing.start()
+        # Smaller subscript spans can contain misdecoded glyphs on the left-hand side.
+        wide_equation = (x1 > line.page_width * .8 and _FORMULA_MATH_SYNTAX.search(expression)
+                         and (equation_expression or (
+                             not _FORMULA_PROSE.search(expression)
+                             and _FORMULA_LEFT_HAND_SIDE.match(_formula_base_text(line, label_start)))))
         # Some typeset equations center the expression and its number together.
         # Require a narrow, centered line with an explicit mathematical expression.
         centered = (line.page_width * .25 < x0 < x1 < line.page_width * .75
@@ -597,7 +602,6 @@ def _rule_18(body: list[Line]) -> dict:
                          and x0 > line.page_width * .15
                          and not _FORMULA_PROSE.search(expression)
                          and _FORMULA_MATH_SYNTAX.search(expression))
-        label_start = len(line.text) - len(line.text.lstrip()) + trailing.start()
         detached_tag = (expression in {'.', '。'}
                         and _adjacent_native_display_equation(line, by_page[line.page]))
         if (centered_equation or wide_equation or labelled_arithmetic or (formula_like and x1 > line.page_width * .7)
@@ -1424,6 +1428,36 @@ def _printed_page_numbers(body: list[Line]) -> dict[int, int]:
             if len(numbers) == 1}
 
 
+def _repeated_toc_matches(positions: list[int], pages: list[int],
+                          anchors: dict[int, int]) -> dict[int, int]:
+    """Resolve only the occurrences fixed by source order and neighboring headings."""
+    anchor_positions = sorted(anchors)
+    choices = []
+    for position in positions:
+        following = bisect_left(anchor_positions, position)
+        lower = anchors[anchor_positions[following - 1]] if following else 0
+        upper = anchors[anchor_positions[following]] if following < len(anchor_positions) else float('inf')
+        choices.append([page for page in pages if lower <= page <= upper])
+
+    def in_order(options, prior, pick):
+        sequence = []
+        for candidates in options:
+            page = pick(candidates, prior)
+            if page is None:
+                return []
+            sequence.append(page)
+            prior = page
+        return sequence
+
+    # A page is determined only if it is the same in the earliest and latest
+    # strictly ordered assignments. The TOC's claimed numbers never select it.
+    earliest = in_order(choices, 0, lambda options, prior: next((p for p in options if p > prior), None))
+    latest = in_order(reversed(choices), float('inf'),
+                      lambda options, prior: next((p for p in reversed(options) if p < prior), None))
+    return {position: first for position, first, last in zip(positions, earliest, reversed(latest))
+            if first == last}
+
+
 def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
     entries = []
     titles_by_section = defaultdict(set)
@@ -1440,9 +1474,17 @@ def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
     if len(entries) < 5:
         return _result(reason='未可靠识别至少五条目录页码')
     headings = _heading_candidates(body)
-    matches = []
-    for heading, shown, line, section in entries:
+    counts = Counter((heading, section) for heading, _, _, section in entries)
+    repeated = defaultdict(list)
+    resolved = {}
+    anchors = {}
+    for position, (heading, _, _, section) in enumerate(entries):
+        if counts[heading, section] > 1:
+            repeated[heading, section].append(position)
+            continue
         pages = dict(headings.get(heading, {}))
+        if len(pages) == 1:
+            anchors[position] = next(iter(pages))
         if not pages:
             for key, choices in headings.items():
                 if len(heading) >= 4 and key.startswith(heading) and len(key) - len(heading) <= 12:
@@ -1462,7 +1504,15 @@ def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
             # subsequent running headers repeat the same words on later pages.
             best_page = min(page for page, score in pages.items()
                             if score >= best_score * .8)
-            matches.append((shown, best_page, line))
+            resolved[position] = best_page
+    for (heading, _), positions in repeated.items():
+        pages = headings.get(heading, {})
+        if pages:
+            strongest = max(pages.values()) * .8
+            candidates = sorted(page for page, score in pages.items() if score >= strongest)
+            resolved.update(_repeated_toc_matches(positions, candidates, anchors))
+    matches = [(entries[position][1], page, entries[position][2])
+               for position, page in sorted(resolved.items())]
     if len(matches) < 5:
         return _result(reason='目录与正文匹配的标题不足五条')
     printed = _printed_page_numbers(body)

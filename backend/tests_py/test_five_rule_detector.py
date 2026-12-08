@@ -219,6 +219,43 @@ class FiveRuleDetectorTests(unittest.TestCase):
                 self.assertEqual([(f['token'], f['actual_page']) for f in result['findings']],
                                  [('1', 5)] if wrong_page else [])
 
+    def test_rule_28_matches_repeated_bibliographies_in_document_order(self):
+        headings = ['第1章 绪论', '1.1 研究背景', '参考文献', '第2章 研究方法',
+                    '2.1 实验与分析', '参考文献', '第3章 结论']
+        physical_pages = [4, 5, 6, 7, 8, 9, 10]
+        body = [line(physical, heading, 90)
+                for heading, physical in zip(headings, physical_pages)]
+        # Add a same-title body candidate outside the chapter's neighboring
+        # heading boundaries. It cannot steal a bibliography occurrence.
+        body.append(line(15, '参考文献', 90))
+        for misprint in (None, 3, 8):
+            with self.subTest(misprint=misprint):
+                contents = [line(1, '目录', 40)]
+                for logical, heading in enumerate(headings, 1):
+                    shown = misprint if misprint is not None and logical == 6 else logical
+                    contents.append(line(1, f'{heading}........{shown}', 80 + logical * 20))
+                result = detect_lines(contents + body, [28])['28']
+                self.assertEqual(result['status'], 'completed')
+                self.assertEqual(
+                    [(f['token'], f['actual_page'], f['body_pdf_page']) for f in result['findings']],
+                    [] if misprint is None else [(str(misprint), 6, 9)])
+
+    def test_rule_28_skips_ambiguous_repeated_heading_without_hiding_verified_misprint(self):
+        headings = ['第1章 绪论', '1.1 研究背景', '参考文献', '第2章 研究方法',
+                    '2.1 实验与分析', '参考文献', '第3章 结论']
+        physical_pages = [4, 5, 6, 8, 9, 10, 11]
+        printed_pages = [1, 2, 3, 5, 6, 7, 8]
+        body = [item
+                for heading, physical, printed in zip(headings, physical_pages, printed_pages)
+                for item in (line(physical, heading, 90), line(physical, str(printed), 740, 298))]
+        body.append(line(7, '参考文献', 90))
+        contents = [line(1, '目录', 40)]
+        for idx, (heading, printed) in enumerate(zip(headings, printed_pages)):
+            contents.append(line(1, f'{heading}........{9 if idx in (2, 3, 5) else printed}', 100 + idx * 20))
+        result = detect_lines(contents + body, [28])['28']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([(f['token'], f['actual_page']) for f in result['findings']], [('9', 5), ('9', 7)])
+
     def test_missing_bibliography_is_unsupported_not_clean(self):
         result = detect_lines([line(1, '第1章 绪论'), line(1, '已有研究[1]')], [22, 24])
         self.assertEqual(result['22']['status'], 'unsupported')
