@@ -7,7 +7,7 @@ from .structure import (abstract_sections, is_conclusion_heading, is_contents_he
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
 _CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+(?:[.．](?!\d))?|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
-_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:and(?:contextualization|thesisoverview))?)$', re.I)
+_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:and(?:contextualization|thesisoverview|literaturereview))?)$', re.I)
 _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'
@@ -637,7 +637,7 @@ def _multiline_case_terminal(box, block, lines, width, equation_number, relation
 
 _BRACE_GLYPHS = re.compile(r'[⎧⎨⎩⎪\uf8f1-\uf8f4]+')
 _BRACE_SHAPE = re.compile(r'⎧⎪*⎨⎪*⎩')
-_TEX_BRACE_FONT = re.compile(r'(?:[A-Z]{6}\+)?txexs?', re.I)
+_TEX_EXTENSIBLE_MATH_FONT = re.compile(r'(?:[A-Z]{6}\+)?txexs?', re.I)
 _TEX_BRACE_GLYPHS = str.maketrans('\uf8f1\uf8f2\uf8f3\uf8f4', '⎧⎨⎩⎪')
 _CASE_LABEL_VALUE = re.compile(r'(?:[A-Za-z][A-Za-z0-9_-]{0,24}|[+−-]?\d+(?:\.\d+)?)\s*[,;，；]')
 
@@ -651,7 +651,7 @@ def _native_case_braces(page):
             continue
         if re.search(r'[\uf8f1-\uf8f4]', glyphs):
             chars = [c for c in line.get('chars', []) if c.get('text', '').strip()]
-            if not chars or any(not _TEX_BRACE_FONT.fullmatch(c.get('font') or '') for c in chars):
+            if not chars or any(not _TEX_EXTENSIBLE_MATH_FONT.fullmatch(c.get('font') or '') for c in chars):
                 continue
             glyphs = glyphs.translate(_TEX_BRACE_GLYPHS)
         fragments.setdefault(line['block_id'], []).append((line['bbox'], glyphs))
@@ -701,6 +701,113 @@ def _split_brace_case_terminal(box, block, lines, width, braces, equation_number
 _HYPOTHESIS_BRANCH = re.compile(r'^\s*[H𝐻](?P<index>[01])\s*[:：]\s*[\u3400-\u9fff]+\s*[,\.]\s*$')
 _MATH_PUNCTUATION_FONT = re.compile(r'math|newtxmi', re.I)
 _DISPLAY_ANNOTATION_OPERATOR = re.compile(r'[=≠≡∼≈≤≥∈∉→←⇒+−×÷∑∫]')
+_DISPLAY_TEXT_TAIL = re.compile(r'\s*[\u3400-\u9fff]{1,16}[,.]\s*')
+
+
+def _math_letters_on_baseline(line, mark):
+    size, (_, top, _, bottom) = mark['size'], mark['bbox']
+    return [char for char in line.get('chars', []) if char['font'] == mark['font']
+            and char['text'].isalpha() and abs(char['size'] - size) <= size * .05
+            and abs(char['bbox'][1] - top) <= size * .18
+            and abs(char['bbox'][3] - bottom) <= size * .18]
+
+
+def _native_math_display_tail_period(source, offset, page, equation_number, relation):
+    """Ground a math-font dot in the native geometry of an attached or split display."""
+    text = source['text'].rstrip()
+    if offset != len(text) - 1:
+        return False
+    mark = next((char for char in source.get('chars', []) if char['start'] == offset), None)
+    if (not mark or mark['text'] != '.' or not mark['size']
+            or not _MATH_PUNCTUATION_FONT.search(mark.get('font') or '')):
+        return False
+    size, (_, top, right, bottom) = mark['size'], mark['bbox']
+    width = page['width']
+    left = source['bbox'][0]
+    block = source.get('block_id')
+
+    def centered(start):
+        return right - start <= width * .68 and abs((start + right) / 2 - width / 2) <= width * .08
+
+    def same_row(line):
+        return min(bottom, line['bbox'][3]) - max(top, line['bbox'][1]) >= size * .45
+
+    math = [line for line in page['lines'] if line is not source and line['bbox'][2] <= left + 1
+            and same_row(line) and not re.search(r'[\u3400-\u9fff]', line['text'])
+            and _math_letters_on_baseline(line, mark)]
+    letters = _math_letters_on_baseline(source, mark)
+    cleaned = re.sub(r'\.(?:\s*\.){2,}', '', text)
+    if letters and letters[0]['start'] == len(text) - len(text.lstrip()):
+        if re.search(r'[，；：。！？;:!?]|\.(?!\d)', cleaned[:-1]):
+            return False
+        tail = re.search(r'[\u3400-\u9fff]+\s*\.$', text)
+        if (tail and _DISPLAY_TEXT_TAIL.fullmatch(tail[0]) and centered(left) and len(letters) >= 2
+                and not re.search(r'[\u3400-\u9fff]', text[:tail.start()])
+                and _DISPLAY_ANNOTATION_OPERATOR.search(text)):
+            return True
+        # An aligned right-margin tag and a separate relation provide display
+        # evidence even when this fragment has an embedded text annotation.
+        return (block is not None
+                and any(line.get('block_id') == block and relation.search(line['text'])
+                        and centered(line['bbox'][0]) for line in math)
+                and any(line.get('block_id') == block and same_row(line)
+                        and line['bbox'][0] >= max(right, width * .72)
+                        and equation_number.fullmatch(line['text'].strip()) for line in page['lines']))
+
+    if not _DISPLAY_TEXT_TAIL.fullmatch(text):
+        return False
+    # The numbered display checks below require the exact relationship of a
+    # detached tag to the expression and its terminal glyph.
+    if any(same_row(line) and line['bbox'][2] > right and equation_number.fullmatch(line['text'].strip())
+           for line in page['lines']):
+        return False
+    # TeX extraction can place a fraction's numerator and denominator above
+    # and below the terminal mark, with the delimiter glyphs in separate lines.
+    delimiters = {'\x12': [], '\x13': []}
+    raised_math = []
+    for line in page['lines']:
+        value = line['text'].strip()
+        x0, y0, x1, _ = line['bbox']
+        if value in delimiters and 0 <= top - y0 <= 2 * size:
+            char = next((char for char in line.get('chars', []) if char['text'] == value), None)
+            if char and _TEX_EXTENSIBLE_MATH_FONT.fullmatch(char.get('font') or ''):
+                delimiters[value].append(line['bbox'])
+        elif (x1 <= left and 0 < top - y0 <= size and not re.search(r'[\u3400-\u9fff]', value)
+              and _DISPLAY_ANNOTATION_OPERATOR.search(value)
+              and any(char['text'].isalpha() and char['font'] == mark['font']
+                      for char in line.get('chars', []))):
+            raised_math.append((x0, x1))
+    for closing in delimiters['\x13']:
+        if (0 <= left - closing[2] <= size and any(
+                abs(opening[1] - closing[1]) <= size * .2 and centered(opening[0])
+                and any(opening[2] <= start < end <= closing[0] for start, end in raised_math)
+                for opening in delimiters['\x12'])):
+            return True
+
+    # With a larger gap, require a matching upper row of a piecewise display.
+    # Both condition marks must be math glyphs, and both expression columns align.
+    for lower in math:
+        if (block is None or lower.get('block_id') != block or left - lower['bbox'][2] > 7 * size
+                or not centered(lower['bbox'][0]) or not _DISPLAY_ANNOTATION_OPERATOR.search(lower['text'])):
+            continue
+        for upper in page['lines']:
+            if (not 0.75 * size <= source['bbox'][1] - upper['bbox'][1] <= 2.5 * size
+                    or abs(left - upper['bbox'][0]) > size * .25
+                    or not _DISPLAY_TEXT_TAIL.fullmatch(upper['text'])
+                    or not upper['text'].rstrip().endswith(',')):
+                continue
+            comma = next((char for char in upper.get('chars', [])
+                          if char['start'] == len(upper['text'].rstrip()) - 1), None)
+            if not comma or comma['font'] != mark['font'] or abs(comma['size'] - size) > size * .05:
+                continue
+            if any(line.get('block_id') == upper.get('block_id')
+                   and abs(line['bbox'][0] - lower['bbox'][0]) <= size * .25
+                   and line['bbox'][2] <= upper['bbox'][0]
+                   and not re.search(r'[\u3400-\u9fff]', line['text'])
+                   and _DISPLAY_ANNOTATION_OPERATOR.search(line['text'])
+                   and _math_letters_on_baseline(line, comma) for line in page['lines']):
+                return True
+    return False
 
 
 def _native_display_annotation_period(source, offset, page):
@@ -716,7 +823,7 @@ def _native_display_annotation_period(source, offset, page):
     width = page['width']
     size = terminal['size']
     left, _, _, _ = source['bbox']
-    _, top, right, bottom = terminal['bbox']
+    right = terminal['bbox'][2]
     for line in page['lines']:
         start, _, end, _ = line['bbox']
         if (line.get('block_id') != block or not size * .4 <= left - end <= size * 3
@@ -725,10 +832,7 @@ def _native_display_annotation_period(source, offset, page):
                 or not _DISPLAY_ANNOTATION_OPERATOR.search(line['text'])):
             continue
         # Equal font and glyph height place the expression and dot on one baseline.
-        if any(char['font'] == terminal['font'] and char['text'].isalpha()
-               and abs(char['size'] - size) <= size * .05
-               and abs(char['bbox'][1] - top) <= size * .18 and abs(char['bbox'][3] - bottom) <= size * .18
-               for char in line.get('chars', [])):
+        if _math_letters_on_baseline(line, terminal):
             return True
     return False
 
@@ -813,7 +917,12 @@ def _display_math_periods(ir):
         width = pages[page]['width']
         case_braces = tuple(_native_case_braces(pages[page]))
         for box, text, node_id, dot, block in lines:
-            if (not text.endswith('.') or re.search(r'[。！？!?]|\.(?!\d)', text[:-1])):
+            if not text.endswith('.'):
+                continue
+            if _native_math_display_tail_period(*source_offsets[node_id, dot], pages[page], equation_number, relation):
+                result.add((node_id, dot))
+                continue
+            if re.search(r'[。！？!?]|\.(?!\d)', text[:-1]):
                 continue
             if _native_display_annotation_period(*source_offsets[node_id, dot], pages[page]):
                 result.add((node_id, dot))
@@ -967,30 +1076,64 @@ def _keyword_block(ir, node):
         text = keyword_row_text(same_row)
         box = max((source['bbox'] for peer in same_row[1:] for span in peer['node']['provenance']
                    if (source := _source(span))), key=lambda value: value[3])
-    following = sorted(((peer['bbox'], peer['node']) for peer in peers if peer['bbox'][1] >= box[3] - 1),
-                       key=lambda item: (item[0][1], item[0][0]))
+    following = sorted((peer for peer in peers if peer['bbox'][1] >= box[3] - 1),
+                       key=lambda peer: (peer['bbox'][1], peer['bbox'][0]))
     markers = list(_KEYWORD_MARKER.finditer(text))
     english = _english_keyword_block(text[markers[-1].start():] if markers else text)
     left_edge = sources[0]['bbox'][0]
-    for next_box, other in following:
+    justified_continuation = False
+    consumed = set()
+
+    def keyword_boundary(value):
+        return bool(_KEYWORD_LABEL.search(value) or _EN_KEYWORD_HEADING.fullmatch(value))
+
+    def keyword_heading_boundary(value):
+        return (keyword_boundary(value) or compact(value) in _FRONT_TEXT
+                or is_contents_heading(value) or is_conclusion_heading(value))
+
+    for peer in following:
+        other = peer['node']
+        if other['id'] in consumed:
+            continue
+        next_box, value = peer['bbox'], peer['text']
         height = box[3] - box[1]
+        is_unnumbered_heading = other['kind'] == 'Heading' and not other['attrs'].get('number')
+        fragments = [peer]
+        if english and is_unnumbered_heading:
+            # A justified keyword row can be extracted as separate words that
+            # the generic parser classifies as headings. Require both margins
+            # to align before treating such a row as keyword continuation.
+            fragments = keyword_row_fragments(peer, (item for item in following
+                if item['node']['kind'] == 'Heading' and not item['node']['attrs'].get('number')),
+                keyword_heading_boundary)
+            value = keyword_row_text(fragments)
+            next_box = [next_box[0], next_box[1], fragments[-1]['bbox'][2],
+                        max(item['bbox'][3] for item in fragments)]
+        aligned_wrap = (english and is_unnumbered_heading and abs(next_box[0] - left_edge) <= 2
+                        and abs((next_box[3] - next_box[1]) - height) <= height * .2
+                        and box[2] - left_edge >= height * 10
+                        and (justified_continuation
+                             or (len(fragments) > 2 and abs(next_box[2] - box[2]) <= height
+                                 and re.search(r'[,;]', value))))
         # A first-line indent can move the label right of the continuation.
         # Require a common right edge and a keyword separator across the wrap.
         unindented_wrap = (english and left_edge - 2 * height <= next_box[0] < left_edge
                            and abs(next_box[2] - box[2]) <= height
-                           and (text.rstrip().endswith((';', ',')) or other['text'].lstrip().startswith((';', ','))))
-        if (other['kind'] != 'Paragraph' or next_box[1] - box[3] > height * 1.5
+                           and (text.rstrip().endswith((';', ',')) or value.lstrip().startswith((';', ','))))
+        if ((other['kind'] != 'Paragraph' and not aligned_wrap) or next_box[1] - box[3] > height * 1.5
                 or (next_box[0] < left_edge - 2 and not unindented_wrap)
-                or _KEYWORD_LABEL.search(other['text']) or _EN_KEYWORD_HEADING.fullmatch(other['text'])
-                or re.search(r'[。!?！？:：]', other['text'])
-                or (not english and re.search(r'\.\s*$', other['text']))):
+                or keyword_boundary(value) or (aligned_wrap and keyword_heading_boundary(value))
+                or re.search(r'[。!?！？:：]', value)
+                or (not english and re.search(r'\.\s*$', value))):
             break
-        text += '\n' + other['text']
+        text += '\n' + value
+        consumed.update(item['node']['id'] for item in fragments)
+        justified_continuation = aligned_wrap
         if unindented_wrap:
             left_edge = next_box[0]
-        box = max((_source(span)['bbox'] for span in other['provenance'] if _source(span)),
-                  key=lambda value: value[3])
-        if english and re.search(r'\.\s*$', other['text']):
+        box = next_box if aligned_wrap else max((_source(span)['bbox'] for span in other['provenance'] if _source(span)),
+                                              key=lambda value: value[3])
+        if english and re.search(r'\.\s*$', value):
             break
     return {**node, 'text': text}
 
@@ -1226,6 +1369,37 @@ def chapter_labels(ir):
     by_page = {}
     for page, box, text, node in visual:
         by_page.setdefault(page, []).append((box, text, node))
+    wrapped_title_lines = {}
+    for layout_page in ir['layout']['pages']:
+        page = layout_page['page_index']
+        width, height = widths[page], page_height[page]
+        first_band = [(row['bbox'], row['text']) for row in layout_page.get('lines', [])
+                      if row['bbox'][1] < height * _RUNNING_HEADER_MARGIN]
+        def institution_label(text):
+            label = unicodedata.normalize('NFKC', text)
+            # A professional degree acronym can appear between the school
+            # name and the degree-paper label in the running header.
+            label = re.sub(r'[A-Z]{2,8}(?=\s*学位论文)', '', label)
+            return _INSTITUTION_THESIS_LABEL.search(compact(label))
+
+        thesis_labels = [row for row in first_band if institution_label(row[1])]
+        for label_box, label in thesis_labels:
+            for title_box, title in first_band:
+                if (len(compact(title)) < 5 or re.search(r'[。！？]|[.!?]$', title)
+                        or abs(label_box[1] - title_box[1]) > 3 or title_box[0] <= label_box[2]):
+                    continue
+                for box, text, node in by_page.get(page, []):
+                    text = compact(text)
+                    if (re.fullmatch(r'[\u3400-\u9fff]{1,2}', text)
+                            and 0 < box[1] - title_box[3] <= title_box[3] - title_box[1]
+                            and box[1] < height * _TOP_MARGIN and centered(page, box)
+                            and abs((box[3] - box[1]) - (title_box[3] - title_box[1])) <= 2):
+                        signature = (compact(label), compact(title), text, round(box[0] / width, 2),
+                                     round(box[1] / height, 2))
+                        wrapped_title_lines.setdefault(signature, []).append((page, node['id'], tuple(box)))
+    running_headers.update(row for group in wrapped_title_lines.values() if len({row[0] for row in group}) >= 2
+                           for row in group)
+
     found = []
     for page, items in sorted(by_page.items()):
         if page < body_start or page in contents_pages:

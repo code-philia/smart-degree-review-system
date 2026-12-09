@@ -25,6 +25,21 @@ it.each(cases)('keeps the existing punctuation card layout and renders English i
  act(()=>setLocale('zh'));expect(paragraph.textContent).toBe(message);
  act(()=>setLocale('en'));expect(paragraph.textContent).toContain('English '+kind);expect(apiClient.post).not.toHaveBeenCalled();
 });
+it.each([false,true])('shows numbering advice in active new equation-reference cards with AI repair available: %s',(hasNumberingAdvice)=>{
+ act(()=>setLocale('zh'));
+ const advice='请确认同一个公式在全文只使用一个编号（避免同时出现式1和式1.1的情况）。';
+ const finding={finding_id:'f',rule_id:'sjtu_rule_18',message:'公式引用 1 的目标 1 在公式编号中不存在',
+   suggestion:'请对照 PDF 原文核查该处，并按论文规范修订。'+(hasNumberingAdvice?advice:''),location:{page_number:49}};
+ const run={rule_id:finding.rule_id,rule_run_id:'r',severity:'warning',outcome:'issues_found',execution_status:'completed',findings:[finding]};
+ const {container}=render(<FindingsPane findings={[{key:'f',index:0,finding,ruleRun:run}] as any}
+   rules={[{rule_id:run.rule_id,title:'正文公式引用目标缺失'}] as any} activeFindingKey="f" activeAnchorId={null}
+   onFindingClick={()=>{}} onAnchorClick={()=>{}} onGenerateRepairSuggestion={()=>{}}/>);
+ expect(screen.getByRole('button',{name:'获取修复建议'})).toBeVisible();
+ expect(container.textContent?.includes(advice)).toBe(hasNumberingAdvice);
+ act(()=>setLocale('en'));
+ expect(container.textContent?.includes('Use one number for each equation throughout the thesis.')).toBe(hasNumberingAdvice);
+ expect(apiClient.post).not.toHaveBeenCalled();
+});
 it('does not accept a mapped Chinese explanation as completed English',()=>{
  const source='这次模型输出的判断说明。';addTranslations({[source]:'依然没有翻译的判断说明。'});
  const {container}=render(<ReportProse text={source}/>);

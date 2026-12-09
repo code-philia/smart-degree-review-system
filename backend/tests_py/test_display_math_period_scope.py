@@ -45,6 +45,74 @@ def findings(ir):
 
 
 class DisplayMathPeriodScopeTests(unittest.TestCase):
+    def _math_display(self, lines, *, prose_font='SimSun'):
+        ir = native_ir([*lines, ('正文确实用了英文句号.', [85, 324, 250, 336], 20)])
+        for row in ir['layout']['pages'][0]['lines']:
+            left, top, right, _ = row['bbox']
+            width = (right - left) / len(row['text'])
+            row['chars'] = [
+                {'text': char, 'start': i, 'end': i + 1, 'size': 12,
+                 'font': 'NewTXMI' if char in '.;,' or 0x1D400 <= ord(char) <= 0x1D7FF else prose_font,
+                 'bbox': [left + i * width, top, left + (i + 1) * width, top + 12]}
+                for i, char in enumerate(row['text'])
+            ]
+        return ir
+
+    def test_attached_math_period_requires_aligned_display_or_numbered_row(self):
+        cases = [
+            ('centered calculation', [
+                ('𝑂(𝑥+𝑦+𝑧) 千克.', [178, 250, 431, 262], 8),
+            ]),
+            ('numbered row with embedded ellipsis', [
+                ('𝐾=ℓ(𝐺),', [100, 198, 150, 210], 5),
+                ('𝑅=𝐺+1,', [177, 198, 274, 210], 5),
+                ('𝑏1, . . . , 𝑏𝑘为𝑉(𝐺) 的标准基.', [300, 198, 452, 210], 5),
+                ('(3.26)', [481, 198, 510, 210], 5),
+            ]),
+        ]
+        for name, lines in cases:
+            with self.subTest(name=name):
+                ir = self._math_display(lines)
+                self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [324])
+
+    def test_math_period_can_follow_a_fragmented_unnumbered_display(self):
+        lines = [
+            ('𝑂', [179, 274, 188, 286], 8),
+            ('\x12', [192, 258, 196, 270], 9),
+            ('\x13', [363, 258, 368, 270], 10),
+            ('𝑦+𝑧', [235, 266, 331, 278], 12),
+            ('千克.', [373, 274, 401, 286], 14),
+        ]
+        for missing_delimiter in (False, True):
+            with self.subTest(missing_delimiter=missing_delimiter):
+                ir = self._math_display(lines[:2] + lines[3:] if missing_delimiter else lines)
+                for row in ir['layout']['pages'][0]['lines']:
+                    if row['text'] in ('\x12', '\x13'):
+                        row['chars'][0]['font'] = 'txexs'
+                expected = [274, 324] if missing_delimiter else [324]
+                self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], expected)
+
+    def test_math_period_can_finish_the_last_aligned_case_condition(self):
+        lines = [
+            ('𝐿(𝑗−1)𝑣,', [163, 266, 354, 278], 7),
+            ('按固定规则选取,', [367, 266, 478, 278], 7),
+            ('𝐿(𝑗+1)𝑤,', [163, 286, 288, 298], 9),
+            ('按剩余目标选取.', [367, 286, 478, 298], 9),
+        ]
+        ir = self._math_display(lines)
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [324])
+
+    def test_math_font_alone_does_not_exempt_prose_near_an_equation(self):
+        lines = [
+            ('根据𝑥+𝑦确定估计值.', [85, 142, 340, 154], 5),
+            ('𝑥+𝑦', [195, 180, 259, 192], 8),
+            ('正常中文语句结束.', [370, 180, 478, 192], 9),
+            ('𝐿(𝑗+1)𝑤,', [160, 286, 288, 298], 12),
+            ('按某个规则收尾.', [367, 286, 478, 298], 12),
+        ]
+        ir = self._math_display(lines)
+        self.assertEqual([f['location']['bounding_rect']['y1'] for f in findings(ir)], [142, 180, 286, 324])
+
     def test_terminal_math_glyph_in_a_separate_display_annotation(self):
         for expression, tail in [('𝑢−→𝑣', '于每个有限阶空间.'), ('2+𝑔/𝑢,', 'S不可行.')]:
             for font, block, expected in [('NewTXMI', 8, 1), ('SimSun', 8, 2), ('NewTXMI', 9, 2)]:

@@ -5,6 +5,7 @@ import { RichMessage } from '../../i18n/jsx-runtime';
 import { Bot, Check, CheckCircle2, CircleAlert, CircleHelp, ListFilter, LoaderCircle, MapPin } from 'lucide-react';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { getLocale, getPresentationRevision, subscribe } from '../../i18n/locale';
+import { equationNumberingAdvice } from '../../i18n/review-copy';
 import type { PaperLintRule, PaperLintRuleRun, ReferenceVerificationEntry } from '../../api/paperLint';
 import type { RepairSuggestion } from '../../api/repairSuggestions';
 import type { FindingFeedback } from '../../api/feedback';
@@ -294,6 +295,8 @@ export function FindingsPane({
             const documentCheck = item.ruleRun.rule_id === documentCheckId;
             const displayedMessage = documentCheck ? documentCheckText(item.finding.message) : item.finding.message;
             const displayedSuggestion = documentCheck ? documentCheckText(item.finding.suggestion) : item.finding.suggestion;
+            const showNumberingAdvice = active && item.ruleRun.rule_id === 'sjtu_rule_18'
+              && item.finding.suggestion?.endsWith(equationNumberingAdvice);
             const sourceCorrection = item.finding.rule_id === 'typo_detection_check' || item.ruleRun.rule_id === 'typo_detection_check';
             const sourceLiterals = [
               item.finding.location?.text_excerpt,
@@ -391,7 +394,8 @@ export function FindingsPane({
                   </Button>
                 ) : null}
                 {active && item.finding.source_kind === 'synthetic' ? <p className="mt-2 text-xs text-slate-600">该处来自变异内容，未标记为原始 PDF 中的文本。</p> : null}
-                {!numeric && !reference && !referenceVerification && active && item.finding.suggestion && (!repairEnabled || (!onLoadRepairSuggestion && !onGenerateRepairSuggestion)) ? (
+                {!numeric && !reference && !referenceVerification && active && item.finding.suggestion
+                  && (showNumberingAdvice || !repairEnabled || (!onLoadRepairSuggestion && !onGenerateRepairSuggestion)) ? (
                   <div className={`mt-3 rounded-lg bg-white p-3 text-slate-600 ${numeric ? 'text-sm leading-6' : 'text-xs leading-5'}`}>
                     <strong className="text-slate-800">修改建议：</strong>
                     {suggestionText}
@@ -420,7 +424,7 @@ export function FindingsPane({
                     {repairError ? (
                       <div className="mt-2 text-xs leading-5 text-slate-600" role="status">
                         <p>{repair ? '本次更新暂未完成，继续显示已保存的修复建议。' : (repairError || '修复建议暂未生成，可点击按钮重试。')}</p>
-                        {!repair && item.finding.suggestion ? (
+                        {!repair && item.finding.suggestion && !showNumberingAdvice ? (
                           <p className="mt-2 rounded-lg bg-slate-50 p-3"><strong>规则修改提示：</strong>{suggestionText}</p>
                         ) : null}
                         {!repair && onSuggestionFeedback ? <FeedbackControls

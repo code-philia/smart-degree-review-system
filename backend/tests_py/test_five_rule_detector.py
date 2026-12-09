@@ -1,9 +1,12 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
+import pymupdf
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from five_rule_detector import Line, detect_lines
+from five_rule_detector import Line, detect_lines, detect_pdf
 
 
 def line(page, text, y=100, x0=60):
@@ -71,6 +74,30 @@ class FiveRuleDetectorTests(unittest.TestCase):
         result = detect_lines(lines, [18])['18']
         self.assertEqual(result['status'], 'completed')
         self.assertEqual([f['token'] for f in result['findings']], ['9-99'])
+
+    def test_rule_18_does_not_join_an_identifier_suffix_to_a_list_number(self):
+        lines = [line(1, '第2章 方法', 50),
+                 line(1, '(2.1)', 100, 480),
+                 line(1, 'static +nreq', 120, 320),
+                 line(1, '(3) 依据作业量估算组织进度。', 140, 110),
+                 line(1, 'The derivation uses Eq.', 200),
+                 line(1, '(4) to estimate the remaining time.', 220),
+                 line(1, '同一段文字仍可能正确引用Eq.(5)。', 260)]
+
+        result = detect_lines(lines, [18])['18']
+
+        self.assertEqual([f['token'] for f in result['findings']], ['4', '5'])
+
+    def test_rule_18_suggests_using_one_number_per_equation(self):
+        lines = [line(1, '第2章 方法', 50),
+                 line(1, '(1.1)', 100, 480),
+                 line(1, '根据式（1）计算，并根据式（1.1）验证。', 140)]
+
+        result = detect_lines(lines, [18])['18']
+
+        self.assertEqual([f['token'] for f in result['findings']], ['1'])
+        self.assertIn('请确认同一个公式在全文只使用一个编号（避免同时出现式1和式1.1的情况）。',
+                      result['findings'][0].get('suggestion', ''))
 
     def test_rule_18_supports_single_number_formula_references_and_labels(self):
         lines = [line(1, '第2章 方法', 50),
@@ -153,6 +180,49 @@ class FiveRuleDetectorTests(unittest.TestCase):
         self.assertEqual(len(result['findings']), 1)
         self.assertEqual(result['findings'][0]['page'], 1)
         self.assertEqual(result['findings'][0]['actual_page'], 1)
+
+    def test_rule_28_requires_independent_page_numbers_when_inferred_offsets_compete(self):
+        lines = [line(1, '目录', 40)]
+        for logical in range(1, 11):
+            name = f'{logical} 测试章节{logical}'
+            shown = logical if logical <= 4 else logical + 1
+            physical = logical + 2
+            lines.extend((line(1, f'{name}...............{shown}', 80 + logical * 20),
+                          line(physical, name, 90)))
+        result = detect_lines(lines, [28])['28']
+        self.assertEqual(result['status'], 'unsupported')
+        self.assertEqual(result['findings'], [])
+
+        printed = [line(physical, str(physical - 2), 750, 295) for physical in range(3, 13)]
+        result = detect_lines(lines + printed, [28])['28']
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual([item['actual_page'] for item in result['findings']], list(range(5, 11)))
+
+    def test_rule_28_uses_native_link_to_disambiguate_duplicate_body_heading(self):
+        for shown in (2, 8):
+            with self.subTest(shown=shown), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / 'toc-link.pdf'
+                with pymupdf.open() as pdf:
+                    for _ in range(9):
+                        pdf.new_page(width=600, height=800)
+                    toc = pdf[0]
+                    toc.insert_text((60, 50), 'Contents', fontsize=16)
+                    for logical in range(1, 7):
+                        name = f'{logical}. Study stage {chr(64 + logical)}'
+                        y = 75 + logical * 25
+                        toc.insert_text((60, y), f'{name} .................... {shown if logical == 2 else logical}')
+                        body = pdf[logical + 1]
+                        body.insert_text((60, 100), name, fontsize=16)
+                        body.insert_text((290, 750), str(logical), fontsize=12)
+                        if logical == 2:
+                            pdf[2].insert_text((210, 400), name, fontsize=16)
+                        toc.insert_link({'kind': pymupdf.LINK_GOTO, 'from': pymupdf.Rect(55, y-15, 360, y+4),
+                                         'page': logical + 1, 'to': pymupdf.Point(60, 85)})
+                    pdf.save(source)
+                result = detect_pdf(source, [28])['rules']['28']
+                self.assertEqual(result['status'], 'completed')
+                self.assertEqual([(item['actual_page'], item['body_pdf_page']) for item in result['findings']],
+                                 [] if shown == 2 else [(2, 4)])
 
     def test_rule_28_ignores_word_joiner_before_toc_page_number(self):
         lines = [line(1, 'Contents', 40)]

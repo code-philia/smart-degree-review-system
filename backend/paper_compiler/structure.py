@@ -8,13 +8,13 @@ _ROMAN_NUMBER = r'(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|i
 _ENGLISH_CHAPTER_PREFIX = re.compile(
     rf'^chapter\s+(?P<number>\d+|{_ROMAN_NUMBER})(?=$|[\s:：\-–—]|[.．](?!\d))'
     r'(?:\s*[:：\-–—.．]\s*|\s+)?', re.I)
-_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview))?)$', re.I)
+_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview|literature\s+review))?)$', re.I)
 _PREFACE_CHAPTER = re.compile(r'^第\s*[一1]\s*章[\s:：-]*前\s*言$')
 _CONCLUSION_COMPOSITE_TITLES = (
     r'(?:讨论[与和及](?:全文)?总结|(?:研究)?结论[与和及](?:相关|政策)建议|'
-    r'(?:全文)?讨论[与和及]结论|'
+    r'(?:总|全文)?讨论[与和及]结论|'
     r'(?:主要|研究)?结论[与和及](?:(?:政策|管理|实践|理论)?启示)|'
-    r'(?:主要|研究)?结论[、及与和](?:(?:主要)?创新点|(?:政策|管理|实践|理论)?启示)[与和及](?:未来)?展望|'
+    r'(?:主要|研究)?结论[、及与和](?:(?:主要)?创新点|(?:政策|管理|实践|理论)?启示|(?:政策|对策)建议)[与和及](?:未来)?展望|'
     r'discussion\s+and\s+conclusions?|discussion\s*,\s*conclusions?\s*,?\s+and\s+policy\s+recommendations?)'
 )
 _CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究(?:成果)?|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|(?:研究|后续|(?:未来)?工作)展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{_CONCLUSION_COMPOSITE_TITLES})$', re.I)
@@ -133,6 +133,23 @@ def _wrapped_conclusion_title(page, line, following, normal_size):
     return None
 
 
+def _split_numbered_introduction(page, line, right, normal_size):
+    """Restore a short Chinese heading when the final glyph has a separate text box."""
+    text, tail = line['text'].strip(), right['text'].strip()
+    box, other = line.get('bbox'), right.get('bbox')
+    size, other_size = line.get('font_size', 0), right.get('font_size', 0)
+    if (not box or not other or not normal_size or size <= normal_size * 1.15
+            or not .9 * size <= other_size <= 1.1 * size
+            or box[1] >= page.get('height', 842) * .25
+            or abs(box[1] - other[1]) > size * .3
+            or not 0 <= other[0] - box[2] <= size * 1.5
+            or not _BARE_CHAPTER.fullmatch(text[:-1].strip())
+            or not re.fullmatch(r'[\u3400-\u9fff]', tail)):
+        return None
+    combined = text + tail
+    return combined if _INTRO.fullmatch(unnumbered_section_title(combined)) else None
+
+
 def _rows(page, *, with_source=False):
     lines = page.get('lines', [])
     normal_size = median([line['font_size'] for line in lines if line.get('font_size', 0) > 0] or [0])
@@ -161,7 +178,10 @@ def _rows(page, *, with_source=False):
                     text += ' ' + other
                     break
         elif index + 1 < len(lines):
-            text = _wrapped_conclusion_title(page, line, lines[index + 1], normal_size) or text
+            following = lines[index + 1]
+            text = (_split_numbered_introduction(page, line, following, normal_size)
+                    or _wrapped_conclusion_title(page, line, following, normal_size)
+                    or text)
         if text:
             values.append((index, text))
     # Join positioned short glyphs once, rather than generating overlapping

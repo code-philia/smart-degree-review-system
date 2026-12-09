@@ -192,3 +192,28 @@ def test_misspelled_abstract_heading_in_body_cannot_supply_an_abstract(tmp_path)
         doc.save(path)
     admission = check_document(path)
     assert '英文摘要' in admission['structure']['missing_sections']
+
+
+@pytest.mark.parametrize("continuation", [True, False])
+def test_keyword_wrap_reassembles_justified_native_heading_fragments(continuation):
+    from test_display_math_period_scope import native_ir
+
+    native_rows = [
+        ("This study examines the structure of complex documents.", [90, 150, 490, 165], 1),
+        ("KEYWORDS: machine-assisted analysis, automated document", [90, 552, 518, 572], 2),
+    ]
+    if continuation:
+        native_rows.extend([
+            ("review,", [90, 577, 131, 597], 3),
+            ("quality", [145, 577, 200, 597], 3),
+            ("control,", [214, 577, 269, 597], 3),
+            ("proof", [283, 577, 322, 597], 3),
+            ("verification and evaluation", [335, 577, 518, 597], 3),
+            ("methods", [90, 602, 147, 622], 4),
+        ])
+    ir = native_ir(native_rows)
+    for node in ir["nodes"]:
+        if any(span.get("bbox", [0, 0])[1] >= 552 for span in node["provenance"]):
+            node["kind"] = "Heading"
+    assert [finding["message"] for finding in findings(ir)] == (
+        [] if continuation else [MESSAGE.format("英文", 2)])

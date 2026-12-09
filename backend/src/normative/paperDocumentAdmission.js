@@ -12,7 +12,7 @@ const NO_EXTRACTABLE_TEXT = 'pdf_no_extractable_text';
 const NO_EXTRACTABLE_TEXT_MESSAGE = 'PDF 没有可提取的文本，请从源文件重新导出可选中、可搜索文字的 PDF 后再上传。';
 const THESIS_ONLY_MESSAGES = new Map([
   ['thesis_proposal_not_thesis', '系统只支持学位论文，不支持开题报告检测。'],
-  ['research_article_not_thesis', '系统只支持学位论文，不支持会议期刊论文检测。'],
+  ['research_article_not_thesis', '系统只支持学位论文，不支持会议期刊论文检测，也不支持学位论文草稿检测。'],
 ]);
 const THESIS_PROFILES = new Set(['chinese-thesis', 'english-thesis']);
 const REQUIRED_SECTIONS = ['摘要', '英文摘要', '关键词', '目录', '引言', '主体', '结论', '参考文献'];

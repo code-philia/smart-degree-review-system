@@ -46,7 +46,10 @@ _MILLER_DIRECTION_CONTEXT = re.compile(
 _DIMENSION_ROW = re.compile(r'^\s*\[\s*\d+(?:\s*[,，]\s*\d+)*\s*\]\s*$')
 _STORED_VARIABLE = re.compile(r'^[A-Za-z_]\w{0,12}\s*[(（](?:HBM|DRAM|SRAM|BRAM|DDR\d?|memory)[)）]$', re.I)
 # A bare 式 can introduce an equation, but 方式/模式/形式/范式： often introduce numbered lists.
-_FORMULA_REFERENCE = re.compile(r'(?:公式[\s:：]*|(?<![公方模形范样类])式\s*|equation[\s:：]*|eq\.?[\s:：]*)[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]', re.I)
+# An English marker must not be the suffix of a formula variable such as nreq.
+_FORMULA_REFERENCE = re.compile(
+    r'(?:公式[\s:：]*|(?<![公方模形范样类])式\s*|(?<![A-Za-z0-9_])(?:equation|eq\.?)[\s:：]*)'
+    r'[（(]\s*(\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z]?)\s*[)）]', re.I)
 # Bare English references require chapter numbering; EQ1 and equation 4x are also code/data.
 _BARE_EN_FORMULA_REFERENCE = re.compile(r'\b(?:equations?|eqs?\.?)[\s:：]*(\d+(?:\s*[.．–—－−-]\s*\d+)+[a-z]?)(?!\w|[.．–—－−-]\s*\d|[–—－−-]\s*$)', re.I)
 _DISPLAY_FORMULA_NUMBER = r'\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z\U0001d400-\U0001d6a5]?'
@@ -118,6 +121,7 @@ class Line:
     math_ranges: tuple[tuple[int, int], ...] = ()
     direction: tuple[float, float] = (1., 0.)
     outlined_formula_tag: bool = False
+    navigation_targets: tuple[int, ...] = ()
 
 
 def _has_outlined_parentheses(curves: list[pymupdf.Rect], box: tuple[float, float, float, float],
@@ -148,8 +152,11 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
             outlined_curves = None
             # Only citation-named native links can validate unbracketed integers.
             # Character boxes ensure that unrelated numbers on the row stay data.
-            citation_rects = [link['from'] for link in page.get_links()
-                              if re.match(r'^cit(?:e|ation)[.:_@-]', str(link.get('nameddest', '')), re.I)] if hasattr(page, 'get_links') else []
+            links = page.get_links() if hasattr(page, 'get_links') else []
+            citation_rects = [link['from'] for link in links
+                              if re.match(r'^cit(?:e|ation)[.:_@-]', str(link.get('nameddest', '')), re.I)]
+            navigation_links = [(link['from'], link['page'] + 1) for link in links
+                                if link.get('kind') == pymupdf.LINK_GOTO and 0 <= link.get('page', -1) < len(pdf)]
             text_kind = 'rawdict' if citation_rects else 'dict'
             for block in page.get_text(text_kind, sort=True, flags=text_flags)['blocks']:
                 if block['type'] != 0:
@@ -204,10 +211,13 @@ def extract_lines(pdf_path: Path) -> tuple[list[Line], int]:
                             first_span = raw['spans'][0]
                             outlined_tag = _has_outlined_parentheses(outlined_curves, box,
                                                                    first_span['origin'][1], first_span['size'])
+                        center_y = (box[1] + box[3]) / 2
+                        navigation_targets = tuple(sorted({target for rect, target in navigation_links
+                            if rect.y0 <= center_y <= rect.y1 and min(rect.x1, box[2]) > max(rect.x0, box[0])}))
                         lines.append(Line(page_number, content, box,
                                           page.rect.width, page.rect.height, tuple(span_sizes),
                                           tuple(citation_links), tuple(superscript_ranges),
-                                          tuple(math_ranges), direction, outlined_tag))
+                                          tuple(math_ranges), direction, outlined_tag, navigation_targets))
         return lines, len(pdf)
 
 
@@ -256,8 +266,9 @@ def _visual_rows(lines: list[Line]) -> list[Line]:
             group.sort(key=lambda item: item.bbox[0])
             bbox = (min(item.bbox[0] for item in group), min(item.bbox[1] for item in group),
                     max(item.bbox[2] for item in group), max(item.bbox[3] for item in group))
+            targets = tuple(sorted({target for item in group for target in item.navigation_targets}))
             rows.append(Line(page, ' '.join(item.text for item in group), bbox,
-                             group[0].page_width, group[0].page_height))
+                             group[0].page_width, group[0].page_height, navigation_targets=targets))
     return rows
 
 
@@ -645,7 +656,9 @@ def _rule_18(body: list[Line]) -> dict:
                     continue
                 token = number if len(targets) == 1 else target
                 findings.append(_finding(18, line, f'公式引用 {number} 的目标 {target} 在公式编号中不存在',
-                                         token=token, text_range=[start, end]))
+                                         token=token, text_range=[start, end],
+                                         suggestion='请对照 PDF 原文核查该处，并按论文规范修订。'
+                                                    '请确认同一个公式在全文只使用一个编号（避免同时出现式1和式1.1的情况）。'))
     return _result(findings)
 
 
@@ -1478,11 +1491,16 @@ def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
     repeated = defaultdict(list)
     resolved = {}
     anchors = {}
-    for position, (heading, _, _, section) in enumerate(entries):
+    for position, (heading, _, entry, section) in enumerate(entries):
+        pages = dict(headings.get(heading, {}))
+        # A page link disambiguates only when the destination also carries an
+        # exact title match. A hyperlink alone does not prove a heading or page number.
+        if len(entry.navigation_targets) == 1 and entry.navigation_targets[0] in pages:
+            resolved[position] = anchors[position] = entry.navigation_targets[0]
+            continue
         if counts[heading, section] > 1:
             repeated[heading, section].append(position)
             continue
-        pages = dict(headings.get(heading, {}))
         if len(pages) == 1:
             anchors[position] = next(iter(pages))
         if not pages:
@@ -1519,7 +1537,16 @@ def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
     printed_matches = sum(physical in printed for _, physical, _ in matches)
     offsets = Counter(physical - shown for shown, physical, _ in matches)
     offset, support = offsets.most_common(1)[0]
-    offset_reliable = support >= max(3, int(len(matches) * .6))
+    # A dense group of subsections on one page cannot establish a numbering
+    # scheme. When substantial groups on different pages support two offsets,
+    # independent printed page numbers are required for a finding.
+    pages_by_offset = defaultdict(set)
+    for shown, physical, _ in matches:
+        pages_by_offset[physical - shown].add(physical)
+    matched_pages = {physical for _, physical, _ in matches}
+    competing_offset = any(other != offset and len(pages) >= max(3, len(matched_pages) * .2)
+                           for other, pages in pages_by_offset.items())
+    offset_reliable = support >= max(3, int(len(matches) * .6)) and not competing_offset
     if printed_matches < 5 and not offset_reliable:
         return _result(reason='未可靠识别正文印刷页码或目录物理页偏移')
     findings = []

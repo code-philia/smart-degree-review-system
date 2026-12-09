@@ -235,3 +235,28 @@ def test_centered_unnumbered_body_still_requires_a_peer_opening(evidence):
         rows[3]["text"] = "1.1 模型构建"
 
     assert assess_document_pages(pages)["missing_sections"] == ["主体"]
+
+
+@pytest.mark.parametrize("ending", ["第三章 研究结论、对策建议与展望", "第三章 总讨论与结论"])
+def test_final_chapter_combining_conclusions_with_discussion_or_recommendations(ending):
+    pages = native_thesis()
+    pages[6]["lines"][0] = line(ending)
+    assert assess_document_pages(pages)["structure"]["observed_sections"]["结论"] is True
+
+
+@pytest.mark.parametrize("actual_intro", [True, False])
+def test_chapter_one_combined_introduction_and_literature_review(actual_intro):
+    pages = native_thesis()
+    pages[4]["lines"][0] = line(
+        "Chapter 1 Introduction and Literature Review" if actual_intro else "Chapter 1 Literature Review")
+    assert assess_document_pages(pages)["structure"]["observed_sections"]["引言"] is actual_intro
+
+
+@pytest.mark.parametrize("aligned", [True, False])
+def test_split_last_glyph_of_numbered_introduction(aligned):
+    pages = native_thesis()
+    left = {**line("第1章 绪", x=245, y=102), "bbox": [245, 102, 317, 118]}
+    right_y = 102 if aligned else 144
+    right = {**line("论", x=333, y=right_y), "bbox": [333, right_y, 349, right_y + 16]}
+    pages[4]["lines"][:1] = [left, right]
+    assert assess_document_pages(pages)["structure"]["observed_sections"]["引言"] is aligned

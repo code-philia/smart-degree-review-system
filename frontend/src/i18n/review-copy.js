@@ -1,4 +1,5 @@
 /* Reviewed student-facing English. Chinese source copy remains unchanged. */
+export const equationNumberingAdvice='请确认同一个公式在全文只使用一个编号（避免同时出现式1和式1.1的情况）。';
 export const REVIEW_COPY={
  '中英文摘要有尚未核实的内容。报告仅列出已核实的结果。':'Some content in the Chinese and English abstracts could not be verified. The report lists only verified findings.',
  '正文错别字检测尚未完成。报告仅列出已核实的结果。':'The typo check is incomplete. The report lists only verified findings.',
@@ -32,6 +33,7 @@ export const REVIEW_COPY={
  '显示移动端主导航菜单。':'Shows the main navigation menu on mobile devices.',
  '提示':'Info','错误总数':'Total findings',
  '正文公式引用目标缺失':'Unmatched equation references',
+ [`请对照 PDF 原文核查该处，并按论文规范修订。${equationNumberingAdvice}`]:'Check the original PDF at this location and revise it according to the thesis requirements. Use one number for each equation throughout the thesis. For example, refer to the same equation consistently as Equation 1 or Equation 1.1.',
  '正文引文引用编号缺失':'Unmatched citation numbers',
  '目录中的核心内容页码系统性错位':'Contents page-number mismatch',
  '目录中的行号与正文页号系统性错位':'Contents page-number mismatch',

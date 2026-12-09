@@ -96,6 +96,18 @@ class ChapterHeaderPairTests(unittest.TestCase):
         self.assertEqual(self.tokens(), [])
 
 
+    def test_repeated_wrapped_thesis_title_is_chapter_page_furniture(self):
+        for page in (5, 7):
+            self.ir['layout']['pages'][page]['lines'] = [
+                {'id': f'banner-{page}', 'text': '示例大学 MBA 学位论⽂', 'bbox': [60, 71, 185, 83]},
+                {'id': f'title-{page}', 'text': '论文题目：文档结构与长标题研', 'bbox': [300, 71, 525, 83]},
+            ]
+            self.add(f'tail-{page}', '究', page, 295, y=92)
+        self.assertEqual(self.tokens(), [])
+        self.add('carry', '本段正文承接上一章。', 5, 60, y=109)
+        self.assertEqual(self.tokens(), ['第2章方法'])
+
+
 
 if __name__ == '__main__':
     unittest.main()

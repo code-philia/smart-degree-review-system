@@ -77,7 +77,7 @@ it('uses degree thesis wording in a new generic document admission card', () => 
 });
 
 it.each([
-  ['research_article_not_thesis', '系统只支持学位论文，不支持会议期刊论文检测。'],
+  ['research_article_not_thesis', '系统只支持学位论文，不支持会议期刊论文检测，也不支持学位论文草稿检测。'],
   ['thesis_proposal_not_thesis', '系统只支持学位论文，不支持开题报告检测。'],
 ])('reports %s as a severe document admission failure', (reason_code, message) => {
   const selected = ['sjtu_rule_18', 'abstract_numeric_consistency_check'];
@@ -178,7 +178,7 @@ else { console.error('DETECTOR MUST NOT RUN');process.exit(9); }
     }
     if (mode === 'article') {
       expect(checked.result.document_validation.reason_code).toBe('research_article_not_thesis');
-      expect(checked.result.rule_runs[0].message).toBe('系统只支持学位论文，不支持会议期刊论文检测。');
+      expect(checked.result.rule_runs[0].message).toBe('系统只支持学位论文，不支持会议期刊论文检测，也不支持学位论文草稿检测。');
       expect(snapshots.at(-1).completed_rule_ids).toEqual([]);
     }
     if (mode === 'proposal') {
