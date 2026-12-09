@@ -892,6 +892,236 @@ def test_recovery_retires_grounded_qualitative_proposal_without_a_required_token
     assert not n._reject_ungrounded_proposals(rejected, [{'declarations': [wrong]}], context, [recovered])
 
 
+def test_qualitative_locator_row_can_share_a_span_with_an_independently_covered_result():
+    _, model, context, proposal = source_structure('本文测试融合模型。排序速度明显提升，准确率为92.5%。')
+    measured = n.resolve_structure(proposal, context, model)['declarations'][0]
+    extra = {**measured, 'id': 'qualitative', 'number': '', 'unit': '', 'metric': '排序速度',
+             'text': context['abstract_spans'][1]['text']}
+    errors = [{'declaration_id': 'qualitative', 'reason': 'invalid numeric value'}]
+
+    assert n._reject_ungrounded_proposals(errors, [{'declarations': [extra]}], context, [measured]) == ['qualitative']
+    assert n._reject_ungrounded_proposals(errors, [{'declarations': [extra]}], context, []) == []
+    missing = {**extra, 'metric': '准确率'}
+    assert n._reject_ungrounded_proposals(errors, [{'declarations': [missing]}], context, []) == []
+
+
+def test_non_literal_locator_metric_can_be_retired_when_only_qualitative_clause_is_unaddressed():
+    _, model, context, proposal = source_structure('本文考察融合模型。组间差异显著，准确率为92.5%。')
+    measured = n.resolve_structure(proposal, context, model)['declarations'][0]
+    extra = {**measured, 'id': 'qualitative', 'number': '', 'unit': '', 'metric': '队列比较的统计意义',
+             'text': context['abstract_spans'][1]['text']}
+    errors = [{'declaration_id': 'qualitative', 'reason': 'invalid numeric value'}]
+
+    assert n._reject_ungrounded_proposals(errors, [{'declarations': [extra]}], context, [measured]) == ['qualitative']
+
+
+def test_native_monetary_unit_is_preserved_across_a_pdf_line_break():
+    source = '该方案预计每年节省费用520 万\n元，缩短调度时间8 天。'
+    candidates, _ = n.numeric_candidates(source)
+
+    amount = next(row for row in candidates if row['value'] == '520')
+    assert amount['unit'] == '万元'
+    assert n._locator_source_unit(source, amount['end']) == '万元'
+
+
+def test_native_molar_energy_interval_preserves_both_measured_endpoints():
+    source = '结合能为−5.473 至 −4.103 kcal/mol。'
+    candidates, _ = n.numeric_candidates(source)
+
+    assert [(row['value'], row['unit']) for row in candidates] == [('5.473', 'kcal/mol'), ('4.103', 'kcal/mol')]
+
+
+def test_statistical_confidence_level_is_a_qualifier_and_interval_bounds_are_retained():
+    source = '干预前后差值降低0.064分（95%CI：−0.098 至 −0.030）。'
+    candidates, _ = n.numeric_candidates(source)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('0.064', None), ('95', 'comparison_condition'), ('0.098', None), ('0.03', None),
+    ]
+
+
+def test_calendar_components_in_a_result_sentence_are_not_measurement_candidates():
+    text = '统计覆盖2021年7月到2026年1月两组数据，处理时间降低20%。'
+    candidates, excluded = n.numeric_candidates(text)
+
+    assert [row['value'] for row in candidates] == ['20']
+    assert {row['value'] for row in excluded if row['reason'] == 'calendar_date'} == {'2021', '7', '2026', '1'}
+
+
+def test_named_alloy_grade_is_distinct_from_a_typed_measured_quantity():
+    text = '比较 Custom 465 钢的原始组织，平均晶粒尺寸为12.8 μm。'
+    candidates, excluded = n.numeric_candidates(text)
+
+    assert [row['value'] for row in candidates] == ['12.8']
+    assert [(row['value'], row['reason']) for row in excluded] == [('465', 'identifier_or_metric_index')]
+
+
+def test_unitless_ordered_measurements_keep_uncertainty_with_each_center():
+    text = '与三个参照化合物对应的系数分别为2.65±0.10、2.64±0.09和2.58±0.11，组间差异显著。'
+    candidates, _ = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('condition_kind')) for row in candidates] == [
+        ('2.65', None), ('0.1', 'measurement_uncertainty'), ('2.64', None),
+        ('0.09', 'measurement_uncertainty'), ('2.58', None), ('0.11', 'measurement_uncertainty'),
+    ]
+
+
+def test_classification_task_size_remains_a_condition_for_measured_accuracy():
+    text = '在数据集上完成166类分类任务，准确率提高33.78%。另有方法将可识别的故障类别数增加至166类。'
+    candidates, _ = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('166', 'comparison_condition'), ('33.78', None), ('166', None),
+    ]
+
+
+def test_modal_missingness_assigned_as_a_test_condition_is_distinct_from_a_measured_rate():
+    text = '模态缺失率为0.9时，分类准确率提高33.78%。实际检测发现，模态缺失率为12.7%。'
+    candidates, _ = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('0.9', 'comparison_condition'), ('33.78', None), ('12.7', None),
+    ]
+
+
+def test_pdf_page_counter_tokens_do_not_become_numeric_results():
+    text = '在本组中错误率降低到70%。第 2 页，共 70 页\n另一个试验的错误率降低到2%。'
+    candidates, excluded = n.numeric_candidates(text)
+
+    assert [row['value'] for row in candidates] == ['70', '2']
+    assert [(row['value'], row['reason']) for row in excluded] == [('2', 'pagination'), ('70', 'pagination')]
+
+
+def test_page_count_proposal_is_excluded_without_retiring_shared_real_claim():
+    _, model, context, structure = source_structure('本文提出融合模型。准确率92.5%，第 2 页，共 70 页\n。')
+    extra = {**structure['declarations'][0], 'id': 'footer', 'number': '70', 'unit': '页', 'metric': '总页数'}
+    structure['declarations'].append(extra)
+    structure['mappings'].append({**copy.deepcopy(structure['mappings'][0]), 'declaration_id': 'footer'})
+    resolved = n.resolve_structure(structure, context, model)
+    cleaned, audit = n.prune_non_numeric_declarations(resolved, context)
+
+    assert [row['id'] for row in cleaned['declarations']] == ['d1']
+    assert [row['reason'] for row in audit] == ['source_page_counter']
+
+
+def test_duplicate_folio_on_same_footer_line_is_excluded_but_next_line_result_remains():
+    duplicated = '实验准确率明显改善，第 2 页，共 70 页2\n后续研究将继续深入。'
+    actual = '第 2 页，共 70 页\n2%的误差是本次实验测得。'
+
+    candidates, excluded = n.numeric_candidates(duplicated)
+    assert candidates == []
+    assert [(row['value'], row['reason']) for row in excluded] == [('2', 'pagination'), ('70', 'pagination'), ('2', 'pagination')]
+    assert [row['value'] for row in n.numeric_candidates(actual)[0]] == ['2']
+
+
+def test_literal_procurement_project_amount_is_context_for_the_reported_experiment():
+    text = '将流程用于520万\n元的校级采购项目，交付周期缩短8天。该项目费用实际节省125万元。'
+    candidates, _ = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('520', 'comparison_condition'), ('8', None), ('125', None),
+    ]
+
+
+def test_shared_millimeter_unit_binds_both_ordered_measured_differences():
+    source = '两项轮廓量相对参照组分别相差3.18和4.67毫米。'
+    candidates, _ = n.numeric_candidates(source)
+
+    assert [(row['value'], row['unit']) for row in candidates] == [('3.18', 'mm'), ('4.67', 'mm')]
+
+
+def test_native_heat_conditions_preserve_grain_size_results():
+    text = ('比较Custom 465退火组织。800 ℃处理5 s后，平均晶粒尺寸为350 nm。'
+            '820 ℃及850 ℃时，晶粒尺寸分别为390 nm和450 nm。')
+    candidates, excluded = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('800', 'comparison_condition'), ('5', 'comparison_condition'), ('350', None),
+        ('820', 'comparison_condition'), ('850', 'comparison_condition'), ('390', None), ('450', None),
+    ]
+    assert any(row['value'] == '465' and row['reason'] == 'identifier_or_metric_index' for row in excluded)
+
+
+def test_native_heat_treatment_schedule_values_stay_conditions_for_material_readings():
+    text = ('比较Custom 465马氏体时效不锈钢6.2%的处理结果。800℃退火处理的试样强度提升12%。'
+            '800 ℃ × 5 s及平均有效晶粒尺寸350 nm，820 ℃和850 ℃短时加热后平均有效尺寸为390 nm和450 nm。')
+    candidates, excluded = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('6.2', None), ('800', 'comparison_condition'), ('12', None), ('800', 'comparison_condition'),
+        ('5', 'comparison_condition'), ('350', None), ('820', 'comparison_condition'),
+        ('850', 'comparison_condition'), ('390', None), ('450', None),
+    ]
+    assert any(row['value'] == '465' and row['reason'] == 'identifier_or_metric_index' for row in excluded)
+
+
+def test_temperature_strain_and_cold_rolling_qualify_actual_material_results():
+    text = ('试样经99%冷轧，真应变低于5.0%时平均硬度提高12%。'
+            '800 ℃\n 5 s及其对应材料的平均有效晶粒尺寸350 nm。'
+            '820 ℃和850 ℃短时再结晶后平均有效尺寸分别为390 nm和450 nm。')
+    candidates, _ = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('99', 'comparison_condition'), ('5', 'comparison_condition'), ('12', None),
+        ('800', 'comparison_condition'), ('5', 'comparison_condition'), ('350', None),
+        ('820', 'comparison_condition'), ('850', 'comparison_condition'), ('390', None), ('450', None),
+    ]
+
+
+def test_layout_split_thermal_process_names_and_strain_thresholds_are_setup():
+    text = ('真应变超过5.0%后强度上升，在12.0%的应变时观察到明显变化。'
+            '800 ℃退\n火5 s及复测，其平均有效晶粒尺寸为350 nm。'
+            '820 ℃和850 ℃短时退\n火后，平均晶粒尺寸分别为390 nm和450 nm。')
+    candidates, _ = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('role')) for row in candidates] == [
+        ('5', 'comparison_condition'), ('12', 'comparison_condition'), ('800', 'comparison_condition'),
+        ('5', 'comparison_condition'), ('350', None), ('820', 'comparison_condition'),
+        ('850', 'comparison_condition'), ('390', None), ('450', None),
+    ]
+
+
+def test_per_standard_deviation_predictor_is_a_condition_and_actual_funding_is_measured():
+    text = '每升高1个标准差，平均得分降低0.064分。实际运营经费为44.00万元和20.00万元。'
+    candidates, _ = n.numeric_candidates(text)
+
+    assert [(row['value'], row.get('unit'), row.get('role')) for row in candidates] == [
+        ('1', None, 'comparison_condition'), ('0.064', '分', None), ('44', '万元', None), ('20', '万元', None),
+    ]
+    budget, _ = n.numeric_candidates('按经费上限100万元设置方案。')
+    assert all(row.get('role') == 'comparison_condition' for row in budget)
+
+
+def test_point_estimate_carries_the_printed_confidence_interval_into_validation():
+    _, model, context, structure = source_structure(
+        '本文评估一种融合方案。平均评分降低0.064分（95%CI：−0.098至−0.030）。')
+    structure['declarations'][0].update(number='0.064', metric='评分降低幅度', unit='分', condition='')
+    resolved = n.resolve_structure(structure, context, model)
+    claim = resolved['declarations'][0]
+
+    assert n.numeric_declaration_values(claim) == {'0.064', '0.098', '0.03'}
+    assert '−0.098至−0.030' in claim['text']
+    assert n._uncovered_structure_candidates([claim], context) == []
+    assert n.validate_structure(resolved, context, model)
+    assert n.resolve_structure(resolved, context, model)['declarations'][0] == claim
+
+
+def test_confidence_interval_verdict_needs_evidence_of_both_printed_bounds():
+    quote = '平均评分降低0.064分（95%CI：−0.098至−0.030）。'
+    _, model, context, structure = source_structure('本文评估一种融合方案。' + quote)
+    structure['declarations'][0].update(number='0.064', metric='评分降低幅度', unit='分', condition='')
+    declaration = n.resolve_structure(structure, context, model)['declarations'][0]
+    rows = [
+        {'declaration_id': 'd1', 'declaration': declaration, 'status': 'consistent', 'reason': '', 'suggestion': '',
+         'evidence': [{'quote': body, 'page': 8}]}
+        for body in (quote, '平均评分降低0.064分。', '平均评分降低0.064分（95%CI：−0.098至0.030）。')
+    ]
+
+    n.conservative_evidence_guard(rows)
+
+    assert [row['status'] for row in rows] == ['consistent', 'inconclusive', 'inconclusive']
+
+
 def test_load_condition_and_dimension_label_leave_measured_outcomes_in_scope():
     abstract = ('在户外400 W·m-2 热负荷下，3D 打印材料的热源温度平均低18.8 ℃。'
                 '测得热流密度为400 W·m-2。于4 °C 进行冷藏期间，实测损失率为15%。')

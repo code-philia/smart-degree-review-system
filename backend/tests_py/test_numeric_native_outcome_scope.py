@@ -47,6 +47,38 @@ def test_configuration_forecasts_and_prior_results_do_not_admit_sections(source)
     assert not n.experimental_support(model, 'exp')
 
 
+@pytest.mark.parametrize(('title', 'text'), [
+    ('3.3.1 员工规模与职称结构特征', '研发人员为375人，其中高级人员占比为23.5%。'),
+    ('4.2.1 营业收入与盈利表现', '上年净利润为4820万元，本年净利润增幅达47.6%。'),
+    ('4.3 初始组织', '原始组织的平均晶粒尺寸为12.8 μm，晶粒呈等轴状。'),
+    ('6.3 退火后组织的力学性能', '样品的屈服强度为415 MPa，伸长率为12%。'),
+    ('5.5 数值结果', '图9给出了两种工况的计算值，平均峰值降低21%。'),
+    ('6.4.1 上轮问题的整改状况', '本轮完成整改12项，整改完成率为92%。'),
+    ('5.2 两组患者在固定年龄的差异', '相对参照组，该组的平均距离差值为4.67 mm。'),
+])
+def test_native_statistical_and_measurement_sections_support_numeric_review(title, text):
+    _, _, model = comparison_case(text)
+    model['sections']['exp']['title'] = title
+    model['pages'][8]['lines'][0]['text'] = title
+
+    assert n.experimental_support(model, 'exp')
+
+
+@pytest.mark.parametrize(('title', 'text'), [
+    ('4.3 初始组织', '已有研究指出平均晶粒尺寸为12.8 μm。'),
+    ('4.2.1 营业收入与盈利表现', '预计下一年净利润增幅达到47.6%。'),
+    ('6.3 退火后组织的力学性能', '预计样品的屈服强度为415 MPa。'),
+    ('6.4.1 上轮问题的整改状况', '要求整改完成率为92%。'),
+    ('5.2 两组患者在固定年龄的差异', '正常差异为3 mm。'),
+])
+def test_native_result_titles_require_observed_quantities(title, text):
+    _, _, model = comparison_case(text)
+    model['sections']['exp']['title'] = title
+    model['pages'][8]['lines'][0]['text'] = title
+
+    assert not n.experimental_support(model, 'exp')
+
+
 def test_named_outcomes_keep_reported_values_separate_from_specs_and_projections():
     from numeric_named_outcomes import named_outcomes
 

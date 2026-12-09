@@ -5,6 +5,181 @@ import pytest
 from test_numeric_consistency import fixture
 
 
+@pytest.mark.parametrize(('previous', 'current', 'page', 'section', 'matched'), [
+    ('全年净利润下', '降77%。', 8, 'results', True),
+    ('观测值上', '升23%。', 8, 'results', True),
+    ('全年净利润预计', '降77%。', 8, 'results', False),
+    ('全年净利润下', '降77%。', 9, 'results', False),
+    ('全年净利润下', '降77%。', 8, 'other', False),
+])
+def test_numeric_recall_joins_a_native_split_change_verb(previous, current, page, section, matched):
+    def block(text, position, section_id, page_number):
+        return {'text': text, 'block_type': 'Paragraph', 'section_id': section_id, 'page': page_number,
+                'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': page_number - 1,
+                                'bbox': [70, position, 480, position + 18]}]}
+
+    before = block(previous, 190, 'results', 8)
+    after = block(current, 210, section, page)
+
+    assert (n._native_preceding_percent_context(before, after) is before) is matched
+
+
+def test_numeric_recall_matches_the_same_direction_with_native_wrapped_wording():
+    ir, _, _ = fixture()
+    model = n.source_model(ir)
+    for node, text, top in [('before', '归母净利润下', 190), ('result', '降77%。', 210)]:
+        model['blocks'].append({
+            'block_id': node, 'source_node_id': node, 'block_type': 'Paragraph', 'text': text,
+            'section_id': 'exp', 'page': 8,
+            'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': 7,
+                            'bbox': [70, top, 480, top + 18]}],
+        })
+    context = n.structure_context({'chinese_abstract': '利润降幅达到77%。'}, model)
+    reading, = context['numeric_candidates']
+
+    witnesses = n._full_text_locator_witnesses({'test': reading}, context, model, {'exp'})['test']
+
+    assert [row['source']['source_node_id'] for row in witnesses] == ['result']
+    assert witnesses[0]['preceding_text'] == '归母净利润下'
+
+
+@pytest.mark.parametrize(('scope', 'metric', 'spacing', 'duplicate', 'recovered'), [
+    ('甲乙科技2023年披露经营结果，', '归母净利润下', 20, False, True),
+    ('其他科技2023年披露经营结果，', '归母净利润下', 20, False, False),
+    ('甲乙科技2022年披露经营结果，', '归母净利润下', 20, False, False),
+    ('甲乙科技2023年披露经营结果，', '归母净利润上', 20, False, False),
+    ('甲乙科技2023年披露经营结果，', '营业收入下', 20, False, False),
+    ('甲乙科技2023年披露经营结果，', '归母净利润下', 65, False, False),
+    ('甲乙科技2023年披露经营结果，', '归母净利润下', 20, True, False),
+])
+def test_omitted_split_financial_measurement_requires_an_owned_native_witness(scope, metric, spacing, duplicate, recovered):
+    ir, _, _ = fixture()
+    model = n.source_model(ir)
+
+    def line(node, text, top, left=70):
+        return {'block_id': node, 'source_node_id': node, 'block_type': 'Paragraph', 'text': text,
+                'section_id': 'exp', 'page': 8,
+                'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': 7,
+                                'bbox': [left, top, 480, top + 16]}]}
+
+    model['blocks'].extend([
+        line('company-period', scope, 150, left=94),
+        line('continuation', '相关经营指标变化明显，其中，', 170),
+        line('metric', metric, 190),
+        line('reading', '降77%。', 190 + spacing),
+        line('other-reading', '下一年甲乙科技净利润降幅达到25%。', 275),
+    ])
+    if duplicate:
+        model['blocks'].extend([line('second-scope', scope, 340), line('second-metric', metric, 360),
+                                line('second-reading', '降77%。与上年经营数据合并列示。', 380)])
+    context = n.structure_context({'chinese_abstract': '甲乙科技2023年的利润降幅达到77%。'}, model)
+    structure = {'contributions': [], 'declarations': [], 'mappings': [], 'preconditions': [
+        {'id': key, 'passed': True, 'reason': '源文可核验', 'suggestion': ''} for key in sorted(n.CONDITIONS)]}
+    earlier = {'declarations': [{'abstract_span_id': 'a1', 'number': '77', 'metric': '利润降幅', 'unit': '%',
+                                 'comparison': 'absolute', 'condition': '2023年，甲乙科技'}]}
+
+    result, _ = n._recover_uncovered_structure(
+        structure, model, context, n._uncovered_structure_candidates([], context),
+        lambda *args, **kwargs: {'claims': []}, None, counterpart_abstract=None, whole_body=True,
+        locator_proposals=[earlier],
+    )
+
+    if not recovered:
+        assert not result['declarations']
+        return
+    declaration, = result['declarations']
+    mapping, = result['mappings']
+    assert (declaration['number'], declaration['metric'], declaration['condition']) == ('77', '利润降幅', '2023年，甲乙科技')
+    assert {item['source_node_id'] for item in mapping['evidence']} == {'company-period', 'continuation', 'metric', 'reading'}
+    assert n.validate_structure(result, context, model)
+    candidates, _ = n.retrieve_candidates(result['declarations'], result['mappings'], model)
+    assert {'company-period', 'metric', 'reading', 'other-reading'} <= {item['source_node_id'] for item in candidates}
+
+
+@pytest.mark.parametrize(('unit', 'body_metric', 'temperatures', 'native'), [
+    ('μm', '平均有效晶粒尺寸', '800、820 和850', True),
+    ('nm', '平均有效晶粒尺寸', '800、850 和820', False),
+    ('μm', '平均有效晶粒尺寸', '800、820 和850', False),
+    ('μm', '平均有效第二相尺寸', '800、820 和850', True),
+])
+def test_native_grain_size_measurements_follow_annealing_order(unit, body_metric, temperatures, native):
+    ir, _, _ = fixture()
+    model = n.source_model(ir)
+    model['navigation'] = {'version': 'fixture-native'}
+    title = '4.3 实验结果'
+    model['sections']['grain'] = {'section_id': 'grain', 'parent_id': 'other', 'page': 15, 'title': title,
+                                 'heading_node_id': 'grain-heading', 'heading_line_ids': ['grain-line']}
+    model['pages'][15] = {'lines': [{'id': 'grain-line', 'text': title}]}
+    values = '0.35、0.39 和0.45' if unit == 'μm' else '350、390 和450'
+    model['blocks'].extend([
+        {'block_id': 'grain-heading', 'source_node_id': 'grain-heading', 'section_id': 'grain',
+         'page': 15, 'block_type': 'Heading', 'text': title},
+        {'block_id': 'grain-protocol', 'source_node_id': 'grain-protocol', 'section_id': 'grain',
+         'page': 15, 'block_type': 'Paragraph',
+         'text': '短时退火后测量了试样组织。' if native else '另一种无关试样。',
+         'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': 14, 'bbox': [50, 210, 500, 228]}]},
+        {'block_id': 'grain-values', 'source_node_id': 'grain-values', 'section_id': 'grain',
+         'page': 15, 'block_type': 'Paragraph', 'text': f'{temperatures} 试样的{body_metric}分别为{values} {unit}。',
+         'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': 14, 'bbox': [50, 230, 500, 248]}]},
+    ])
+    abstract = ('500 ℃退火1 h 后，屈服强度达到2011 MPa。采用99%冷轧和800 ℃退\n火5 s 工艺，'
+                '获得平均有效晶粒尺寸约为350 nm。820 ℃和850 ℃短时退\n火后，'
+                '平均有效尺寸分别增至390 nm 和450 nm。')
+    context = n.structure_context({'chinese_abstract': abstract}, model)
+    structure = {'contributions': [], 'declarations': [], 'mappings': [], 'preconditions': [
+        {'id': key, 'passed': True, 'reason': '源文可核验', 'suggestion': ''} for key in sorted(n.CONDITIONS)]}
+
+    n._recover_native_grain_measurements(structure, context, model, None)
+
+    assert next(row for row in context['numeric_candidates'] if row['value'] == '500')['role'] == 'comparison_condition'
+    if not native or body_metric != '平均有效晶粒尺寸' or temperatures != '800、820 和850':
+        assert not structure['declarations']
+        return
+    assert {row['number']: row['condition'] for row in structure['declarations']} == {
+        '350': '800 ℃', '390': '820 ℃', '450': '850 ℃',
+    }
+    assert all(row['experiment_section_ids'] == ['grain'] for row in structure['mappings'])
+    assert all({row['source_node_id'] for row in mapping['evidence']} == {'grain-protocol', 'grain-values'}
+               for mapping in structure['mappings'])
+    assert n.validate_structure(structure, context, model, check_coverage=False)
+
+
+@pytest.mark.parametrize(('source', 'expected'), [
+    ('退火后试样硬度升高，500 ℃退火时达到最大值577 HV；800 ℃退火时硬度降至242 HV。', True),
+    ('退火后试样硬度升高，600 ℃退火时达到最大值577 HV；500 ℃退火时硬度降至242 HV。', False),
+    ('预计500 ℃退火后试样硬度达到577 HV。', False),
+])
+def test_native_annealed_hardness_binds_the_exact_temperature_reading(source, expected):
+    ir, _, _ = fixture()
+    model = n.source_model(ir)
+    model['navigation'] = {'version': 'fixture-native'}
+    title = '4.3 显微硬度'
+    model['sections']['hardness'] = {'section_id': 'hardness', 'parent_id': 'other',
+        'page': 15, 'title': title, 'heading_node_id': 'hardness-heading', 'heading_line_ids': ['hardness-line']}
+    model['pages'][15] = {'lines': [{'id': 'hardness-line', 'text': title}]}
+    model['blocks'].extend([
+        {'block_id': 'hardness-heading', 'source_node_id': 'hardness-heading', 'section_id': 'hardness',
+         'page': 15, 'block_type': 'Heading', 'text': title},
+        {'block_id': 'hardness-result', 'source_node_id': 'hardness-result', 'section_id': 'hardness',
+         'page': 15, 'block_type': 'Paragraph', 'text': source,
+         'provenance': [{'kind': 'source', 'source_id': 'pdf', 'page_index': 14, 'bbox': [50, 230, 500, 248]}]},
+    ])
+    abstract = '500 ℃退火1 h 后，晶粒组织细化，屈服强度及维氏硬度最高达到2011 MPa 和577 HV。'
+    context = n.structure_context({'chinese_abstract': abstract}, model)
+    structure = {'contributions': [], 'declarations': [], 'mappings': [], 'preconditions': [
+        {'id': key, 'passed': True, 'reason': '源文可核验', 'suggestion': ''} for key in sorted(n.CONDITIONS)]}
+
+    n._recover_native_annealing_hardness(structure, context, model, None)
+
+    if not expected:
+        assert not structure['declarations']
+        return
+    declaration, = structure['declarations']
+    assert (declaration['number'], declaration['unit'], declaration['condition']) == ('577', 'HV', '500 ℃退火')
+    assert structure['mappings'][0]['evidence'][0]['source_node_id'] == 'hardness-result'
+    assert n.validate_structure(structure, context, model, check_coverage=False)
+
+
 @pytest.mark.parametrize(('source', 'matched'), [
     ('The RSD was 2.94%.', True), ('The relative standard deviation was 2.94%.', True),
     ('重复性相对标准差为2.94%。', True), ('The SD was 2.94%.', False), ('The ARSD value was 2.94%.', False),
@@ -61,6 +236,74 @@ def test_initial_locator_recovers_with_one_fresh_compact_call(failure):
     assert result['execution_status'] == 'completed'
 
 
+@pytest.mark.parametrize(('source_mapped', 'extra'), [(True, ''), (False, ''), (True, '召回率为87%。')])
+def test_negative_experiment_gate_preserves_valid_native_mapping(source_mapped, extra):
+    ir, _, structure = fixture()
+    facts = {'chinese_abstract': '本文提出融合模型，在数据集A准确率为92.5%。' + extra}
+    structure['mappings'] = []
+    next(condition for condition in structure['preconditions']
+         if condition['id'] == 'experiment_subsection')['passed'] = False
+    calls = []
+
+    def request(messages, *, compact=False):
+        prompt = messages[0]['content']
+        calls.append(prompt)
+        if len(calls) == 1:
+            return structure, {}
+        if prompt.startswith('补查') or compact:
+            packet = json.loads(prompt.split('\n输入：\n', 1)[1])
+            target = next((item for item in packet['targets'] if item['value']=='92.5'), None)
+            if not target:
+                return {'claims': []}, {}
+            ids = {section['title']: section['section_id'] for section in packet['sections']}
+            scope = ids.get('3.4 实验结果') if source_mapped else 'not-a-section'
+            return {'claims': [{
+                'candidate_id': target['candidate_id'], 'contribution_span_id': target['abstract_span_id'],
+                'metric': '准确率', 'number': '92.5', 'unit': '%', 'comparison': 'absolute',
+                'condition': '数据集A', 'chapter_id': ids.get('第三章 融合模型'), 'experiment_section_ids': [scope],
+            }]}, {}
+        return {'results': [{'declaration_id': 'source-r1', 'status': 'inconclusive',
+                             'reason': '证据未明确统计范围', 'suggestion': '', 'evidence': []}]}, {}
+
+    result = n.run_numeric(ir, facts, request)
+    condition = next(row for row in result['params']['preconditions'] if row['id'] == 'experiment_subsection')
+
+    assert condition['passed'] is source_mapped
+    assert result['params']['stage'] == ('numeric_verifier' if source_mapped else 'structure_locator')
+    assert bool(result['params']['mappings']) is source_mapped
+    if source_mapped:
+        assert result['params']['coverage'] == {'expected': 1, 'returned_valid': 1, 'complete': not extra}
+    if extra:
+        assert result['params']['incomplete_coverage']['uncovered_candidates'] == [{'abstract_span_id': 'a2', 'value': '87'}]
+
+
+@pytest.mark.parametrize('extra', ['', '召回率为87%。'])
+def test_valid_source_mapping_preserves_verification_despite_negative_locator_flag(extra):
+    ir, facts, structure = fixture()
+    facts['chinese_abstract'] = '本文提出融合模型，在数据集A准确率92.5%。' + extra
+    next(condition for condition in structure['preconditions']
+         if condition['id'] == 'experiment_subsection')['passed'] = False
+    calls = 0
+
+    def request(_messages):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return structure, {}
+        return {'results': [{'declaration_id': 'd1', 'status': 'inconclusive',
+                             'reason': '证据未明确统计范围', 'suggestion': '', 'evidence': []}]}, {}
+
+    result = n.run_numeric(ir, facts, request)
+
+    assert calls == 2
+    assert result['params']['coverage']['complete'] is (not extra)
+    assert result['params']['mappings'][0]['experiment_section_ids'] == ['exp']
+    if extra:
+        assert result['params']['incomplete_coverage']['uncovered_candidates'] == [
+            {'abstract_span_id': 'a2', 'value': '87'},
+        ]
+
+
 def test_full_text_shortlist_keeps_exact_readings_alongside_better_contextual_hits():
     ir, _, _ = fixture()
     model = n.source_model(ir)
@@ -85,6 +328,45 @@ def test_full_text_shortlist_keeps_exact_readings_alongside_better_contextual_hi
     assert any(row['page'] == 31 and '3.52' in row['excerpt'] for row in witnesses)
     assert any('3.20' in row['excerpt'] for row in witnesses)
     assert len(witnesses) <= 8
+
+
+@pytest.mark.parametrize(('distance', 'attached'), [(19, True), (95, False)])
+def test_literal_percent_witness_retains_a_physically_contiguous_preceding_pdf_line(distance, attached):
+    ir, _, _ = fixture()
+    model = n.source_model(ir)
+    prefix = '该产线用于比较年度研发投入和利润，研发投入实测相当于同期净利润的'
+    def line(label, text, y):
+        return {'block_id': label, 'source_node_id': label, 'section_id': 'exp', 'page': 8,
+                'block_type': 'Paragraph', 'text': text, 'provenance': [
+                    {'kind': 'source', 'source_id': 'pdf', 'page_index': 7, 'bbox': [70, y, 480, y+19]}]}
+
+    model['blocks'].extend([line('metric-heading', prefix, 220), line('percent-value', '77%。', 220+distance)])
+    context = n.structure_context({'chinese_abstract': prefix + '77%。'}, model)
+    token, = context['numeric_candidates']
+
+    witnesses = n._full_text_locator_witnesses({'r1': token}, context, model, {'exp'})['r1']
+    exact = next((row for row in witnesses if row['source']['source_node_id']=='percent-value'), None)
+    assert bool(exact) is attached
+    if attached:
+        assert [p['source_node_id'] for p in exact['peer_sources']] == ['metric-heading']
+        assert exact['excerpt'].strip() == '77%。'
+        assert exact['preceding_text'] == prefix
+
+
+def test_duplicate_locator_proposals_use_the_unique_primary_witness_for_the_same_metric():
+    scope = {'sections': {'body': {'title': '4.2 经营结果分析'}, 'summary': {'title': '6.1 研究结论'}}}
+    first = {'candidate_id': 'r2', 'witness_id': 'summary-1', 'metric': '研发支出占比', 'unit': '%', 'condition': '该年度'}
+    second = {**first, 'witness_id': 'body-1', 'condition': '当地样本'}
+    evidence = [
+        {'witness_id': 'summary-1', 'section_id': 'S2', 'exact_number': True},
+        {'witness_id': 'body-1', 'section_id': 'S1', 'exact_number': True},
+    ]
+    aliases = {'S1': 'body', 'S2': 'summary'}
+
+    assert n._prefer_primary_locator_proposals([first, second], evidence, scope, {'body', 'summary'}, aliases) == [second]
+    different_metric = {**second, 'metric': '全年净利润占比'}
+    assert n._prefer_primary_locator_proposals([first, different_metric], evidence, scope, {'body', 'summary'}, aliases) == [first, different_metric]
+    assert n._prefer_primary_locator_proposals([first, second], evidence, scope, {'summary'}, aliases) == [first, second]
 
 
 @pytest.mark.parametrize('model_reply', ['complete', 'first_omits', 'all_omit', 'paired', 'scientific', 'bad_fields',

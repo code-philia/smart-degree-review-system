@@ -109,7 +109,7 @@ def test_repositioning_cycles_and_attitude_are_setup_but_error_still_requires_co
     assert all(row.get('condition_kind') == 'validation_setup' for row in candidates[:-1])
     context = {'abstract': source, 'abstract_spans': abstract_spans(source), 'numeric_candidates': candidates}
     assert _uncovered_structure_candidates([], context) == [
-        {'abstract_span_id': 'a1', 'value': '0.01'},
+        {'abstract_span_id': 'a1', 'value': '0.01', 'unit': 'mm'},
     ]
 
 
