@@ -28,13 +28,15 @@ from paper_compiler.campus_requests import campus_request
 from paper_compiler.semantic_cache import SemanticResponseCache
 from paper_compiler.semantic_schemas import campus_response_format
 from paper_compiler.abstract_metric_evidence import counterpart_measurement_hints, generic_metric_context, metric_evidence
-from paper_compiler.typo_spelling import manuscript_contrasts, discovery_hint, typo_reason_matches_replacement
+from paper_compiler.typo_spelling import (cited_author_evidence, discovery_hint, disputed_term_evidence,
+                                         manuscript_contrasts, requires_author_evidence, typo_reason_matches_replacement)
 from semantic_recovery import is_transient_failure, retry_transient_operation
 from paper_compiler.storage import json_bytes
 from paper_compiler.account_credit import bill_model_request, billing_rule
 from paper_compiler.timeout_recovery import (new_retry_state, read_timeout_retry, recover_typo_chunk,
                                             is_read_timeout, is_socket_timeout, ProviderReadTimeout,
                                             TypoDiscoveryFormatError, merge_typo_discoveries)
+from native_typo_scope import filter_native_typo_ir
 
 
 BILINGUAL_RULES = {
@@ -816,14 +818,13 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
         for child in node.get("children", []) or []: walk(child)
     for child in (body or {}).get("children", []) or []: walk(child)
 
-    def source_box(node: dict[str, Any], first: bool) -> tuple[int, list[float]] | None:
+    def source_edge(node: dict[str, Any], first: bool) -> dict[str, Any] | None:
         sources = [item for item in (node.get("provenance") or [])
                    if isinstance(item, dict) and isinstance(item.get("page_index"), int)
                    and isinstance(item.get("bbox"), list) and len(item["bbox"]) == 4]
         if not sources:
             return None
-        item = sources[0] if first else sources[-1]
-        return int(item["page_index"]), [float(value) for value in item["bbox"]]
+        return sources[0] if first else sources[-1]
 
     def is_layout_continuation(left: dict[str, Any], right: dict[str, Any]) -> bool:
         left_text = str(left.get("text") or "").strip()
@@ -839,16 +840,14 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
             return False
         if not reference_prose and not re.search(r"[，、：,:]", left_text):
             return False
-        left_source = source_box(left, False)
-        right_source = source_box(right, True)
-        if not left_source or not right_source or left_source[0] != right_source[0]:
+        left_source = source_edge(left, False)
+        right_source = source_edge(right, True)
+        if not left_source or not right_source or left_source["page_index"] != right_source["page_index"]:
             return False
-        gap = right_source[1][1] - left_source[1][3]
         if reference_prose:
-            left_box, right_box = left_source[1], right_source[1]
-            line_height = min(left_box[3] - left_box[1], right_box[3] - right_box[1])
-            return (0 <= gap <= line_height and -2.5 * line_height <= right_box[0] - left_box[0] <= .35 * line_height
-                    and abs(left_box[2] - right_box[2]) <= line_height)
+            return (bool(left.get("_typo_next_line"))
+                    and left["_typo_next_line"] == right_source.get("line_id"))
+        gap = float(right_source["bbox"][1]) - float(left_source["bbox"][3])
         return 0 <= gap <= 12
 
     ordered: list[dict[str, Any]] = []
@@ -995,6 +994,7 @@ def typo_prompt(text: str, contrasts=None) -> str:
 6. 如果不能明确判断，直接忽略该候选。
 7. 原文完全正确时，必须返回空数组，禁止为了完成任务而制造错误。
 8. 结合候选字两侧原文判断词界。PDF 换行可能把一个词分到两行，行首或行尾不能单独作为词界。
+9. 原有术语、引用作者姓名和其他专名需要独立证据。词形少见、读音相近、正文另有不同术语均不足以改字。
 
 # 输出格式
 
@@ -1013,7 +1013,7 @@ def typo_prompt(text: str, contrasts=None) -> str:
 
 
 def typo_verification_prompt(*, original: str, corrected: str, context: str,
-                             target_offset: int) -> str:
+                             target_offset: int, author_evidence=(), term_evidence=()) -> str:
     """Independently confirm one model-produced typo candidate.
 
     Discovery is deliberately permissive enough to find a candidate in a short
@@ -1024,6 +1024,12 @@ def typo_verification_prompt(*, original: str, corrected: str, context: str,
     before, after = context[:target_offset], context[end:]
     marked = f'{before}【{context[target_offset:end]}】{after}'
     revised = f'{before}【{corrected}】{after}'
+    reference = ('\n此处引文编号对应参考文献中的原生作者姓名：'
+                 + '；'.join(f'[{label}] {name}' for label, name in author_evidence)
+                 if author_evidence else '')
+    terms = ('\n本文其他位置的用字（仅核对是否为同一个概念）：'
+             + '；'.join(f'「{quote}」' for quote in term_evidence)
+             if term_evidence else '')
     return f'''角色
 
 你是中文学术论文错别字候选复核器。你不是润色助手；只能确认或否决给定候选，绝不能提出新候选。
@@ -1036,7 +1042,7 @@ def typo_verification_prompt(*, original: str, corrected: str, context: str,
 
 先按原句独立判断标记字两侧的完整词语、词界和句法功能，再通读仅替换该字的句子。PDF 换行和相邻汉字都不能单独决定词界。如果原字属于一个正确词语，或在句中本身就是用法正确的助动词、副词或连词，必须否决。修改后碰巧出现的相邻词、不同的语法关系或更常用的表达都不能证明原字写错。若称音近或同音，须核对这两个字在此处用法对应的实际读音。
 
-专业术语、算法名称、英文缩写、变量、公式、标点、空格、大小写、排版、语法或措辞问题一律否决。只要存在合理歧义或无法证明，accepted 必须为 false。
+专业术语、算法名称、英文缩写、变量、公式、标点、空格、大小写、排版、语法或措辞问题一律否决。术语较少见、另一个术语更常见、或同文出现不同术语都不能说明用字有误。姓名必须根据此处所引的参考文献等独立证据核对全名，不得以常见姓名用字推断。若接受，理由须指出完整原词及仅修改该字后得到的完整词，并解释原词为什么不能成立。只要存在合理歧义或无法证明，accepted 必须为 false。{reference}{terms}
 
 仅输出 JSON：
 {{"accepted":true,"reason":"简短说明原字为何明确错误"}}
@@ -1100,7 +1106,6 @@ def _single_cjk_replacement(original: str, corrected: str) -> tuple[str, str] | 
 
 
 def _native_typo_input(ir):
-    from native_typo_scope import filter_native_typo_ir
     source = next((a.get('path') for a in ir.get('source_artifacts', []) if a.get('kind') == 'pdf'), None)
     return filter_native_typo_ir(Path(source) if source else None, ir)
 
@@ -1188,6 +1193,9 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
     # split across a sentence.
     chunks = _body_chunks(ir, size=1200)
     contrasts = manuscript_contrasts(chunks)
+    bibliography = ir.get("_typo_bibliography_authors", {})
+    titles = ir.get("_typo_object_titles", ())
+    manuscript = "\n\n".join(chunk["model_text"] for chunk in chunks)
     if not chunks and scope is not None:
         return {'rule_run_id': f'run_{TYPO_RULE}', 'rule_id': TYPO_RULE, 'severity':'warning',
                 'params':{'chunk_count':0,'chunk_size':1200,'native_text_scope':scope},
@@ -1344,6 +1352,14 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                     reason = repaired_reason or str(row.get("reason") or "")
                     if not typo_reason_matches_replacement(reason, locally_grounded, target_offset, suggestion):
                         continue
+                    printed_author, revised_author = cited_author_evidence(
+                        locally_grounded, target_offset, suggestion, bibliography)
+                    if printed_author or (requires_author_evidence(reason) and not revised_author):
+                        continue
+                    term_examples, unsupported_term_change = disputed_term_evidence(
+                        reason, locally_grounded, target_offset, suggestion, manuscript, titles)
+                    if unsupported_term_change:
+                        continue
                     # The verifier can accept or reject only this candidate at
                     # this source location and never invent a new correction.
                     try:
@@ -1351,7 +1367,7 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                             "role": "user",
                             "content": typo_verification_prompt(
                                 original=original, corrected=suggestion, context=locally_grounded,
-                                target_offset=target_offset,
+                                target_offset=target_offset, author_evidence=revised_author, term_evidence=term_examples,
                             ),
                         }], response_contract='typo-review')
                     except Exception as exc:
@@ -1365,8 +1381,13 @@ def run_typo_rule_from_ir(ir: dict[str, Any], *, on_chunk_complete=None, max_wor
                         chunk_failed = True
                         continue
                     reviewed_chunk_spans.add(span_key)
-                    if verification.get("accepted") is not True or not typo_reason_matches_replacement(
-                            verification["reason"], locally_grounded, target_offset, suggestion):
+                    if verification.get("accepted") is not True:
+                        continue
+                    verified_reason = verification["reason"]
+                    if (not typo_reason_matches_replacement(verified_reason, locally_grounded, target_offset, suggestion)
+                            or (requires_author_evidence(verified_reason) and not revised_author)
+                            or disputed_term_evidence(
+                                verified_reason, locally_grounded, target_offset, suggestion, manuscript, titles)[1]):
                         continue
                     seen_chunk_spans.add(span_key)
                     if ambiguous:

@@ -75,14 +75,20 @@ def wrapped_native_ir(tmp_path, lines):
     ('作', '动', []),
     ('做', '作', ['作']),
 ])
-@pytest.mark.parametrize('reference_predicate', ['中的监测条件同时检查', '列示监测条件并记录'])
+@pytest.mark.parametrize('reference_predicate', ['中的监测条件同时检查', '列示监测条件并记录',
+                                                '进一步给出了每个验收环节所记录的各次采样值和复检项目，并以动'])
 def test_typo_reads_a_wrapped_word_after_a_body_reference_misclassified_as_a_caption(
         tmp_path, monkeypatch, line_start, suggestion, expected, reference_predicate):
-    previous = f'表3-2 {reference_predicate}采样频次和复核阈值是否符合标准。动'
+    previous = (f'表3-2 {reference_predicate}' if reference_predicate.endswith('动')
+                else f'表3-2 {reference_predicate}采样频次和复核阈值是否符合标准。动')
     quote = f'{line_start}序列匹配率根据采集数据与参考记录的实际重合情况分别计算并汇总。'
+    suffix = []
+    if reference_predicate.endswith('动'):
+        quote = quote.rstrip('。')
+        suffix = ['并分别记录各项标准的变化。']
     caption = '表3-3 监测数据汇总'
-    ir = wrapped_native_ir(tmp_path, [previous, quote, caption])
-    assert any(node['kind'] == 'Caption' and '监测条件' in node['text'] for node in ir['nodes'])
+    ir = wrapped_native_ir(tmp_path, [previous, quote, *suffix, caption])
+    assert any(node['kind'] == 'Caption' and node['text'] == previous for node in ir['nodes'])
     discovery = []
 
     def respond(messages, *, response_contract):
@@ -106,6 +112,126 @@ def test_a_claimed_full_word_must_be_produced_at_the_reported_glyph():
     reason = '“作”应为“动”，构成“动作序列”。'
     assert not lint.typo_reason_matches_replacement(reason, '动作序列', 1, '动')
     assert lint.typo_reason_matches_replacement(reason, '作作序列', 0, '动')
+
+
+def test_a_quoted_phrase_in_the_reason_must_cover_the_actual_edited_glyph():
+    assert not lint.typo_reason_matches_replacement(
+        '此处应为“按30°分组”', '仍然按30°分组。', 1, '按')
+    assert lint.typo_reason_matches_replacement(
+        '此处应为“按30°分组”', '应照30°分组。', 1, '按')
+    assert not lint.typo_reason_matches_replacement(
+        '“得以”不正确，此处应为“以”', '该工艺使设备得以正常运行。', 6, '以')
+
+
+@pytest.mark.parametrize(('marker', 'author', 'bibliography_author', 'expected'), [
+    ('1', '陆晓炜', '陆晓炜', []),
+    ('1', '陆晓炜', '陆晓伟', ['伟']),
+    ('2', '陆晓炜', '陆晓伟', []),
+])
+def test_attached_numeric_reference_proves_author_spelling_without_targeting_bibliography(
+        tmp_path, monkeypatch, marker, author, bibliography_author, expected):
+    file = tmp_path / 'citation.pdf'
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=680, height=800)
+        page.insert_text((60, 80), 'Chapter 1 Introduction', fontsize=18)
+        page.insert_text((60, 130), '李明验证了方法的新用途。以此为基础，陆', fontname='china-s', fontsize=12)
+        cited_sentence = f'{author}[{marker}]完善了试验装置。'
+        page.insert_text((60, 150), cited_sentence[1:], fontname='china-s', fontsize=12)
+        page = doc.new_page(width=680, height=800)
+        page.insert_text((60, 80), '参考文献', fontname='china-s', fontsize=18)
+        page.insert_text((60, 130), f'[1] {bibliography_author}. 特定载荷下的仪器研究[J]. 试验技术, 2018.',
+                         fontname='china-s', fontsize=12)
+        page.insert_text((60, 150), '[2] 冯永佳. 电动机技术[J]. 实验力学, 2020.',
+                         fontname='china-s', fontsize=12)
+        doc.save(file)
+    ir = _build_source_tree(file, include_citations=False)
+    prompts = []
+
+    def respond(messages, *, response_contract):
+        prompt = messages[0]['content']
+        prompts.append(prompt)
+        usage = {'input_tokens': 1, 'output_tokens': 1}
+        if response_contract == 'typo-review':
+            return {'accepted': True, 'reason': '按所引文献中的作者姓名核对。'}, usage
+        return {'errors': [{'original': '炜', 'corrected': '伟', 'context': cited_sentence,
+                            'reason': '作者姓名用字有误。'}]}, usage
+
+    monkeypatch.setattr(lint, 'request_json', respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert result['execution_status'] == 'completed'
+    assert [finding['suggestion'] for finding in result['findings']] == expected
+    assert all('特定载荷下的仪器研究' not in prompt and '冯永佳' not in prompt for prompt in prompts)
+    if expected:
+        assert any(bibliography_author in prompt for prompt in prompts if '候选复核器' in prompt)
+
+
+@pytest.mark.parametrize(("actual", "proposal", "expected"), [
+    ("导纳谱", "导向谱", []),
+    ("导钠谱", "导纳谱", ["纳"]),
+])
+def test_repeated_technical_term_needs_matching_evidence_for_a_spelling_change(
+        tmp_path, monkeypatch, actual, proposal, expected):
+    sentence = f"测试记录中的交流{actual}显示低频峰值。"
+    ir = wrapped_native_ir(tmp_path, [
+        f"研究使用交流{actual}确定材料表面损耗。",
+        sentence,
+        "对照仪器另行记录阻抗谱，也标出了直流和交流导纳谱。",
+    ] if expected else [
+        f"研究使用交流{actual}确定材料表面损耗。",
+        sentence,
+        "对照仪器另外记录导向参数。",
+    ])
+
+    def respond(messages, *, response_contract):
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        if response_contract == "typo-review":
+            assert f"交流{actual}" in messages[0]["content"]
+            return {"accepted": True, "reason": "根据该句和同文用字复核。"}, usage
+        return {"errors": [{"original": actual, "corrected": proposal, "context": sentence,
+                            "reason": f"“{actual}”不是规范术语，此处应为“{proposal}”。"}]}, usage
+
+    monkeypatch.setattr(lint, "request_json", respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert result["execution_status"] == "completed"
+    assert [finding["suggestion"] for finding in result["findings"]] == expected
+
+
+@pytest.mark.parametrize(("distinct_figures", "native_captions", "expected"), [
+    (True, True, []),
+    (False, True, ["向"]),
+    (True, False, ["向"]),
+])
+def test_repeated_numbered_native_titles_refute_a_term_dismissal_even_with_both_spellings(
+        tmp_path, monkeypatch, distinct_figures, native_captions, expected):
+    path = tmp_path / "technical-term.pdf"
+    quote = "测试记录中的交流导纳谱显示低频峰值。"
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=680, height=800)
+        page.insert_text((60, 80), "Chapter 1 Introduction", fontsize=18)
+        for index, line in enumerate(["研究使用交流导纳谱确定材料表面损耗。", quote,
+                                      "对照仪器也记录了导向谱。"]):
+            page.insert_text((60, 130 + index * 20), line, fontname="china-s", fontsize=12)
+        for index, qualifier in enumerate(["升温时的", "降温时的"]):
+            page = pdf.new_page(width=680, height=800)
+            page.insert_image((100, 130, 580, 380), stream=image(), keep_proportion=False)
+            label = index + 1 if distinct_figures else 1
+            page.insert_text((220, 403), f"图 1.{label}  {qualifier}液体导纳谱", fontname="china-s", fontsize=10,
+                             render_mode=0 if native_captions else 3)
+        pdf.save(path)
+    ir = _build_source_tree(path, include_citations=False)
+
+    def respond(messages, *, response_contract):
+        usage = {"input_tokens": 1, "output_tokens": 1}
+        if response_contract == "typo-review":
+            return {"accepted": True, "reason": "根据该句和同文用字复核。"}, usage
+        candidate = {"original": "纳", "corrected": "向", "context": quote,
+                     "reason": "“导纳谱”非固定术语，此处应为“导向谱”"}
+        return {"errors": [candidate] if quote in messages[0]["content"] else []}, usage
+
+    monkeypatch.setattr(lint, "request_json", respond)
+    result = lint.run_typo_rule_from_ir(ir, max_workers=1)
+    assert result["execution_status"] == "completed"
+    assert [finding["suggestion"] for finding in result["findings"]] == expected
 
 
 @pytest.mark.parametrize('path', ['direct', 'timeout_recovery', 'chunk_boundary', 'field_repair'])

@@ -32,7 +32,21 @@ const RULE_TEXT = Object.freeze({
 const CITATION_REPAIR_RULE_IDS = new Set(['sjtu_rule_31', 'sjtu_rule_32', 'sjtu_rule_33']);
 const BILINGUAL_REPAIR_RULE_IDS = new Set(['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check']);
 const TYPO_REPAIR_RULE_IDS = new Set(['typo_detection_check']);
-const ruleVersion = (id) => CITATION_REPAIR_RULE_IDS.has(id) ? 'citation-repair-20261020' : BILINGUAL_REPAIR_RULE_IDS.has(id) ? 'bilingual-repair-20261026' : TYPO_REPAIR_RULE_IDS.has(id) ? 'typo-repair-20261029' : BASIC_REPAIR_RULE_IDS.has(id) ? 'basic-repair-20261020' : 'legacy-rule-text-20261018';
+const TYPO_SOURCE_EVIDENCE_ID = 'typo-source-span';
+const TYPO_CHARACTER = /^[\u3400-\u9fff]$/u;
+const ruleVersion = (id) => CITATION_REPAIR_RULE_IDS.has(id) ? 'citation-repair-20261020' : BILINGUAL_REPAIR_RULE_IDS.has(id) ? 'bilingual-repair-20261026' : TYPO_REPAIR_RULE_IDS.has(id) ? 'typo-repair-20261212' : BASIC_REPAIR_RULE_IDS.has(id) ? 'basic-repair-20261020' : 'legacy-rule-text-20261018';
+
+function getTypoOriginal(finding) {
+  const original = finding.location?.text_excerpt;
+  return typeof original === 'string' && TYPO_CHARACTER.test(original) ? original : null;
+}
+
+function getTypoPage(finding) {
+  const location = finding.location;
+  const boxPage = location?.bounding_rect?.page_number;
+  const page = Number(location?.page_number ?? boxPage);
+  return Number.isSafeInteger(page) && page > 0 && (boxPage == null || Number(boxPage) === page) ? page : null;
+}
 
 // Keep the compiler's cited-content evidence and all supplied normative excerpts.
 // Group normative text so unrelated clauses cannot exhaust the eight evidence slots.
@@ -80,8 +94,9 @@ function contextSha256(ruleId, finding, evidence, source) {
     location: finding.location, anchors: finding.anchors,
     finding_id: finding.finding_id,
     message: finding.message,
-    evidence: evidence.map(({ evidence_id, source_kind, text, page_number, source_ref }) =>
-      ({ evidence_id, source_kind, text, page_number, source_ref })),
+    ...(TYPO_REPAIR_RULE_IDS.has(ruleId) ? { suggestion: finding.suggestion } : {}),
+    evidence: evidence.map(({ evidence_id, source_kind, text, page_number, source_ref, typo_span }) =>
+      ({ evidence_id, source_kind, text, page_number, source_ref, ...(typo_span ? { typo_span } : {}) })),
   }));
 }
 
@@ -171,6 +186,7 @@ function buildLegacyRepairRequest({ job, document, ruleRun, finding }) {
     finding: {
       finding_id: finding.finding_id,
       message: finding.message || '',
+      ...(TYPO_REPAIR_RULE_IDS.has(ruleRun.rule_id) ? { suggestion: finding.suggestion } : {}),
       location: finding.location,
       anchors: Array.isArray(finding.anchors) ? finding.anchors : [],
     },
@@ -212,6 +228,7 @@ function buildPaperLintReportRepairRequest({ report, ruleRun, finding, documentS
     finding: {
       finding_id: finding.finding_id,
       message: finding.message || '',
+      ...(TYPO_REPAIR_RULE_IDS.has(ruleRun.rule_id) ? { suggestion: finding.suggestion } : {}),
       location: finding.location,
       anchors: Array.isArray(finding.anchors) ? finding.anchors : [],
     },
@@ -234,6 +251,10 @@ function appendEvidence(request, nextEvidence) {
 module.exports = {
   BASIC_REPAIR_RULE_IDS,
   TYPO_REPAIR_RULE_IDS,
+  TYPO_SOURCE_EVIDENCE_ID,
+  TYPO_CHARACTER,
+  getTypoOriginal,
+  getTypoPage,
   RULE_TEXT,
   appendEvidence,
   buildLegacyRepairRequest,

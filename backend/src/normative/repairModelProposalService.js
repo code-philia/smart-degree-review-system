@@ -3,6 +3,7 @@ const PROMPT_VERSION = 'repair-model-actions-v7';
 const MAX_EVIDENCE_ITEMS = 8;
 const MAX_EVIDENCE_CHARS = 12000;
 const { modelEnvironment, resolveModelSelection } = require('./paperLintModelProfiles');
+const { TYPO_REPAIR_RULE_IDS, TYPO_SOURCE_EVIDENCE_ID, TYPO_CHARACTER, getTypoOriginal, getTypoPage } = require('./legacyRepairAdapter');
 
 function problem(status, message) {
   const error = new Error(message);
@@ -43,7 +44,7 @@ function boundedCitationText(value, limit) {
 function boundedEvidence(evidence, ruleId) {
   let total = 0;
   const result = [];
-  const isContext = item => item.evidence_id !== 'reference-usage-audit'
+  const isContext = item => item.evidence_id !== 'reference-usage-audit' && item.evidence_id !== TYPO_SOURCE_EVIDENCE_ID
     && String(item.source_ref || '').includes('pdf_context');
   const contexts = evidence.filter(isContext);
   const primary = evidence.filter(item => !isContext(item));
@@ -65,6 +66,9 @@ function boundedEvidence(evidence, ruleId) {
     criticalCount = Math.min(critical.length, MAX_EVIDENCE_ITEMS);
     contexts.sort((a, b) => Number(String(b.source_ref).includes('relation=target')) - Number(String(a.source_ref).includes('relation=target')));
     ordered = [...critical, ...contexts];
+  } else if (TYPO_REPAIR_RULE_IDS.has(ruleId)) {
+    ordered = [...primary.filter(item => item.evidence_id === TYPO_SOURCE_EVIDENCE_ID), ...contexts,
+      ...primary.filter(item => item.evidence_id !== TYPO_SOURCE_EVIDENCE_ID)];
   } else {
     ordered = [...contexts, ...primary];
   }
@@ -76,16 +80,33 @@ function boundedEvidence(evidence, ruleId) {
       : criticalRemaining ? Math.floor(remaining / criticalRemaining) : remaining;
     const text = citation ? boundedCitationText(item.text, limit) : String(item.text || '').slice(0, limit);
     total += text.length;
-    result.push({ evidence_id: item.evidence_id, source_kind: item.source_kind, page_number: item.page_number, text });
+    result.push({ evidence_id: item.evidence_id, source_kind: item.source_kind, page_number: item.page_number, text,
+      ...(item.evidence_id === TYPO_SOURCE_EVIDENCE_ID ? { typo_span: item.typo_span } : {}) });
   }
   return result;
+}
+
+function getTypoEdit(request, evidence) {
+  const original = getTypoOriginal(request.finding);
+  const replacement = request.finding.suggestion;
+  const page = getTypoPage(request.finding);
+  if (!original || typeof replacement !== 'string' || !TYPO_CHARACTER.test(replacement)
+      || original === replacement || !page) return null;
+  const source = evidence.find(item => item.evidence_id === TYPO_SOURCE_EVIDENCE_ID
+    && item.source_kind === 'pdf_text' && item.page_number === page);
+  const { start, end } = source?.typo_span || {};
+  if (!Number.isInteger(start) || start < 0 || end !== start + original.length
+      || source.text.slice(start, end) !== original) return null;
+  const before = source.text;
+  const after = before.slice(0, start) + replacement + before.slice(end);
+  return { page, original, replacement, before, after };
 }
 
 function buildMessages(request) {
   const evidence = boundedEvidence(request.evidence, request.rule.rule_id);
   const bilingual = ['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check']
     .includes(request.rule.rule_id);
-  const typo = request.rule.rule_id === 'typo_detection_check';
+  const typo = TYPO_REPAIR_RULE_IDS.has(request.rule.rule_id);
   const uncitedInstructions = request.rule.rule_id === 'sjtu_rule_24' ? `
 ## 未引用参考文献专用要求
 输入中的 reference-usage-audit 是对当前PDF重新运行同一检测器的引注核查结果，包含完整目标条目、扫描页范围、排除范围及是否找到引注。
@@ -94,7 +115,8 @@ status 为 verified_uncited 且 citation_found 为 false 时，核查已完成�
 ` : '';
   const typoInstructions = typo ? `
 ## 错别字规则专用要求
-只处理证据中能够在 PDF 原文定位到的明确错别字。必须保留原文短语的准确字面，并在 instruction 中使用“修改前：……；修改后：……”明确标注；不要把跨行连字符、中文字符间的 PDF 提取空格、专业术语或专有名词当成错误。无法确认时返回 insufficient_context，不要强行改写。` : '';
+typo_edit 是依据报告保存的 PDF 页码和字符坐标核实的候选替换，其他证据仅用于理解语义。只判断该位置的这一处候选替换。即使其他段落出现相同词语，也不得移到其他位置或扩大修改范围。不要把跨行连字符、PDF 提取空格、专业术语或专有名词当成错误。
+仅在能够确认候选替换正确时返回 suggested，actions 必须恰好一条，逐字复制 typo_edit.before 和 typo_edit.after，并仅引用 typo-source-span。页码和操作说明由系统生成。如果 typo_edit 为空或无法确认，返回 insufficient_context。如果原文明显支持保留原写法，返回 evidence_conflict。这两种状态返回空的 actions。` : '';
   const bilingualInstructions = bilingual ? `
 ## 中英文双语规则专用要求
 这是中英文摘要/关键词对应规则。输入证据中的“中文原文”和“英文原文”是本次判断的核心上下文，不能把它们当成泛泛的摘要信息。
@@ -103,7 +125,9 @@ status 为 verified_uncited 且 citation_found 为 false 时，核查已完成�
 ` : '';
   const expected = {
     status: 'suggested | insufficient_context | evidence_conflict',
-    actions: [{ instruction: 'string', evidence_ids: ['evidence id'] }],
+    actions: typo
+      ? [{ before: '原文片段', after: '修改后的同一片段', evidence_ids: [TYPO_SOURCE_EVIDENCE_ID] }]
+      : [{ instruction: 'string', evidence_ids: ['evidence id'] }],
     missing_context: ['string'],
   };
   return [
@@ -147,6 +171,7 @@ JSON 结构：${JSON.stringify(expected)}`,
           anchors: Array.isArray(request.finding.anchors) ? request.finding.anchors : [],
         },
         evidence,
+        ...(typo ? { typo_edit: getTypoEdit(request, evidence) } : {}),
       }),
     },
   ];
@@ -166,9 +191,35 @@ function parseJson(content) {
   }
 }
 
+function validateTypoAnswer(answer, request, evidence) {
+  const edit = getTypoEdit(request, evidence);
+  const quote = text => text.includes('”') ? `「${text}」` : `“${text}”`;
+  if (edit && answer.status === 'suggested' && Array.isArray(answer.actions) && answer.actions.length === 1) {
+    const action = answer.actions[0];
+    const { page, original, replacement, before, after } = edit;
+    const instruction = `在 PDF 第 ${page} 页标注处，将“${original}”修改为“${replacement}”。原文为${quote(before)}，修改后为${quote(after)}。`;
+    if (Array.isArray(action?.evidence_ids) && action.evidence_ids.length === 1
+        && action.evidence_ids[0] === TYPO_SOURCE_EVIDENCE_ID
+        && ((action.before === before && action.after === after)
+          || (action.before === undefined && action.after === undefined && action.instruction === instruction))) {
+      return { status: 'suggested', actions: [{ instruction, evidence_ids: [TYPO_SOURCE_EVIDENCE_ID] }] };
+    }
+  }
+  const conflict = edit && answer.status === 'evidence_conflict';
+  const instruction = edit
+    ? `请结合 PDF 第 ${edit.page} 页的原文${quote(edit.before)}核对标注字符的用字。`
+    : '请在原 PDF 中核对告警标注的字符位置及其上下文。';
+  return {
+    status: conflict ? 'evidence_conflict' : 'insufficient_context',
+    actions: [{ instruction, evidence_ids: edit ? [TYPO_SOURCE_EVIDENCE_ID] : [] }],
+  };
+}
+
 function validateModelAnswer(answer, request) {
   if (!answer || !ALLOWED_STATUSES.has(answer.status)) throw problem(502, '修复建议模型返回了无效状态');
-  const validIds = new Set(boundedEvidence(request.evidence, request.rule.rule_id).map((item) => item.evidence_id));
+  const evidence = boundedEvidence(request.evidence, request.rule.rule_id);
+  if (TYPO_REPAIR_RULE_IDS.has(request.rule.rule_id)) return validateTypoAnswer(answer, request, evidence);
+  const validIds = new Set(evidence.map((item) => item.evidence_id));
   const normalizeIds = (ids) => {
     if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !validIds.has(id))) {
       throw problem(502, '修复建议模型引用了不存在的证据');
@@ -194,10 +245,6 @@ function validateModelAnswer(answer, request) {
   });
   const bilingual = ['bilingual_abstract_consistency_check', 'bilingual_keywords_correspondence_check']
     .includes(request.rule.rule_id);
-  const typo = request.rule.rule_id === 'typo_detection_check';
-  const typoInstructions = typo ? `
-## 错别字规则专用要求
-只处理证据中能够在 PDF 原文定位到的明确错别字。必须保留原文短语的准确字面，并在 instruction 中使用“修改前：……；修改后：……”明确标注；不要把跨行连字符、中文字符间的 PDF 提取空格、专业术语或专有名词当成错误。无法确认时返回 insufficient_context，不要强行改写。` : '';
   if (bilingual && answer.status === 'suggested') {
     const bilingualIds = validIds.has('bilingual-evidence-1') && validIds.has('bilingual-evidence-2')
       ? ['bilingual-evidence-1', 'bilingual-evidence-2'] : [];

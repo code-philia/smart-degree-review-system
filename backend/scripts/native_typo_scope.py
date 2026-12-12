@@ -22,6 +22,8 @@ import statistics
 from typing import Any
 
 import pymupdf
+from paper_compiler.frontend import ENTRY
+from pdf_rules.numbering import caption_match, normalize_label, normalize_text
 from pdf_rules.visible_images import visible_images
 
 
@@ -34,8 +36,13 @@ _ADMIN_TITLE = re.compile(
 _CHAPTER_TITLE = re.compile(r"^(?:第[一二三四五六七八九十百\d]+章\s*\S|Chapter\s+\d+\b|\d+(?:\.\d+)*\s+\S)", re.I)
 _OBJECT_REFERENCE_PROSE = re.compile(
     r"^[图表]\s*[A-Za-z]?\d+(?:\s*[.．\-–—]\s*\d+)*\s*"
+    r"(?:(?:还|也|同时|进一步|分别|同样|主要|直接)\s*){0,2}"
     r"(?:中(?:的|所列|可见)|所示|显示|列出|列示|给出|表明|说明|展示)"
     r"[^。！？\n]{8,}[。！？]"
+)
+_HAN_AUTHORS = re.compile(
+    r"^\s*([\u3400-\u9fff·]{2,12}?(?:\s*[,，、;；]\s*[\u3400-\u9fff·]{2,12}?)*?)"
+    r"\s*(?:等\s*)?[.．。]"
 )
 
 
@@ -82,8 +89,7 @@ def _body_nodes(ir):
         node = nodes.get(node_id, {})
         if node.get("kind") in {"Paragraph", "Heading"}:
             eligible.add(node_id)
-        elif node.get("kind") == "Caption" and _OBJECT_REFERENCE_PROSE.match((node.get("text") or "").strip()):
-            eligible.add(node_id)
+        elif node.get("kind") == "Caption":
             reference_prose.add(node_id)
         for child in node.get("children", []) or []:
             walk(child)
@@ -91,6 +97,131 @@ def _body_nodes(ir):
     for body in bodies:
         walk(body.get("id"))
     return nodes, eligible, reference_prose
+
+
+def _source_box(source):
+    if not isinstance(source, dict):
+        return None
+    return _rect(source.get("bbox"))
+
+
+def _reference_prose_continues(left, right):
+    """Same font-sized, adjacent lines in the same body column."""
+    left_box, right_box = _source_box(left), _source_box(right)
+    if not left_box or not right_box or left.get("page_index") != right.get("page_index"):
+        return False
+    line_height = min(left_box[3] - left_box[1], right_box[3] - right_box[1])
+    gap = right_box[1] - left_box[3]
+    return (-.1 * line_height <= gap <= line_height
+            and -2.5 * line_height <= right_box[0] - left_box[0] <= .35 * line_height
+            and right_box[2] <= left_box[2] + line_height)
+
+
+def _reference_continuation(left, node, lines_after, pages):
+    continuation = []
+    text = node.get("text") or ""
+    for source in (node.get("provenance") or [])[:3]:
+        if (not _verified_source(pages, source, text)
+                or lines_after.get(left.get("line_id")) != source.get("line_id")
+                or not _reference_prose_continues(left, source)):
+            break
+        continuation.append(text[source["node_text_start"]:source["node_text_end"]].strip())
+        left = source
+        if re.search(r"[。！？]", continuation[-1]):
+            break
+    return "".join(continuation)
+
+
+def _native_context(ir, nodes, body_ids, captions, pages):
+    """Identify wrapped body prose and bibliography authors with native evidence."""
+    lines_after = {}
+    for page in ir.get("layout", {}).get("pages", []):
+        lines = page.get("lines") or []
+        lines_after.update((left["id"], right["id"]) for left, right in zip(lines, lines[1:]))
+    paragraphs = {sources[0].get("line_id"): node
+                  for node_id in body_ids if (node := nodes[node_id]).get("kind") == "Paragraph"
+                  and (sources := node.get("provenance")) and isinstance(sources[0], dict)
+                  and sources[0].get("line_id")}
+    prose = {}
+    for node_id in captions:
+        node = nodes[node_id]
+        text = (node.get("text") or "").strip()
+        sources = node.get("provenance") or []
+        if len(sources) == 1 and isinstance(sources[0], dict):
+            left = sources[0]
+            next_line = lines_after.get(left.get("line_id"))
+            continuation = _reference_continuation(left, paragraphs.get(next_line, {}), lines_after, pages)
+            if (_OBJECT_REFERENCE_PROSE.match(text)
+                    or (continuation and _OBJECT_REFERENCE_PROSE.match(text + continuation))):
+                prose[node_id] = next_line if continuation else None
+    bibliography_entries = [entry for bibliography in nodes.values() if bibliography.get("kind") == "Bibliography"
+                            for child in bibliography.get("children", [])
+                            if (entry := nodes.get(child, {})).get("kind") == "BibliographyEntry"]
+    labels = Counter(str(entry.get("attrs", {}).get("key", "")) for entry in bibliography_entries)
+    authors_by_citation = {}
+    for entry in bibliography_entries:
+        label = str(entry.get("attrs", {}).get("key", ""))
+        if not label.isdecimal() or labels[label] != 1:
+            continue
+        text = entry.get("text") or ""
+        prefix = ""
+        for source in (entry.get("provenance") or [])[:3]:
+            if not _verified_source(pages, source, text):
+                break
+            prefix += text[source["node_text_start"]:source["node_text_end"]].strip()
+            marker = ENTRY.match(prefix)
+            if not marker or (marker.group(1) or marker.group(2)) != label:
+                break
+            names = _HAN_AUTHORS.match(prefix[marker.end():])
+            if names:
+                authors_by_citation[label] = tuple(re.split(r"\s*[,，、;；]\s*", names[1]))
+                break
+            if re.search(r"[.．。]", prefix[marker.end():]):
+                break
+    return prose, authors_by_citation
+
+
+def _verified_source(pages, source, text):
+    if not isinstance(source, dict) or source.get("kind") != "source" or source.get("source_id") != "pdf":
+        return False
+    page, start, end = (source.get(key) for key in ("page_index", "node_text_start", "node_text_end"))
+    return (all(type(value) is int for value in (page, start, end))
+            and 0 <= page < len(pages) and 0 <= start < end <= len(text)
+            and pages[page]["raster_coverage"] < .8
+            and _line_status(pages[page], text[start:end], _source_box(source)) is None)
+
+
+def _native_object_titles(nodes, pages, eligible, administrative):
+    """Read caption text only when the original page corroborates its object."""
+    titles = set()
+    for node_id in eligible:
+        node = nodes[node_id]
+        text = node.get("text") or ""
+        for source in node.get("provenance") or []:
+            if not isinstance(source, dict):
+                continue
+            page_index, start, end = (source.get(key) for key in ("page_index", "node_text_start", "node_text_end"))
+            if (not all(type(value) is int for value in (page_index, start, end))
+                    or not 0 <= page_index < len(pages) or page_index in administrative
+                    or not pages[page_index]["images"] or not 0 <= start < end <= len(text)):
+                continue
+            line = normalize_text(text[start:end]).strip()
+            kind = "table" if re.match(r"^(?:表|Tab)", line, re.I) else "figure"
+            match = caption_match(line, kind)
+            if not match or not _verified_source(pages, source, text):
+                continue
+            page = pages[page_index]
+            left, top, right, bottom = _source_box(source)
+            title = re.sub(r"\s+", "", line[match.end("number"):].lstrip(" .:："))
+            for x0, y0, x1, y1 in page["images"]:
+                gap = y0 - bottom if kind == "table" else top - y1
+                overlap = min(right, x1) - max(left, x0)
+                if (0 <= gap <= max(24, 2 * (bottom - top))
+                        and x1 - x0 >= .1 * page["width"] and y1 - y0 >= 16
+                        and overlap >= .5 * min(right - left, x1 - x0)):
+                    titles.add((kind, normalize_label(match.group("number")), title))
+                    break
+    return sorted(titles)
 
 
 def _line_status(page, text, box):
@@ -241,7 +372,7 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
     Missing files/provenance fail closed. No filename/content allowlists exist.
     """
     cloned = deepcopy(ir)
-    nodes, body_ids, reference_prose = _body_nodes(ir)
+    nodes, body_ids, captions = _body_nodes(ir)
     try:
         if not pdf:
             raise ValueError('native PDF source is unavailable')
@@ -254,6 +385,9 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
         source_status = "unavailable"
     else:
         source_status = "observed"
+    reference_prose, authors_by_citation = _native_context(ir, nodes, body_ids, captions, pages)
+    body_ids.update(reference_prose)
+    cloned["_typo_bibliography_authors"] = authors_by_citation
     candidate_pages = [source["page_index"] for node_id in body_ids
                        for source in nodes[node_id].get("provenance", [])
                        if isinstance(source, dict) and type(source.get("page_index")) is int]
@@ -270,6 +404,8 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
             active_admin = True
         if active_admin:
             administrative.add(index)
+    cloned["_typo_object_titles"] = _native_object_titles(
+        nodes, pages, (body_ids | captions) - reference_prose.keys(), administrative)
     counts = [{"eligible": 0, "excluded": 0, "reasons": Counter()} for _ in pages]
     reasons = Counter()
     replacement_ids, additions = {}, []
@@ -286,6 +422,7 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
         if node["id"] in reference_prose:
             node["kind"] = "Paragraph"
             node["_typo_reference_prose"] = True
+            node["_typo_next_line"] = reference_prose[node["id"]]
         groups, current = [], []
         sources = node.get("provenance") or []
         if not sources:

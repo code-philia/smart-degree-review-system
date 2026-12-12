@@ -2,7 +2,7 @@ const fs = require('fs/promises');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
-const { appendEvidence } = require('./legacyRepairAdapter');
+const { appendEvidence, TYPO_REPAIR_RULE_IDS, TYPO_SOURCE_EVIDENCE_ID, getTypoOriginal, getTypoPage } = require('./legacyRepairAdapter');
 const { buildArchiveRepairRequest, getArchiveFinding } = require('./repairSuggestionService');
 
 const execFileAsync = promisify(execFile);
@@ -37,6 +37,26 @@ function parseExtractorOutput(stdout) {
   return output;
 }
 
+function typoExtractorArgs(request) {
+  if (!TYPO_REPAIR_RULE_IDS.has(request?.rule?.rule_id)) return [];
+  const { finding } = request;
+  const original = getTypoOriginal(finding);
+  const page = getTypoPage(finding);
+  if (!original || !page) return [];
+  const glyphs = finding.location.character_rects;
+  if (glyphs == null || (Array.isArray(glyphs) && !glyphs.length)) {
+    // Older detections only have a line rectangle. The extractor requires a
+    // unique occurrence inside it before treating that glyph as evidence.
+    return ['--typo-original', original];
+  }
+  if (!Array.isArray(glyphs) || glyphs.length !== 1) return [];
+  const glyph = glyphs[0];
+  const coords = ['x1', 'y1', 'x2', 'y2'].map(key => glyph?.[key]);
+  if (Number(glyph?.page_number) !== page || !coords.every(Number.isFinite)
+      || coords[0] >= coords[2] || coords[1] >= coords[3]) return [];
+  return ['--typo-original', original, '--typo-glyph', ...coords.map(String)];
+}
+
 async function extractPdfContext(pdfPath, location, request) {
   const page = Number(location?.page_number || location?.bounding_rect?.page_number);
   if (!Number.isSafeInteger(page) || page < 1) throw problem(422, '告警缺少有效 PDF 页码');
@@ -49,6 +69,7 @@ async function extractPdfContext(pdfPath, location, request) {
   try {
     ({ stdout } = await execFileAsync(python, [SCRIPT, '--pdf', pdfPath, '--page', String(page),
       ...(reference ? ['--reference-number', reference[1]] : []),
+      ...typoExtractorArgs(request),
       ...(['x1', 'y1', 'x2', 'y2'].every((key) => Number.isFinite(box[key]))
         ? ['--x1', String(box.x1), '--y1', String(box.y1), '--x2', String(box.x2), '--y2', String(box.y2)]
         : [])], {
@@ -83,6 +104,22 @@ function appendExtractedContext(request, extracted, location, sourceRefPrefix) {
     location,
     source_ref: `${sourceRefPrefix}#page=${segment.page_number}&relation=${segment.relation || 'target'}`,
   }), request);
+  if (TYPO_REPAIR_RULE_IDS.has(request.rule.rule_id)) {
+    const page = getTypoPage(request.finding);
+    const span = extracted.typo_source_span;
+    const original = getTypoOriginal(request.finding);
+    if (!page || extracted.page_number !== page || !span || !original || span.original !== original
+        || typeof span.prefix !== 'string' || typeof span.suffix !== 'string') return enriched;
+    return appendEvidence(enriched, {
+      evidence_id: TYPO_SOURCE_EVIDENCE_ID,
+      source_kind: 'pdf_text',
+      text: span.prefix + original + span.suffix,
+      page_number: page,
+      location,
+      source_ref: `${sourceRefPrefix}#page=${page}&relation=source_span`,
+      typo_span: { start: span.prefix.length, end: span.prefix.length + original.length },
+    });
+  }
   if (request.rule.rule_id !== 'sjtu_rule_24' || !extracted.reference_usage) return enriched;
   return appendEvidence(enriched, {
     evidence_id: 'reference-usage-audit', source_kind: 'retrieval',
@@ -96,9 +133,11 @@ function appendExtractedContext(request, extracted, location, sourceRefPrefix) {
 async function buildArchiveRepairRequestWithPdfContext({ jobId, documentId, ruleId, findingId }) {
   const request = await buildArchiveRepairRequest({ jobId, documentId, ruleId, findingId });
   const { document, finding } = await getArchiveFinding(jobId, documentId, ruleId, findingId);
+  const typo = TYPO_REPAIR_RULE_IDS.has(ruleId);
+  if (typo && !getTypoPage(request.finding)) return request;
   const pdfPath = await resolveArchivePdfPath(document.relative_path);
   const extracted = await extractPdfContext(pdfPath, finding.location, request);
-  if (!extracted.text.trim()) throw problem(422, 'PDF 目标位置未提取到可用文本上下文');
+  if (!typo && !extracted.text.trim()) throw problem(422, 'PDF 目标位置未提取到可用文本上下文');
   return appendExtractedContext(
     request,
     extracted,

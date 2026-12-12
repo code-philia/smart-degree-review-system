@@ -3,7 +3,7 @@ const fs = require('fs/promises');
 const db = require('../database/db_runtime');
 const reportRepository = require('./paperLintReportRepository');
 const { isRetiredPaperLintRule } = require('../../../shared/paper-lint-rule-policy.mjs');
-const { RULE_TEXT, BASIC_REPAIR_RULE_IDS, buildPaperLintReportRepairRequest } = require('./legacyRepairAdapter');
+const { RULE_TEXT, BASIC_REPAIR_RULE_IDS, TYPO_REPAIR_RULE_IDS, buildPaperLintReportRepairRequest, getTypoPage } = require('./legacyRepairAdapter');
 const { appendExtractedContext, extractPdfContext } = require('./repairEvidenceService');
 const { supportsRepairSurface } = require('../../rules/registry');
 
@@ -36,7 +36,7 @@ async function buildPaperLintReportRepairRequestBase({ reportId, userId, ruleId,
   if (!pdf.path) throw problem(410, '该报告的原始 PDF 已不可用');
   const documentSha256 = sha256(await fs.readFile(pdf.path));
   const request = buildPaperLintReportRepairRequest({ report, ruleRun, finding, documentSha256 });
-  return { request, pdf, finding };
+  return { request, pdf, finding, admissionSha256: report.result.document_validation?.sha256 };
 }
 
 async function getPaperLintReportDocumentSha256({ reportId, userId }) {
@@ -46,12 +46,15 @@ async function getPaperLintReportDocumentSha256({ reportId, userId }) {
 }
 
 async function buildPaperLintReportRepairRequestWithPdfContext(values) {
-  const { request, pdf, finding } = await buildPaperLintReportRepairRequestBase(values);
+  const { request, pdf, finding, admissionSha256 } = await buildPaperLintReportRepairRequestBase(values);
   const reportId = values.reportId;
   const page = Number(finding.location?.page_number || finding.location?.bounding_rect?.page_number);
   if (BASIC_REPAIR_RULE_IDS.has(request.rule.rule_id) && (!Number.isSafeInteger(page) || page < 1)) return request;
+  const typo = TYPO_REPAIR_RULE_IDS.has(request.rule.rule_id);
+  if (typo && (!getTypoPage(request.finding)
+      || (admissionSha256 && admissionSha256 !== request.source.document_sha256))) return request;
   const extracted = await extractPdfContext(pdf.path, finding.location, request);
-  if (!extracted.text.trim()) throw problem(422, 'PDF 目标位置未提取到可用文本上下文');
+  if (!typo && !extracted.text.trim()) throw problem(422, 'PDF 目标位置未提取到可用文本上下文');
   return appendExtractedContext(request, extracted, finding.location, `paper_lint_report:pdf_context:${reportId}`);
 }
 

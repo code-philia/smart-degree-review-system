@@ -62,14 +62,48 @@ def after_context(blocks, nearest: int) -> tuple[str, bool, int, bool]:
     return text, len(raw) < MIN_SIDE_CHARS, len(selected), truncated
 
 
-def extract(pdf_path: Path, page_number: int, target: tuple[float, float, float, float] | None) -> dict:
+def native_typo_span(page, target, original, *, exact):
+    if not target:
+        return None
+    area = pymupdf.Rect(target)
+    hits = []
+    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    for block in page.get_text('rawdict', flags=flags)['blocks']:
+        for line in block.get('lines', []):
+            chars = [char for span in line['spans'] for char in span['chars']]
+            for index, char in enumerate(chars):
+                if char['c'].isspace() or (not exact and char['c'] != original):
+                    continue
+                box = pymupdf.Rect(char['bbox'])
+                center = (box.tl + box.br) / 2
+                if area.contains(center):
+                    hits.append((chars, index))
+    if len(hits) != 1:
+        return None
+    chars, index = hits[0]
+    if chars[index]['c'] != original:
+        return None
+    return {
+        'prefix': ''.join(char['c'] for char in chars[max(0, index - 20):index]).lstrip(),
+        'original': original,
+        'suffix': ''.join(char['c'] for char in chars[index + 1:index + 21]).rstrip(),
+    }
+
+
+def extract(pdf_path: Path, page_number: int, target: tuple[float, float, float, float] | None,
+            *, typo_original=None, typo_glyph=None) -> dict:
     with pymupdf.open(pdf_path) as document:
         if not 1 <= page_number <= len(document):
             raise ValueError('page_number is outside the PDF')
         target_index = page_number - 1
+        typo_evidence = ({'typo_source_span': native_typo_span(
+            document[target_index], typo_glyph if typo_glyph is not None else target,
+            typo_original, exact=typo_glyph is not None,
+        )} if typo_original else {})
         blocks = page_blocks(document, target_index)
         if not blocks:
-            return {'page_number': page_number, 'text': '', 'block_count': 0, 'truncated': False, 'segments': []}
+            return {'page_number': page_number, 'text': '', 'block_count': 0, 'truncated': False, 'segments': [],
+                    **typo_evidence}
 
         nearest = min(range(len(blocks)), key=lambda index: distance(blocks[index], target)) if target else 0
         before, before_short, before_count, before_truncated = before_context(blocks, nearest)
@@ -123,6 +157,7 @@ def extract(pdf_path: Path, page_number: int, target: tuple[float, float, float,
         'block_count': sum(segment['block_count'] or 0 for segment in bounded_segments),
         'truncated': truncated,
         'segments': bounded_segments,
+        **typo_evidence,
     }
 
 
@@ -153,10 +188,12 @@ def main() -> None:
     parser.add_argument('--x2', type=float)
     parser.add_argument('--y2', type=float)
     parser.add_argument('--reference-number', type=int)
+    parser.add_argument('--typo-original')
+    parser.add_argument('--typo-glyph', type=float, nargs=4)
     args = parser.parse_args()
     values = (args.x1, args.y1, args.x2, args.y2)
     target = values if all(value is not None for value in values) else None
-    result = extract(args.pdf, args.page, target)
+    result = extract(args.pdf, args.page, target, typo_original=args.typo_original, typo_glyph=args.typo_glyph)
     if args.reference_number is not None:
         result['reference_usage'] = reference_usage_from_pdf(args.pdf, args.reference_number)
     print(json.dumps(result, ensure_ascii=True))
