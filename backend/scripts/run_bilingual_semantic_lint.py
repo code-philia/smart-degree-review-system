@@ -817,6 +817,8 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
             candidates.append(node)
         for child in node.get("children", []) or []: walk(child)
     for child in (body or {}).get("children", []) or []: walk(child)
+    layout_pages = ir.get('layout', {}).get('pages', []) or []
+    page_sizes = {int(page.get('page_index', -1)) + 1: (float(page.get('width') or 0), float(page.get('height') or 0)) for page in layout_pages}
 
     def source_edge(node: dict[str, Any], first: bool) -> dict[str, Any] | None:
         sources = [item for item in (node.get("provenance") or [])
@@ -850,6 +852,24 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
         gap = float(right_source["bbox"][1]) - float(left_source["bbox"][3])
         return 0 <= gap <= 12
 
+    def continues_across_pages(left, right):
+        if left.get('kind') != 'Paragraph' or right.get('kind') != 'Paragraph':
+            return False
+        old, new = source_edge(left, False), source_edge(right, True)
+        end, start = str(left.get('text') or '').rstrip(), str(right.get('text') or '').lstrip()
+        if (not old or not new or new['page_index'] != old['page_index'] + 1
+                or not _is_cjk(end[-1:]) or not _is_cjk(start[:1])):
+            return False
+        width, height = page_sizes.get(old['page_index'] + 1, (0, 0))
+        next_width, next_height = page_sizes.get(new['page_index'] + 1, (0, 0))
+        a, b = old['bbox'], new['bbox']
+        line_height = a[3] - a[1]
+        return (min(width, height, next_width, next_height, line_height) > 0
+                and abs(width - next_width) <= line_height and a[1] >= height * .78
+                and b[1] <= next_height * .2 and a[2] - a[0] >= width * .55
+                and b[2] - b[0] >= next_width * .4 and abs(b[0] - a[0]) <= line_height * 1.25
+                and .75 * line_height <= b[3] - b[1] <= 1.4 * line_height)
+
     ordered: list[dict[str, Any]] = []
     index = 0
     while index < len(candidates):
@@ -868,8 +888,6 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
         ordered = [node for node in ir.get("nodes", [])
                    if node.get("kind") in {"Paragraph", "UnknownBlock"} and str(
                        node.get("text") or "").strip()]
-    layout_pages = ir.get('layout', {}).get('pages', []) or []
-    page_sizes = {int(page.get('page_index', -1)) + 1: (float(page.get('width') or 0), float(page.get('height') or 0)) for page in layout_pages}
     layout_lines = {(int(page['page_index']) + 1, line['id']): line
                     for page in layout_pages if 'page_index' in page
                     for line in (page.get('lines') or []) if 'id' in line}
@@ -888,6 +906,7 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
                            "leading_context": leading_context, "trailing_context": trailing_context})
         current, current_model, segments, length, model_length = [], [], [], 0, 0
         leading_context = ""
+    previous_node = None
     for node in ordered:
         raw = str(node.get("text") or "")
         if not raw.strip(): continue
@@ -905,7 +924,9 @@ def _body_chunks(ir: dict[str, Any], size: int = 6000) -> list[dict[str, Any]]:
             source = next((item for item in provenance if isinstance(item, dict)
                            and isinstance(item.get("page_index"), int)), {})
             source_parts = [(raw.strip(), source)]
-        paragraph_break = bool(current) and not node.get("_join_previous_layout_node")
+        page_continuation = previous_node is not None and continues_across_pages(previous_node, node)
+        paragraph_break = bool(current) and not node.get("_join_previous_layout_node") and not page_continuation
+        previous_node = node
         for source_text, source in source_parts:
             page_index = source.get("page_index")
             page = page_index + 1 if isinstance(page_index, int) else None

@@ -7,7 +7,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paper_compiler.frontend import build_paper
-from paper_compiler.local_checks import RULES, detect_ir, _source
+from paper_compiler.local_checks import RULES, detect_ir, keyword_count_finding, _source
 from five_rule_detector import RULES as OLD_RULES, detect_pdf
 
 
@@ -37,6 +37,28 @@ def load_ir(pdf, *, allow_incomplete_structure=False):
                                       allow_incomplete_structure=allow_incomplete_structure))
 
 
+def reconcile_keyword_counts(ir, result):
+    """Use the same bound native keyword lists as the semantic checks."""
+    from paper_model_bilingual_rules import extract_bilingual_facts
+
+    facts = extract_bilingual_facts(ir, keyword_boxes=True)
+    for prefix, language in (('chinese', '中文'), ('english', '英文')):
+        key = f'{prefix}_keywords'
+        listing = facts.get(key) or {}
+        loc = facts['locations'].get(key) or {}
+        if not (facts.get(f'{prefix}_abstract') and listing.get('values') and loc.get('bbox')):
+            continue
+        source = {'kind': 'source', 'page_index': loc['page_number'] - 1, 'bbox': loc['bbox']}
+        node = {'id': loc['line_id'], 'text': loc['text_excerpt'], 'provenance': [source]}
+        previous = result['findings']
+        result['findings'] = [item for item in previous if not item['message'].startswith(f'{language}关键词共')]
+        if finding := keyword_count_finding(ir, node, language, len(listing['values'])):
+            result['findings'].append(finding)
+        if result['status'] == 'unsupported':
+            result.update(status='completed')
+            result.pop('reason', None)
+
+
 def run(pdf, selected, *, allow_incomplete_structure=False):
     started = time.perf_counter()
     old = [r for r in selected if r in OLD_RULES]
@@ -45,6 +67,8 @@ def run(pdf, selected, *, allow_incomplete_structure=False):
     if new:
         ir = load_ir(pdf, allow_incomplete_structure=allow_incomplete_structure)
         result['rules'].update(detect_ir(ir, new))
+        if 36 in new:
+            reconcile_keyword_counts(ir, result['rules']['36'])
         result['pages'] = len(ir['layout']['pages'])
         result['paper_model_version'] = ir['model_version']
         result['paper_ir_version'] = ir['schema_version']

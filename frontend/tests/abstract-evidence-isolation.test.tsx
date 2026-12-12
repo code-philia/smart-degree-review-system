@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import type { PaperLintRuleRun } from '../src/api/paperLint';
 import { FindingsPane } from '../src/components/paperLint/FindingsPane';
@@ -6,7 +6,7 @@ import { flattenPaperLintFindings, genericExecutionWarnings, paperLintPresentati
 import { fixture } from './fixtures/reportExport';
 
 const id = 'bilingual_abstract_consistency_check';
-it.each([false, true])('shows verified findings without a separate coverage notice (valid finding=%s)', valid => {
+it.each([false, true])('shows a review status without a separate coverage notice (valid finding=%s)', async valid => {
   const run: PaperLintRuleRun = {
     rule_id: id, rule_run_id: 'abstract-partial', severity: 'warning', execution_status: 'completed',
     outcome: valid ? 'issues_found' : 'inconclusive',
@@ -27,5 +27,11 @@ it.each([false, true])('shows verified findings without a separate coverage noti
   expect(screen.queryByText(/invalid source evidence/)).not.toBeInTheDocument();
   expect(screen.queryByText('本规则未检测出问题')).not.toBeInTheDocument();
   if (valid) expect(screen.getByText('英文摘要遗漏了独立研究结论。')).toBeInTheDocument();
+  const filter = screen.getByRole('combobox');
+  fireEvent.keyDown(filter, { key: 'ArrowDown' });
+  const option = within(await screen.findByRole('listbox')).getByRole('option', { name: /^中英文摘要内容一致性，.*未完成检测$/ });
+  expect(within(option).getByTitle('未完成检测')).toBeVisible();
+  act(() => { option.focus(); fireEvent.keyDown(option, { key: 'Enter' }); });
+  expect(within(filter).getByTitle('未完成检测')).toBeVisible();
   expect(genericExecutionWarnings([{ ...run, execution_status: 'error' }])).toHaveLength(1);
 });

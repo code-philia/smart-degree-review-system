@@ -8,13 +8,17 @@ _ROMAN_NUMBER = r'(?=[ivxlcdm])m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|i
 _ENGLISH_CHAPTER_PREFIX = re.compile(
     rf'^chapter\s+(?P<number>\d+|{_ROMAN_NUMBER})(?=$|[\s:：\-–—]|[.．](?!\d))'
     r'(?:\s*[:：\-–—.．]\s*|\s+)?', re.I)
-_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview|literature\s+review))?)$', re.I)
+_INTRO = re.compile(r'^(?:(?:绪论|绪言|引言|引论|导论)(?:[与和及](?:研究设计|研究背景|研究框架))?|简介|introduction(?:\s+and\s+(?:background|contextualization|thesis\s+overview|literature\s+review))?)$', re.I)
 _PREFACE_CHAPTER = re.compile(r'^第\s*[一1]\s*章[\s:：-]*前\s*言$')
 _CONCLUSION_COMPOSITE_TITLES = (
     r'(?:讨论[与和及](?:全文)?总结|(?:研究)?结论[与和及](?:相关|政策)建议|'
     r'(?:总|全文)?讨论[与和及]结论|'
     r'(?:主要|研究)?结论[与和及](?:(?:政策|管理|实践|理论)?启示)|'
     r'(?:主要|研究)?结论[、及与和](?:(?:主要)?创新点|(?:政策|管理|实践|理论)?启示|(?:政策|对策)建议)[与和及](?:未来)?展望|'
+    r'(?:主要|研究)?结论[与和及]对策建议|(?:主要|研究)?结论[、与和及](?:适用(?:范围|条件|边界)|研究局限)[与和及](?:未来|研究)?展望|'
+    r'(?:总体|综合|全文|总)讨论[与和及](?:研究|未来)?展望|'
+    r'conclusions?\s*,\s*contributions?\s*,?\s+and\s+(?:outlook|future\s+(?:work|research))|'
+    r'conclusions?\s*,\s*recommendations?\s*,?\s+and\s+(?:outlook|future\s+(?:work|research))|'
     r'discussion\s+and\s+conclusions?|discussion\s*,\s*conclusions?\s*,?\s+and\s+policy\s+recommendations?)'
 )
 _CONCLUSION = re.compile(rf'^(?:(?:课题|全文|研究(?:成果)?|工作|论文)?(?:总结|结论)(?:[与和及](?:(?:未来)?(?:展望|工作|建议|讨论)|(?:研究|后续|(?:未来)?工作)展望))?|总结展望|结论及建议|结语|结束语|conclusions?(?:\s+and\s+(?:future\s+(?:work|directions|research|prospects)|discussion|outlook))?|thesis\s+conclusions?|concluding\s+remarks|summary(?:\s+and\s+(?:future\s+(?:work|prospects)|outlook|conclusions?))?|{_CONCLUSION_COMPOSITE_TITLES})$', re.I)
@@ -116,10 +120,10 @@ def _wrapped_conclusion_title(page, line, following, normal_size):
     size = line.get('font_size', 0)
     box, below = line.get('bbox'), following.get('bbox')
     if (size <= normal_size * 1.15 or not box or not below
-            or box[1] >= page.get('height', 842) * .25
+            or box[1] >= page.get('height', 842) / 3
             or not .95 * size <= following.get('font_size', 0) <= 1.05 * size
             # Font ascenders and descenders can make adjacent text boxes overlap.
-            or not -.2 * size <= below[1] - box[3] <= size * .7):
+            or not -.35 * size <= below[1] - box[3] <= size * .7):
         return None
     text = line['text'].strip()
     if not english_chapter_prefix(text):
@@ -443,6 +447,13 @@ def abstract_sections(pages, profile):
             if compact in {'摘要', '中文摘要', '英文摘要', 'abstract'} or misspelled:
                 title = re.match(r'(.*)', 'abstract' if misspelled else compact)
             if title:
+                width, height = page.get('width', 595), page.get('height', 842)
+                # A running section label precedes a later, larger title on a
+                # page shared by the last Chinese and first English abstract.
+                if (current and index > current['page_index'] and box and size < normal_size * .85
+                        and box[1] < height * .12
+                        and abs((box[0] + box[2]) / 2 - width / 2) > width * .2):
+                    continue
                 label = re.sub(r'\s+', '', title[1]).lower()
                 # A smaller running header on a continuation page is not a new
                 # abstract, including when the preceding page closed keywords.

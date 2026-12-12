@@ -28,6 +28,24 @@ def test_chunks_follow_body_and_bound_size():
     assert [item['page'] for item in chunks] == [3, 4]
 
 
+def test_continued_body_across_adjacent_pages_preserves_both_page_locations():
+    first = '该报告采用统一平'
+    second = '台进行验证，结果见正文。'
+    ir = {'layout': {'pages': [{'page_index': page, 'width': 595, 'height': 842} for page in (0, 1)]}, 'nodes': [
+        {'id': 'body', 'kind': 'Body', 'children': ['p1', 'p2']},
+        {'id': 'p1', 'kind': 'Paragraph', 'text': first,
+         'provenance': [{'page_index': 0, 'bbox': [80, 699, 510, 711]}]},
+        {'id': 'p2', 'kind': 'Paragraph', 'text': second,
+         'provenance': [{'page_index': 1, 'bbox': [80, 101, 510, 113]}]},
+    ]}
+    chunk, = mod._body_chunks(ir)
+    assert chunk['model_text'] == first + second
+    assert [segment['page'] for segment in chunk['segments']] == [1, 2]
+    ir['nodes'][2]['provenance'][0]['bbox'] = [110, 101, 510, 113]
+    chunk, = mod._body_chunks(ir)
+    assert chunk['model_text'] == first + '\n\n' + second
+
+
 def test_prompt_is_the_strict_chinese_typo_schema():
     prompt = mod.typo_prompt('测试段落')
     assert '中文学术论文错别字检测器' in prompt

@@ -46,6 +46,15 @@ def test_lists_without_a_colon_are_counted(tmp_path):
     ir = paper(tmp_path, chinese=('关键词 软件；分析',), english=('Keywords  software; analysis',))
     assert [item['message'] for item in findings(ir)] == [MESSAGE.format('中文', 2), MESSAGE.format('英文', 2)]
 
+
+def test_compact_chinese_label_is_bound_to_separated_keywords(tmp_path):
+    from paper_model_bilingual_rules import extract_bilingual_facts
+
+    ir = paper(tmp_path, chinese=('关键词软件；分析；检测；核验',))
+    facts = extract_bilingual_facts(ir)
+    assert facts['chinese_keywords']['values'] == ['软件', '分析', '检测', '核验']
+    assert facts['locations']['chinese_keywords']['page_number'] == 1
+
 @pytest.mark.parametrize('label',['Keywords:','Key words:','KEY WORDS:','Index terms—'])
 def test_english_label_variants(tmp_path,label):
     found=findings(paper(tmp_path,english=(label+' machine learning; document analysis',)))

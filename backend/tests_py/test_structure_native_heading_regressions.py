@@ -44,6 +44,9 @@ def test_prominent_peer_chapter_does_not_require_intro_bold_style():
     "第 3 章 讨论与全文总结",
     "第 3 章 研究结论、启示与展望",
     "第 3 章 全文总结与工作展望",
+    "第 3 章 总体讨论与展望",
+    "第 3 章 结论、适用边界与研究展望",
+    "Chapter 3 Conclusions, Recommendations and Future Work",
 ])
 def test_composite_conclusion_is_recognized_as_core_chapter(heading):
     pages = native_thesis()
@@ -87,6 +90,13 @@ def test_preface_is_the_opening_chapter_after_contents():
     result = assess_document_pages(pages)
     assert result["stage"] == "complete"
     assert result["structure"]["observed_sections"]["引言"]
+
+
+@pytest.mark.parametrize("heading", ["导论", "第一章 绪论与研究设计"])
+def test_chinese_introduction_heading_variants(heading):
+    pages = native_thesis()
+    pages[4]["lines"][0] = line(heading)
+    assert assess_document_pages(pages)["structure"]["observed_sections"]["引言"]
 
 
 def test_preface_contents_entry_and_longer_title_do_not_supply_introduction():

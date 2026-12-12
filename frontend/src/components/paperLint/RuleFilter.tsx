@@ -58,8 +58,8 @@ function statusLabel(option: RuleFilterOption, severity: RuleFilterLevel) {
   return `${option.count ? `已发现 ${option.count} 处问题，` : ''}${labels[option.status]}`;
 }
 
-type IncompleteStatus = 'error' | 'not_applicable' | 'running';
-const incompleteStatuses: IncompleteStatus[] = ['error', 'not_applicable', 'running'];
+type IncompleteStatus = 'error' | 'needs_review' | 'not_applicable' | 'running';
+const incompleteStatuses: IncompleteStatus[] = ['error', 'needs_review', 'not_applicable', 'running'];
 
 function hasStatusBadge(option: RuleFilterOption, status: IncompleteStatus, severity: RuleFilterLevel) {
   return option.status === status

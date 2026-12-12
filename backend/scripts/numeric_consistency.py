@@ -6736,7 +6736,30 @@ def recover_structure_subset(outputs, context, model, *, counterpart_abstract=''
                     concentration_repair = None
                     method_repair = (_rebind_unstated_analytical_method(declaration, mappings[0], context, model)
                                      if str(initial_error).startswith('named method ') else None)
-                    if str(initial_error).startswith('mapped experiment classification lacks supporting source text'):
+                    if str(initial_error).startswith('experiment is not a descendant of chapter:'):
+                        from numeric_navigation import _numbered
+
+                        mapping = mappings[0]
+                        experiments = mapping.get('experiment_section_ids') or []
+                        # Rebind only when all proposed native subsections
+                        # belong to one actual main chapter. The ordinary
+                        # validator still checks the method and mapped source.
+                        sections = model['sections']
+                        proposed = _numbered(sections[mapping['chapter_id']]['title'])
+                        chapters = []
+                        for sid, section in sections.items():
+                            if section['parent_id'] is not None or not (number := _numbered(section['title'])):
+                                continue
+                            if (proposed and len(proposed[0]) == len(number[0]) == 1
+                                    and number[0] != proposed[0] and _has_native_heading(model, section)
+                                    and all(descendant(model, exp, sid) and _has_native_heading(model, sections[exp])
+                                            and (label := _numbered(sections[exp]['title']))
+                                            and len(label[0]) > 1 and label[0][:1] == number[0] for exp in experiments)):
+                                chapters.append(sid)
+                        if len(chapters) == 1:
+                            canonical = ({**mapping, 'chapter_id': chapters[0]},
+                                         {'kind': 'native_experiment_chapter', 'chapter_id': chapters[0]})
+                    elif str(initial_error).startswith('mapped experiment classification lacks supporting source text'):
                         canonical = (_remove_redundant_experiment_descendants(mappings[0], model)
                                      or _recover_genome_size_sibling_scope(declaration, mappings[0], context, model))
                         if not canonical:
@@ -6948,7 +6971,7 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered, *, sco
     errors = {
         'invalid numeric value', 'numeric value not grounded in declaration source',
         'numeric value is not a candidate in declaration source', 'declaration has no numeric source',
-        'numeric unit is not a candidate in declaration source',
+        'numeric unit is not a candidate in declaration source', _PERCENTAGE_UNIT_ERROR,
     }
     required_by_span = {span['id']: set() for span in context['abstract_spans']}
     occurrences = Counter()
@@ -7027,7 +7050,7 @@ def _reject_ungrounded_proposals(unresolved, outputs, context, recovered, *, sco
                    for row in declarations[identifier]):
                 rejected.append(identifier)
             continue
-        unit_error = reason == 'numeric unit is not a candidate in declaration source'
+        unit_error = reason in {'numeric unit is not a candidate in declaration source', _PERCENTAGE_UNIT_ERROR}
         mapping_error = reason.startswith(('mapped experiment classification lacks supporting source text',
                                            'experiment is not a descendant of chapter'))
         scope_error = (mapping_error or reason in {
@@ -10233,29 +10256,40 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                             raise
                         coverage_error = fresh_error
                 complete = False
+                source_proposals = [original, structure] + ([fresh] if fresh is not None else [])
+                refinement = _refine_operating_context(context)
+                if refinement and trace:
+                    trace('source_operating_context_refinement', {'refined_candidates': refinement})
                 coverage = _incomplete_structure_coverage(recovered['declarations'], unresolved, context, coverage_error)
                 targeted = []
                 if supports_compact() and coverage['uncovered_candidates']:
                     if not recovered['preconditions']:
-                        conditions = _rows_by_id(original, 'preconditions', 'id')
-                        if set(conditions) == CONDITIONS and all(
-                            len(items) == 1 and items[0].get('passed') is True for items in conditions.values()
-                        ):
-                            recovered['preconditions'] = [items[0] for items in conditions.values()]
+                        for proposal in source_proposals:
+                            conditions = _rows_by_id(proposal, 'preconditions', 'id')
+                            if set(conditions) == CONDITIONS and all(
+                                len(items) == 1 and items[0].get('passed') is True for items in conditions.values()
+                            ):
+                                recovered['preconditions'] = [items[0] for items in conditions.values()]
+                                break
+                            if (set(conditions) == CONDITIONS and all(len(items) == 1 for items in conditions.values())
+                                    and conditions['abstract_numeric'][0].get('passed') is True
+                                    and conditions['contribution_mapping'][0].get('passed') is True
+                                    and context.get('structure_coverage', {}).get('unresolved_experiment_toc_titles')
+                                    and any(section['parent_id'] is not None and experimental_support(recovered_model, sid)
+                                            for sid, section in recovered_model['sections'].items())):
+                                recovered['preconditions'] = [
+                                    {**items[0], 'passed': True, 'reason': '已从正文核验实验小节。', 'suggestion': ''}
+                                    if key == 'experiment_subsection' else items[0]
+                                    for key, items in conditions.items()]
+                                break
                     if recovered['preconditions']:
                         recovered, targeted = _recover_uncovered_structure(
                             recovered, recovered_model, context, coverage['uncovered_candidates'], call, trace,
                             counterpart_abstract=counterpart, whole_body=True,
-                            locator_proposals=(original, structure))
+                            locator_proposals=tuple(source_proposals))
                         actions.extend(targeted)
                         coverage = _incomplete_structure_coverage(
                             recovered['declarations'], unresolved, context, coverage_error)
-                refinement = _refine_operating_context(context)
-                if refinement and trace:
-                    trace('source_operating_context_refinement', {'refined_candidates': refinement})
-                source_proposals = [original, structure]
-                if fresh:
-                    source_proposals.append(fresh)
                 capture_recoveries = _recover_native_capture_capacity(
                     recovered, context, recovered_model, source_proposals, counterpart)
                 if capture_recoveries:
@@ -10271,7 +10305,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         coverage['uncovered_candidates'], context, recovered_model)
                     assessed = recovered['declarations'] + [row['declaration'] for row in design_assessments]
                     still_uncovered = _uncovered_structure_candidates(assessed, context)
-                    proposals = [original, structure] if structure is not original else [original]
+                    proposals = source_proposals
                     rejected = _reject_ungrounded_proposals(
                         unresolved, proposals, context, assessed, scope_only=bool(still_uncovered))
                     remaining = [item for item in unresolved if item.get('declaration_id') not in rejected]

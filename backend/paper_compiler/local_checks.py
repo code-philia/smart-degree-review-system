@@ -7,7 +7,7 @@ from .structure import (abstract_sections, is_conclusion_heading, is_contents_he
 
 RULES = (31, 34, 35, 36, 37, 38)  # execution keys only; public titles have no rule numbers
 _CHAPTER = re.compile(r'^(?:第[一二三四五六七八九十百0-9]+[章篇]|chapter\d+(?:[.．](?!\d))?|\d+(?:[.．]\d+)*[.．、]?)(?:[:：]|[-–—])?', re.I)
-_INTRO = re.compile(r'^(?:绪论|绪言|引言|引论|简介|introduction(?:and(?:contextualization|thesisoverview|literaturereview))?)$', re.I)
+_INTRO = re.compile(r'^(?:(?:绪论|绪言|引言|引论|导论)(?:[与和及](?:研究设计|研究背景|研究框架))?|简介|introduction(?:and(?:contextualization|thesisoverview|literaturereview))?)$', re.I)
 _ACHIEVEMENTS = re.compile(
     r'^(?:(?:学术)?论文[和与及]科研成果(?:目录|清单)?|'
     r'发表论文[和与及]参加科研情况说明|'
@@ -201,7 +201,7 @@ def _declaration_title_parts(text, *, displayed=False):
              r'授权使用(?:书|说明书?|声明书?)?|版权使用(?:说明书?|声明书?|书)|'
              r'使用权限(?:说明书?|声明书?)?|使用许可(?:说明书?|声明书?|书)?)')
     separator = r'(?:[和与及暨、]|以及)'
-    title = compact(text)
+    title = compact(unicodedata.normalize('NFKC', text))
     # A real institution-prefixed heading is still a declaration, without
     # enumerating universities or dropping arbitrary prose before an alias.
     if displayed and not re.match(r'^(?:详见|参见|未提供|未提交|未签署|缺少|缺失|本章|本文|关于|有关)', title):
@@ -263,8 +263,14 @@ def _declaration_titles(ir, visual_rows):
             pages.setdefault(page, []).append((box, compact(text), displayed))
     found = {}
     for page, entries in pages.items():
+        # PDF faux bold can paint one heading repeatedly at subpoint offsets.
+        unique = []
+        for box, text, displayed in entries:
+            if not any(text == other_text and max(abs(a - b) for a, b in zip(box, other)) <= 1
+                       for other, other_text, _ in unique):
+                unique.append((box, text, displayed))
         groups = []
-        for box, text, displayed in sorted(entries, key=lambda entry: (entry[0][0], entry[0][1])):
+        for box, text, displayed in sorted(unique, key=lambda entry: (entry[0][0], entry[0][1])):
             compatible = []
             for group in groups:
                 previous = group['pieces'][-1][0]
@@ -355,8 +361,11 @@ def _achievement_directory(ir, visual_rows):
     blocked = descendants({'ToC', 'ToCEntry', 'UnknownBlock', 'Figure', 'Table',
                            'Caption', 'Equation', 'MathExpression'})
     excluded = blocked | descendants({'BibliographyEntry'})
+    def is_achievement_title(text):
+        return _ACHIEVEMENTS.fullmatch(compact(unicodedata.normalize('NFKC', text)))
+
     if any(node['id'] not in excluded and node['kind'] == 'Heading'
-           and _ACHIEVEMENTS.fullmatch(compact(text))
+           and is_achievement_title(text)
            for _, _, text, node in visual_rows):
         return True
     # An unfamiliar back heading can remain inside a bibliography entry in the
@@ -364,7 +373,7 @@ def _achievement_directory(ir, visual_rows):
     # do not change bibliography boundaries or any other detector's view.
     pages = {page['page_index']: page for page in ir['layout']['pages']}
     sizes = [line['font_size'] for page in pages.values() for line in page.get('lines', [])
-             if len(compact(line['text'])) >= 20 and not _ACHIEVEMENTS.fullmatch(compact(line['text']))]
+             if len(compact(line['text'])) >= 20 and not is_achievement_title(line['text'])]
     normal = median(sizes) if sizes else 0
     if not normal:
         return False
@@ -379,7 +388,7 @@ def _achievement_directory(ir, visual_rows):
             if span.get('kind') != 'source':
                 continue
             text = node['text'][span.get('node_text_start', 0):span.get('node_text_end', len(node['text']))]
-            if not _ACHIEVEMENTS.fullmatch(compact(text)):
+            if not is_achievement_title(text):
                 continue
             page = pages[span['page_index']]
             lines = page.get('lines', [])
@@ -439,7 +448,7 @@ def core_parts(ir, *, abstracts=None):
         '摘要': abstracts.get('摘要', {}).get('status') == 'complete',
         '英文摘要': profile == 'research-article' or abstracts.get('英文摘要', {}).get('status') == 'complete',
         '关键词': any(value['has_keywords'] for value in abstracts.values()) or any(re.match(r'^(?:关键词|关键字|keywords?)(?:[:：]|$)', text) for text in texts),
-        '目录': 'ToC' in kinds or any(is_contents_heading(text) for _, _, text, _ in visual_rows),
+        '目录': 'ToC' in kinds or bool(_current_contents_pages(ir, visual_rows)),
         # Native admission resolves split headings and compares font size across fonts.
         '引言': observed.get('引言', bool(introductions)),
         '主体': observed.get('主体') is True or
@@ -681,11 +690,25 @@ def _split_brace_case_terminal(box, block, lines, width, braces, equation_number
             continue
         rows = [(rect, text) for rect, text, _, _, owner in lines if owner == block
                 and brace[1] <= center(rect) <= brace[3]]
+        condition_rows = [(rect, text) for rect, text, *_ in lines
+                          if brace[1] <= center(rect) <= brace[3]
+                          and abs(rect[0] - box[0]) <= height / 2 and _DISPLAY_TEXT_TAIL.fullmatch(text)]
+        # A branch may contain an entire product or transposed operand with
+        # subscripts, leaving only the short condition on a separate PDF span.
+        def math_branch(rect):
+            return any(same_row(value, rect) and brace[2] <= value[0] < value[2] <= rect[0]
+                       and rect[0] - value[2] <= 4 * height
+                       and re.search(r'[A-Za-z\u0370-\u03ff\U0001d400-\U0001d7ff]', text)
+                       and re.search(r'[(),]', text) and not re.search(r'[\u3400-\u9fff]', text)
+                       for value, text, *_ in lines)
+        complex_branches = (math_branch(box) and sum(
+            rect[1] < box[1] - height / 2 and text.endswith((',', '，')) and math_branch(rect)
+            for rect, text in condition_rows) >= 2)
         values = [rect for rect, text in rows if 0 <= rect[0] - brace[2] <= height and rect[2] < box[0]
                   and _CASE_LABEL_VALUE.fullmatch(unicodedata.normalize('NFKC', text))]
-        if not any(same_row(rect, box) for rect in values):
+        if not complex_branches and not any(same_row(rect, box) for rect in values):
             continue
-        if not any(rect[1] < box[1] - height / 2 and any(same_row(rect, condition) and
+        if not complex_branches and not any(rect[1] < box[1] - height / 2 and any(same_row(rect, condition) and
                     abs(condition[0] - box[0]) <= height / 2 and text.endswith((',', ';', '，', '；'))
                     for condition, text in rows) for rect in values):
             continue
@@ -1009,6 +1032,15 @@ def _keyword_terms(text):
     english = bool(_EN_KEYWORD_START.match(m.group(0).lstrip()))
     merged = re.sub(r'[\r\n]+', ' ' if english else '', content)
     return [t for t in (x.strip(' \t。.；;，,、:：') for x in split_keyword_values(merged, english=english)) if t]
+
+
+def keyword_count_finding(ir, node, language, count, *, offset=0):
+    if 3 <= count <= 8:
+        return None
+    return _finding(ir, 36, node,
+                    f'{language}关键词共{count}个，按最新国标要求关键词为3-8个，该范围为质量优化建议，不属于强制校验红线，后续学校模版会做同步更新。',
+                    '关键词数量', '请将关键词调整为 3—8 个，并用分号分隔；依据 GB/T 7713.1—2025 附录 A、表 A.1。',
+                    offset=offset)
 
 
 def _english_keyword_block(text):
@@ -1651,12 +1683,10 @@ def detect_ir(ir, selected_rules=RULES):
                 keyword_blocks += 1
                 offset = marker.start() if marker else 0
                 terms = _keyword_terms(node['text'][offset:]) or []
-                if not 3 <= len(terms) <= 8:
-                    language = '英文' if _english_keyword_block(node['text'][offset:]) else '中文'
-                    results['36']['findings'].append(_finding(ir, 36, node,
-                        f'{language}关键词共{len(terms)}个，按最新国标要求关键词为3-8个，该范围为质量优化建议，不属于强制校验红线，后续学校模版会做同步更新。', '关键词数量',
-                        '请将关键词调整为 3—8 个，并用分号分隔；依据 GB/T 7713.1—2025 附录 A、表 A.1。',
-                        offset=offset + len(node['text'][offset:]) - len(node['text'][offset:].lstrip())))
+                language = '英文' if _english_keyword_block(node['text'][offset:]) else '中文'
+                start = offset + len(node['text'][offset:]) - len(node['text'][offset:].lstrip())
+                if finding := keyword_count_finding(ir, node, language, len(terms), offset=start):
+                    results['36']['findings'].append(finding)
         if not keyword_blocks:
             results['36'].update(status='unsupported', reason='未能检测：未可靠识别摘要中的关键词，无法检查关键词数量。')
     if 37 in selected_rules:

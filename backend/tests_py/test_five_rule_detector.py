@@ -14,6 +14,44 @@ def line(page, text, y=100, x0=60):
 
 
 class FiveRuleDetectorTests(unittest.TestCase):
+    def test_external_equation_attribution_preserves_missing_local_target(self):
+        body = [line(1, '第1章 绪论', 50), line(1, '文献[2]式（7）给出了边界条件。', 100),
+                line(1, '采用所引版本第 7 页', 125), line(1, '式（8）中的表达。', 145),
+                line(1, '本文式（9）给出了验证结果。', 185),
+                Line(1, '(1-1)', (475, 250, 520, 262), 600, 800)]
+        findings = detect_lines(body, [18])['18']['findings']
+        self.assertEqual([item['token'] for item in findings], ['9'])
+
+    def test_declared_symbolic_display_has_a_native_equation_target(self):
+        body = [line(1, '第1章 绪论', 50), line(1, '指令写为（1-1）：', 100),
+                line(1, 'PROC_101[AXIS_3]/2-[#59][Trace](1-1)', 129),
+                line(1, '本文基于式（1-1）和式（1-2）继续计算。', 145)]
+        findings = detect_lines(body, [18])['18']['findings']
+        self.assertEqual([item['token'] for item in findings], ['1-2'])
+
+    def test_legal_publication_year_and_docket_are_not_reference_numbers(self):
+        body = [line(1, '第1章 绪论', 50), line(1, 'Commission Decision, [1999] OJ L53/1.', 100),
+                line(1, 'Example v Commission, [2007] ECR II-3601.', 120),
+                line(1, '参见某机关处理字[2015]15 号行政处罚决定。', 140),
+                line(1, '另见本文讨论对应的参考文献[99]。', 160)]
+        bibliography = [line(2, '参考文献', 60), line(2, '[1] First author. Title. 2024.', 120),
+                        line(2, '[2] Second author. Title. 2025.', 145)]
+        findings = detect_lines(body + bibliography, [22])['22']['findings']
+        self.assertEqual([item['token'] for item in findings], ['99'])
+
+    def test_native_detached_contents_numbers_form_a_contents_page(self):
+        from five_rule_detector import _detached_toc_rows, _toc_pages
+
+        rows = [Line(2, '目', (270, 95, 282, 107), 600, 800),
+                Line(2, '录', (310, 95, 322, 107), 600, 800)]
+        for idx in range(1, 6):
+            y = 140 + 24 * idx
+            rows.extend([Line(2, f'{idx} 方法说明', (85, y, 180, y+12), 600, 800),
+                         Line(2, str(idx), (485, y, 493, y+12), 600, 800)])
+        self.assertEqual(_toc_pages(rows, 10), {2})
+        self.assertEqual(len(_detached_toc_rows(rows)), 5)
+        self.assertEqual(_toc_pages(rows[2:], 10), set())
+
     def test_numbered_bibliography_title_with_bold_overprints(self):
         body = [line(1, '第1章 绪论'), line(1, '已有研究见文献[1]及文献[9]。', 140)]
         references = [line(2, '[1] Chen. First published work. 2023.', 154),

@@ -37,7 +37,7 @@ _CHAPTER_TITLE = re.compile(r"^(?:第[一二三四五六七八九十百\d]+章\s
 _OBJECT_REFERENCE_PROSE = re.compile(
     r"^[图表]\s*[A-Za-z]?\d+(?:\s*[.．\-–—]\s*\d+)*\s*"
     r"(?:(?:还|也|同时|进一步|分别|同样|主要|直接)\s*){0,2}"
-    r"(?:中(?:的|所列|可见)|所示|显示|列出|列示|给出|表明|说明|展示)"
+    r"(?:中(?:的|所列|可见)|所示|显示|列出|列示|给出|表明|说明|展示|将|把)"
     r"[^。！？\n]{8,}[。！？]"
 )
 _HAN_AUTHORS = re.compile(
@@ -103,6 +103,18 @@ def _source_box(source):
     if not isinstance(source, dict):
         return None
     return _rect(source.get("bbox"))
+
+
+def _page_furniture(piece, source, page, repeated_top):
+    box = _source_box(source)
+    if not box:
+        return False
+    top, bottom = box[1], box[3]
+    text = re.sub(r"\s+", "", piece)
+    return ((top > .85 * page["height"] and bool(re.fullmatch(r"[-—–]?(?:\d{1,4}|[IVX]{1,6})[-—–]?", text)))
+            or (bottom < .12 * page["height"]
+                and (text in repeated_top
+                     or bool(re.fullmatch(r"[^。！？；:：]{2,36}(?:大学|学院|研究院)[^。！？；:：]{0,20}学位论文", text)))))
 
 
 def _reference_prose_continues(left, right):
@@ -406,6 +418,15 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
             administrative.add(index)
     cloned["_typo_object_titles"] = _native_object_titles(
         nodes, pages, (body_ids | captions) - reference_prose.keys(), administrative)
+    top_labels = Counter()
+    for layout in ir.get("layout", {}).get("pages", []):
+        if not layout.get("height"):
+            continue
+        top_labels.update({re.sub(r"\s+", "", line["text"]) for line in layout.get("lines", [])
+                           if line.get("bbox") and line["bbox"][3] < .12 * layout["height"]
+                           and 8 <= len(line.get("text", "")) <= 90
+                           and not re.search(r"[。！？；:：]", line["text"])})
+    repeated_top = {label for label, count in top_labels.items() if count >= 3}
     counts = [{"eligible": 0, "excluded": 0, "reasons": Counter()} for _ in pages]
     reasons = Counter()
     replacement_ids, additions = {}, []
@@ -444,6 +465,8 @@ def filter_native_typo_ir(pdf: Path | str | None, ir: dict[str, Any]) -> tuple[d
                 else:
                     previous_end = end
                     piece = original_text[start:end]
+                    if _page_furniture(piece, source, pages[page_index], repeated_top):
+                        continue
                     if pages[page_index]["raster_coverage"] >= .8:
                         reason = "page_raster_scan"
                     elif page_index in administrative:

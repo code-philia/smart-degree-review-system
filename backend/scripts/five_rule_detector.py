@@ -11,7 +11,7 @@ import re
 import sys
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 from unicodedata import normalize
@@ -19,7 +19,7 @@ from unicodedata import normalize
 import pymupdf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paper_compiler.structure import is_bibliography_heading, unnumbered_section_title
+from paper_compiler.structure import is_bibliography_heading, is_contents_heading, unnumbered_section_title
 
 RULES = (6, 18, 22, 24, 28)
 TITLES = {6: '摘要连续内容重复', 18: '公式引用目标不存在', 22: '文献引用目标不存在',
@@ -54,6 +54,8 @@ _FORMULA_REFERENCE = re.compile(
 _BARE_EN_FORMULA_REFERENCE = re.compile(r'\b(?:equations?|eqs?\.?)[\s:：]*(\d+(?:\s*[.．–—－−-]\s*\d+)+[a-z]?)(?!\w|[.．–—－−-]\s*\d|[–—－−-]\s*$)', re.I)
 _DISPLAY_FORMULA_NUMBER = r'\d+(?:\s*[.．–—－−-]\s*\d+)*[a-z\U0001d400-\U0001d6a5]?'
 _DISPLAY_FORMULA_TAIL = re.compile(rf'[（(]\s*({_DISPLAY_FORMULA_NUMBER})\s*[)）]\s*$', re.I)
+_DISPLAY_INTRODUCTION = re.compile(rf'(?:记作|写作|表示为|表达为|写为|定义为)\s*[（(]\s*'
+                                   rf'(?P<tag>{_DISPLAY_FORMULA_NUMBER})\s*[)）]\s*[:：]\s*$')
 _PREFIXED_FORMULA_TAG = re.compile(rf'[（(]\s*(?:公式|式)\s*({_DISPLAY_FORMULA_NUMBER})\s*[)）]', re.I)
 _FORMULA_NUMBER_SEPARATOR = re.compile(r'[.．–—－−-]')
 _MODEL_FORMULA_PREFIX = re.compile(r'\bmodel\s+(\d+)\s*[,，:：]\s*$', re.I)
@@ -79,11 +81,11 @@ _FORMULA_WRAP_OPERATORS = '+−-×*/⋅·'
 _FORMULA_TERM_START = re.compile(rf'^[{_FORMULA_VARIABLE}\d(]')
 _FORMULA_SOURCE_CITATION = r'[\[［][0-9,，\s–—－-]+[\]］]'
 _FORMULA_SOURCE_PAGE = re.compile(
-    rf'(?:所(?:引用|引)文献|(?:参考)?文献\s*{_FORMULA_SOURCE_CITATION}|'
+    rf'(?:所(?:引用|引)(?:文献|版本)|(?:参考)?文献\s*{_FORMULA_SOURCE_CITATION}|'
     rf'{_FORMULA_SOURCE_CITATION}\s*的\s*(?:(?:19|20)\d{{2}}\s*年\s*)?'
     r'(?:作者稿|手稿|预印本|论文|文献))\s*'
     r'第\s*\d{1,5}(?:\s*(?:[-–—－−]|至|到)\s*\d{1,5})?\s*页\s*[，,:：]?\s*$')
-_TOC_ENTRY = re.compile(r'^\s*(.+?)(?:(?:\.\s*){2,}|…{2,}|⋯{2,}|·{2,})[\s\u2060]*(\d{1,4})\s*$')
+_TOC_ENTRY = re.compile(r'^\s*(.+?)(?:\t|(?:\.\s*){2,}|…{2,}|⋯{2,}|·{2,})[\s\u2060]*(\d{1,4})\s*$')
 _TOC_CHAPTER_PREFIX = re.compile(r'第\s*[一二三四五六七八九十百\d]+\s*章\s*')
 _TOC_SECTION_LEVELS = r'(?:[.．]\d+)*'
 _TOC_PAGE_CHAPTER = re.compile(
@@ -273,20 +275,23 @@ def _visual_rows(lines: list[Line]) -> list[Line]:
 
 
 def _toc_pages(lines: list[Line], page_count: int) -> set[int]:
-    by_page = defaultdict(list)
-    for row in _visual_rows(lines):
-        by_page[row.page].append(row.text)
     pages = set()
     max_candidate = min(60, max(2, int(page_count * .5)))
+    by_page = defaultdict(list)
+    for line in lines:
+        if line.page <= max_candidate:
+            by_page[line.page].append(line)
     headings_by_page = {}
-    for page, texts in by_page.items():
-        if page > max_candidate:
-            continue
-        entries = [_TOC_ENTRY.match(text) for text in texts]
+    for page, page_lines in by_page.items():
+        rows = _visual_rows(page_lines)
+        entries = [_TOC_ENTRY.match(line.text) for line in rows]
         headings = [match.group(1).strip() for match in entries if match]
+        detached = _detached_toc_rows(page_lines)
+        headings += [_TOC_ENTRY.match(line.text)[1] for line in detached]
         headings_by_page[page] = headings
         chapter_like = sum(bool(_TOC_PAGE_CHAPTER.match(text)) for text in headings)
-        if len(headings) >= 3 and chapter_like >= 2:
+        if (len(headings) >= 3 and chapter_like >= 2
+                and (not detached or any(entries) or any(is_contents_heading(line.text) for line in rows))):
             pages.add(page)
     if pages:
         groups = []
@@ -305,6 +310,30 @@ def _toc_pages(lines: list[Line], page_count: int) -> set[int]:
                 pages.add(page)
                 page += direction
     return pages
+
+
+def _detached_toc_rows(lines: list[Line]) -> list[Line]:
+    """Read a separately drawn, right-aligned page column on a contents page."""
+    rows = []
+    for heading in lines:
+        if not _TOC_HEADING.match(heading.text) or _TOC_ENTRY.match(heading.text):
+            continue
+        x0, top, right, bottom = heading.bbox
+        height = bottom - top
+        numbers = [number for number in lines if re.fullmatch(r'\d{1,4}', number.text.strip())
+                   and number.bbox[0] > max(right + height * 1.5, heading.page_width * .72)
+                   and abs(number.bbox[1] - top) <= max(2, height * .25)
+                   and number.bbox[3] < heading.page_height * .89]
+        if len(numbers) == 1:
+            rows.append((heading, numbers[0]))
+    aligned = [(heading, number) for heading, number in rows if sum(
+        abs(number.bbox[2] - candidate.bbox[2]) <= 4 for _, candidate in rows) >= 3]
+    if len(aligned) < 3:
+        return []
+    return [replace(heading, text=f'{heading.text}\t{number.text.strip()}',
+                    bbox=(heading.bbox[0], heading.bbox[1], number.bbox[2], heading.bbox[3]),
+                    navigation_targets=tuple(sorted(set(heading.navigation_targets + number.navigation_targets))))
+            for heading, number in aligned]
 
 
 def _body_start(lines: list[Line], toc_pages: set[int]) -> int:
@@ -431,7 +460,7 @@ def _external_formula_reference(text: str, formula_start: int) -> bool:
         return True
     attribution = _FORMULA_SOURCE_PAGE.search(clause) or re.search(
         rf'(?:参考)?文献\s*{_FORMULA_SOURCE_CITATION}\s*'
-        r'(?:中|所|的|给出|提出)[^。！？；;]{0,30}$', clause)
+        r'(?:(?:中|所|的|给出|提出)[^。！？；;]{0,30})?$', clause)
     if not attribution:
         return False
     return not re.search(r'本文|本研究|本论文|我们', clause[attribution.start():])
@@ -615,8 +644,18 @@ def _rule_18(body: list[Line]) -> dict:
                          and _FORMULA_MATH_SYNTAX.search(expression))
         detached_tag = (expression in {'.', '。'}
                         and _adjacent_native_display_equation(line, by_page[line.page]))
+        # An explicitly introduced numbered symbolic expression may use a
+        # domain notation instead of arithmetic (for example, a command).
+        introduced_display = (x1 > line.page_width * .8
+                              and not _FORMULA_PROSE.search(expression)
+                              and len(re.findall(r'[\[\]()（）_/#]', expression)) >= 4
+                              and any(prior.page == line.page and 0 < line.bbox[1] - prior.bbox[1] <= 54
+                                      and (declaration := _DISPLAY_INTRODUCTION.search(prior.text))
+                                      and _formula_key(declaration['tag']) == _formula_key(trailing[1])
+                                      for prior in body[max(0, index - 4):index]))
         if (centered_equation or wide_equation or labelled_arithmetic or (formula_like and x1 > line.page_width * .7)
-                or separated_tag or detached_tag or _native_numbered_formula(line, label_start, by_page[line.page])):
+                or separated_tag or detached_tag or introduced_display
+                or _native_numbered_formula(line, label_start, by_page[line.page])):
             displayed.add(_formula_key(trailing.group(1)))
         elif index and _wrapped_display_equation(body[index - 1], line, label_start):
             displayed.add(_formula_key(trailing.group(1)))
@@ -689,7 +728,23 @@ def _reference_bounds(lines: list[Line], ref_start: int | None, *, heading: Line
         return not any(all(abs(left - right) <= 3 for left, right in zip(line.bbox, header_box))
                        for header_box in opening_headers.get(title, ()))
 
-    end = next((i for i in range(start + 1, len(lines)) if section_boundary(lines[i])), len(lines))
+    def running_boundary(index):
+        line = lines[index]
+        if (line.page == ref_start or line.bbox[3] > line.page_height * .125
+                or line.bbox[3] - line.bbox[1] >= 13):
+            return False
+        # The header can change early on a continuation page. Accept the next
+        # bibliography numbers only when they continue a sequence on that page.
+        previous = next((int(label[1]) for row in reversed(lines[start + 1:index])
+                         if (label := _REF_LABEL.match(row.text))), None)
+        if previous is None:
+            return False
+        labels = [int(label[1]) for row in lines[index + 1:index + 24] if row.page == line.page
+                  and (label := _REF_LABEL.match(row.text))]
+        return labels[:2] == [previous + 1, previous + 2]
+
+    end = next((i for i in range(start + 1, len(lines))
+                if section_boundary(lines[i]) and not running_boundary(i)), len(lines))
     # Some converted PDFs retain a "参考文献" running header on appendix pages
     # and lose the appendix label, leaving only a numbered subsection such as
     # ".1 核函数". The first new subsection after the final numbered reference
@@ -994,6 +1049,12 @@ def _citation_numbers(line: Line, max_ref: int, citation_style: float | None) ->
             continue
         numbers = []
         raw_numbers = match.group(1)
+        if re.fullmatch(r'(?:18|19|20)\d{2}', raw_numbers):
+            suffix = text[match.end():]
+            if (re.match(r'\s*(?:O\.?\s*J\.?\s+[LCS]\s*\d|E\.?\s*C\.?\s*R\.?\s+(?:[IVX]+[-–]\s*)?\d)', suffix, re.I)
+                    or (re.match(r'\s*\d{1,6}\s*号', suffix)
+                        and re.search(r'[\u3400-\u9fff]{2,18}(?:字|文|案号)\s*$', text[:match.start()]))):
+                continue
         space_separated = bool(re.fullmatch(r'\d+(?:\s+\d+)+', raw_numbers))
         if space_separated:
             # PDF extraction may omit separators between superscript references.
@@ -1209,9 +1270,11 @@ def _diagram_dimension_lines(body: list[Line]) -> set[Line]:
 
 
 _TABLE_INTERVAL_HEADER = re.compile(
-    r'(?:(?:分数|分值|评分|得分|数值|取值|参数|置信|测量|数据)?(?:区间|范围)'
-    r'|(?:(?:scores?|values?|confidence|measurement|parameters?)\s+)?(?:intervals?|ranges?))', re.I)
+    r'(?:(?:分数|分值|评分|得分|数值|取值|参数|置信|测量|数据|长度|宽度|高度|温度|速度)?(?:区间|范围)'
+    r'|(?:(?:scores?|values?|confidence|measurement|parameters?|length|height|width)\s+)?(?:intervals?|ranges?))'
+    r'(?:\s*[（(][a-z°/%℃0-9^]{1,12}[)）])?', re.I)
 _TABLE_INTERVAL_CELL = re.compile(r'\[\s*(\d{1,8})\s*[,，]\s*(\d{1,8})\s*\]')
+_TABLE_OPEN_INTERVAL = re.compile(r'(?:[≤≥<>]|[<>]=)\s*\d{1,8}(?:\.\d+)?')
 _DEFECT_SUMMARY_HEADER = re.compile(
     r'(?:缺陷|故障|问题|异常)\s*(?:摘要|描述|明细|记录|标题)|'
     r'(?:defect|issue|fault|bug)\s+(?:summary|description|title)', re.I)
@@ -1237,7 +1300,7 @@ def _table_interval_lines(body: list[Line]) -> set[Line]:
         intervals = []
         for line in page_lines:
             matched = _TABLE_INTERVAL_CELL.fullmatch(line.text.strip().translate(_BRACKET_TRANSLATION))
-            if (matched and int(matched[1]) <= int(matched[2])
+            if ((matched and int(matched[1]) <= int(matched[2]) or _TABLE_OPEN_INTERVAL.fullmatch(line.text.strip()))
                     and not line.citation_links and not line.superscript_ranges):
                 intervals.append(line)
         intervals.sort(key=lambda line: line.bbox[1])
@@ -1257,12 +1320,12 @@ def _table_interval_lines(body: list[Line]) -> set[Line]:
                 left, y, right, _ = cell.bbox
                 if y <= top or abs(left + right - x0 - x1) > 2 * height:
                     continue
-                if y - top > 2.6 * height or not has_neighbor(cell):
+                if y - top > 3.5 * height or not has_neighbor(cell):
                     break
                 column.append(cell)
                 top = y
             if len(column) >= 2:
-                result.update(column)
+                result.update(cell for cell in column if not _TABLE_OPEN_INTERVAL.fullmatch(cell.text.strip()))
     return result
 
 
@@ -1359,7 +1422,10 @@ def _rules_22_24(body: list[Line], entries: list[tuple[int, Line]]) -> tuple[dic
             continue
         citations.add(number)
         if number not in labels:
-            finding = _finding(22, line, f'正文引用 {marker} 无对应参考文献',
+            # The marker can contain other references whose entries did match.
+            # Keep the original span as evidence and name the missing target.
+            target = marker if re.fullmatch(r'[\[［]\s*\d+\s*[\]］]', marker) else f'[{number}]'
+            finding = _finding(22, line, f'正文引用 {target} 无对应参考文献',
                                token=str(number), text_range=text_range)
             if parts:
                 rects = [_finding(22, part, '')['location']['bounding_rect'] for part in parts]
@@ -1431,11 +1497,16 @@ def _heading_candidates(body: list[Line]) -> dict[str, dict[int, float]]:
 def _printed_page_numbers(body: list[Line]) -> dict[int, int]:
     """Read a standalone page number from the centered bottom margin."""
     candidates = defaultdict(set)
+    by_page = defaultdict(list)
+    for line in body:
+        by_page[line.page].append(line)
     for line in body:
         text = line.text.strip()
         if (re.fullmatch(r'\d{1,4}', text)
                 and line.bbox[1] >= line.page_height * .85
-                and line.page_width * .35 <= line.bbox[0] <= line.page_width * .65):
+                and line.page_width * .35 <= line.bbox[0] <= line.page_width * .65
+                and not any(other != line and other.bbox[2] - other.bbox[0] >= 5
+                            and _overlaps_row(line, other) for other in by_page[line.page])):
             candidates[line.page].add(int(text))
     return {page: next(iter(numbers)) for page, numbers in candidates.items()
             if len(numbers) == 1}
@@ -1474,7 +1545,14 @@ def _repeated_toc_matches(positions: list[int], pages: list[int],
 def _rule_28(lines: list[Line], toc_pages: set[int], body: list[Line]) -> dict:
     entries = []
     titles_by_section = defaultdict(set)
-    for line in _visual_rows([item for item in lines if item.page in toc_pages]):
+    by_page = defaultdict(list)
+    for line in lines:
+        if line.page in toc_pages:
+            by_page[line.page].append(line)
+    rows = [line for page_lines in by_page.values()
+            for line in sorted([*_visual_rows(page_lines), *_detached_toc_rows(page_lines)],
+                               key=lambda item: item.bbox[1])]
+    for line in rows:
         match = _TOC_ENTRY.match(line.text)
         if match and (title := _TOC_HEADING.match(match.group(1).strip())):
             heading = _compact(match.group(1))

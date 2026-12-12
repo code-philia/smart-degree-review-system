@@ -15,7 +15,11 @@ from paper_compiler.structure import english_chapter_prefix
 
 _CJK = re.compile(r"[\u3400-\u9fff]")
 _KEYWORD_LABEL = r"关键词|关键字|key\s*words?|index\s+terms"
-_KEYWORDS = re.compile(rf"^[ \t]*({_KEYWORD_LABEL})(?:[ \t]*[{KEYWORD_LABEL_COLONS}][ \t]*|{BARE_KEYWORD_SEPARATOR})(.*)$", re.I)
+_COMPACT_ZH_KEYWORD_LIST = r"(?<=[词字])(?=[^,，;；、.!?。！？]{1,28}(?:[，,;；、][^,，;；、.!?。！？]{1,40}){2,9}$)"
+_KEYWORDS = re.compile(
+    rf"^[ \t]*({_KEYWORD_LABEL})(?:[ \t]*[{KEYWORD_LABEL_COLONS}][ \t]*|{BARE_KEYWORD_SEPARATOR}|{_COMPACT_ZH_KEYWORD_LIST})(.*)$",
+    re.I,
+)
 _BARE_KEYWORD_LABEL = re.compile(rf"(?:{_KEYWORD_LABEL})", re.I)
 _KEYWORD_LABEL_FRAGMENT = re.compile(rf"(?:{_KEYWORD_LABEL}|key|index)", re.I)
 _SEPARATOR = re.compile(r"\s*[,，;；、]\s*")
@@ -118,7 +122,7 @@ def _overlapping_keyword_fragment(previous_bbox, current_bbox, previous_text, cu
     return overlap >= max(1.0, height * 0.5) and cx2 <= px1 + 12
 
 
-def extract_bilingual_facts(ir):
+def extract_bilingual_facts(ir, *, keyword_boxes=False):
     nodes = ir.get("nodes", [])
     by_id = {node.get("id"): node for node in nodes if node.get("id")}
     # Native layout is authoritative: paragraph nodes can contain only the first
@@ -332,7 +336,10 @@ def extract_bilingual_facts(ir):
             bare_keywords[index] = item
         else:
             keywords.append(item)
-        keyword_locations[id(item)] = location(index)
+        keyword_locations[id(item)] = {
+            **location(index),
+            **({'bbox': line.get('bbox'), 'line_id': line.get('id')} if keyword_boxes else {}),
+        }
 
     if not flat:
         for node in nodes:
@@ -419,7 +426,19 @@ def extract_bilingual_facts(ir):
                         continue
                     break
                 if section_boundary(text, cursor, previous_body):
-                    if corroborated_running_row(cursor):
+                    page, current_line = flat[cursor]
+                    box = current_line.get('bbox')
+                    shared_page_header = (
+                        page is not flat[start][0] and box
+                        and compact(text) in {'摘要', '中文摘要', '英文摘要', 'abstract'}
+                        and box[1] < float(page.get('height') or 840) * .12
+                        and abs((box[0] + box[2]) / 2 - float(page.get('width') or 595) / 2)
+                            > float(page.get('width') or 595) * .2
+                        and any(other_page is page and compact(str(other.get('text', ''))) == compact(text)
+                                and line_size(other) >= line_size(current_line) * 1.25
+                                for other_page, other in flat[cursor + 1:cursor + 14])
+                    )
+                    if corroborated_running_row(cursor) or shared_page_header:
                         cursor += 1
                         continue
                     break
