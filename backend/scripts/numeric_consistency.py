@@ -2672,7 +2672,16 @@ def numeric_candidates(text):
             else:
                 candidates.append(row)
     candidates.sort(key=lambda row: row['start'])
-    return candidates, excluded
+    results = []
+    for row in candidates:
+        tail = text[row['end']:row['end'] + 32]
+        if re.match(r'[-‐‑]\s*[A-Z]{2,}(?![A-Za-z0-9])', tail):
+            excluded.append({**row, 'reason': 'identifier_or_metric_index'})
+        elif re.match(r'\s*(?:次\s*(?:总\s*)?(?:实验|评估|试验)?\s*预\s*算|维\s*(?:特征|输入|向量))', tail):
+            excluded.append({**row, 'reason': 'experiment_setup'})
+        else:
+            results.append(row)
+    return results, excluded
 
 
 def abstract_spans(text):
@@ -4021,6 +4030,25 @@ def _retire_unbound_repeated_percentages(recovered, context, recovered_ids):
     return retired
 
 
+_PARALLEL_PERCENT = re.compile(
+    r'分别\s*(?:达到|达|为|是)?\s*(?P<series>\d+(?:\.\d+)?\s*[%％]'
+    r'(?:\s*[、与和及,，]\s*\d+(?:\.\d+)?\s*[%％])+)')
+
+
+def _parallel_percent_bindings(span):
+    """Only align explicit, equally sized lists. Preserve offsets in the PDF text."""
+    source = span['text']
+    for match in _PARALLEL_PERCENT.finditer(source):
+        prefix = re.split(r'[，,；;。！？]', source[:match.start()])[-1]
+        labels = re.sub(r'\s+', '', prefix).rsplit('的', 1)[0]
+        labels = re.split(r'[、与和及]', labels)
+        numbers = list(_NUMBER.finditer(source, *match.span('series')))
+        if len(labels) != len(numbers) or not all(labels):
+            continue
+        for label, number in zip(labels, numbers):
+            yield span['start'] + number.start(), label, number_value(number)
+
+
 def _missing_percentage_occurrences(declarations, context):
     by_span = {}
     for token in _percentage_obligations(context):
@@ -4047,6 +4075,14 @@ def _missing_percentage_occurrences(declarations, context):
                      and start <= token['start'] and token['end'] <= end]
             if len(local) == 1:
                 covered.add(local[0])
+            elif len(local) > 1:
+                qualifiers = {re.sub(r'\s+', '', v) for k in ('condition', 'dataset', 'method')
+                              if isinstance(v := row.get(k), str) and v.strip()}
+                matches = [offset for offset, label, reading in _parallel_percent_bindings(spans[sid])
+                           if reading == value and offset in local and
+                           any(label == q or label.endswith('在' + q) for q in qualifiers)]
+                if len(matches) == 1:
+                    covered.add(matches[0])
     return [token for tokens in by_span.values() for token in tokens if token['start'] not in covered]
 
 
@@ -9285,7 +9321,7 @@ def _prefer_primary_locator_proposals(items, witnesses, model, allowed_native, a
 
 
 def _recover_uncovered_structure(recovered, model, context, uncovered, call, trace, *,
-                                 counterpart_abstract, whole_body=False, locator_proposals=()):
+                                 counterpart_abstract, whole_body=False, locator_proposals=(), skipped_candidates=None):
     """Locate experimental sections for source candidates left uncovered by the locator."""
     import copy
 
@@ -9312,6 +9348,34 @@ def _recover_uncovered_structure(recovered, model, context, uncovered, call, tra
     targets = [(f'r{index}', by_offset[item['start']] if 'start' in item
                 else by_value[(item['abstract_span_id'], item['value'], item.get('unit'))])
                for index, item in enumerate(uncovered, 1)]
+    # Do not turn an unassigned number into a result just to satisfy coverage.
+    # Retain explicit measurements and independent source-backed recovery below.
+    parallel = {number.start() for match in _PARALLEL_PERCENT.finditer(abstract)
+                for number in _NUMBER.finditer(abstract, *match.span('series'))}
+
+    def eligible(token):
+        start, end = token['start'], token['end']
+        if start in parallel:
+            return False
+        if re.match(r'\s*(?:批(?:次)?\s*共|组\s*(?:主)?工况|个\s*(?:主动)?新增工况)', abstract[end:]):
+            return False
+        if token.get('unit') or _percentage_measurement_at(abstract, end):
+            return True
+        # Unitless measured scores can form a list after a single reporting verb.
+        return bool(re.search(r'(?:达到|测得|为|=|至)\s*(?:\d+(?:\.\d+)?(?:\s*±\s*\d+(?:\.\d+)?)?'
+                              r'\s*[、和与及,，]\s*)*$', abstract[max(0, start-96):start]))
+
+    skipped, eligible_targets = [], []
+    for item, target in zip(uncovered, targets):
+        if eligible(target[1]):
+            eligible_targets.append(target)
+        else:
+            skipped.append(item)
+    if skipped_candidates is not None:
+        skipped_candidates.extend(skipped)
+    if skipped and trace:
+        trace('skipped_unverified_candidates', {'candidates': skipped})
+    targets = eligible_targets
     existing_ids = {row['id'] for row in completed['declarations'] + completed['contributions']}
     occurrence_quotes = _locator_percent_occurrence_quotes(context)
     repeated_occurrence_offsets = {item['start'] for item in uncovered if 'start' in item
@@ -10036,7 +10100,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
     params = {'stage': 'structure_locator', 'versions': {'context': CONTEXT_VERSION, 'retrieval': RETRIEVAL_VERSION, 'contract': CONTRACT_VERSION, 'prompts': 'numeric-prompts/3.1', 'structure_locator': 'structure-locator/3.1', 'numeric_verifier': 'numeric-verifier/2.8', 'citation_resolution': 'candidate-exact/1.0', 'source_conflict_audit': 'native-table-prose/1.0'}}
     params['versions']['contract_repair_policy'] = 'targeted-source-retry/3.0'
     mode = verification_mode or os.environ.get('PAPER_NUMERIC_VERIFIER_MODE', 'per_declaration')
-    require(mode in {'batch', 'per_declaration'}, 'invalid numeric verifier mode')
+    require(mode in {'batch', 'per_declaration', 'chapter_agent'}, 'invalid numeric verifier mode')
     params['versions']['verification_mode'] = mode
     params['versions']['evidence_sufficiency'] = 'conservative-statistics/1.3'
     result = {'rule_run_id': 'run_' + RULE, 'rule_id': RULE, 'severity': 'warning', 'params': params,
@@ -10067,8 +10131,19 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
         return call('请从原始候选和章节ID重新定位。只返回紧凑的完整JSON对象，每条只列必要字段。'
                     '理由限一句简短判断，不复述原文，不输出Markdown。\n' + prompt, compact=supports_compact())
 
-    def finish_without_structure(incomplete):
+    skipped_candidates = []
+
+    def record_incomplete(incomplete):
+        missing = incomplete['uncovered_candidates']
+        skipped = [item for item in missing if item in skipped_candidates]
+        if skipped:
+            params['skipped_candidates'] = skipped
+            if skipped == missing and not incomplete['unresolved_declarations']:
+                return
         params['incomplete_coverage'] = incomplete
+
+    def finish_without_structure(incomplete):
+        record_incomplete(incomplete)
         params['coverage'] = {'expected': incomplete['unresolved_declarations'], 'returned_valid': 0, 'complete': False}
         result['message'] = '摘要中存在可核验数值，但本次未能完成声明或实验依据定位。'
         return result
@@ -10121,6 +10196,14 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
         params['limitations'] = model['limitations']
         if trace:
             trace('context', context)
+        if mode == 'chapter_agent':
+            from numeric_chapter_agent import run
+            results = run(context, model, call, trace, result)
+            _finish_numeric(result, results, [], params['skipped_candidates'] or None, ir, model)
+            if not params['declarations']:
+                params['coverage']['complete'] = False
+                result['message'] = '摘要中未定位到可可靠核验的定量结论。'
+            return result
         # Deterministic scope guard: do not ask the locator model to invent
         # metric fields when the abstract contains no percentage declaration.
         if not context['abstract_numeric_inventory']:
@@ -10286,7 +10369,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         recovered, targeted = _recover_uncovered_structure(
                             recovered, recovered_model, context, coverage['uncovered_candidates'], call, trace,
                             counterpart_abstract=counterpart, whole_body=True,
-                            locator_proposals=tuple(source_proposals))
+                            locator_proposals=tuple(source_proposals), skipped_candidates=skipped_candidates)
                         actions.extend(targeted)
                         coverage = _incomplete_structure_coverage(
                             recovered['declarations'], unresolved, context, coverage_error)
@@ -10325,7 +10408,8 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         trace('source_design_evidence_assessments', {'results': design_assessments})
                 if not complete:
                     incomplete = coverage
-                    params['incomplete_coverage'] = incomplete
+                    if usable:
+                        record_incomplete(incomplete)
                 if trace:
                     trace('structure_coverage_recovery', {'complete': complete, 'actions': actions, 'incomplete': incomplete})
                 if not usable:
@@ -10372,7 +10456,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                     targets = _uncovered_structure_candidates([], trial_context)
                     trial, actions = _recover_uncovered_structure(
                         trial, model, trial_context, targets, call, trace, counterpart_abstract=counterpart,
-                        whole_body=True, locator_proposals=(structure,))
+                        whole_body=True, locator_proposals=(structure,), skipped_candidates=skipped_candidates)
                     if actions:
                         try:
                             passed = validate_structure(trial, trial_context, model, check_coverage=False)
@@ -10387,7 +10471,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
                         structure['declarations'], [], context, 'missing abstract source candidates')
                     if coverage['uncovered_candidates']:
                         incomplete = coverage
-                        params['incomplete_coverage'] = incomplete
+                        record_incomplete(incomplete)
         if recovered_scopes:
             params['source_backed_experiment_recoveries'] = recovered_scopes
         for mapping in structure['mappings']:
@@ -10469,30 +10553,7 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
             results.extend(design_assessments)
         params['evidence_limitations'] = conservative_evidence_guard(
             results, model=model, mappings=structure['mappings'], context=context)
-        params['numeric_results'], params['validation_errors'] = results, errors
-        params['coverage'] = {'expected': len(params['declarations']), 'returned_valid': sum(not any(x.get('declaration_id') == r['declaration_id'] for x in errors) for r in results), 'complete': not errors and incomplete is None}
-        for row in results:
-            row['abstract_anchors'] = abstract_anchors(ir, row['declaration']['text'], 'abstract-' + row['declaration_id'])
-            row['evidence_anchors'] = [{'anchor_id': e['candidate_id'], 'role': 'source_span', 'label': '实验结果证据', 'location': location(e, model)} for e in row['evidence']]
-            if row['status'] in ('inconsistent', 'inconclusive'):
-                anchors = row['evidence_anchors']
-                source_anchors = row['abstract_anchors']
-                evidence = [{'id': e['candidate_id'], 'label': '实验结果证据', 'kind': 'source_span', 'provider': 'repo-paper-model', 'quote': e['quote'], 'page_number': e['page']} for e in row['evidence']]
-                evidence.append({'id': 'abstract-' + row['declaration_id'], 'label': '摘要数值声明', 'kind': 'source_span', 'provider': 'repo-paper-model', 'quote': row['declaration']['text']})
-                result['findings'].append({'finding_id': RULE + '_' + row['declaration_id'], 'rule_id': RULE,
-                    'severity': 'warning' if row['status'] == 'inconsistent' else 'info',
-                    'message': ('论点与论据不一致：' if row['status'] == 'inconsistent' else '论据不明确：') + row['reason'],
-                    'suggestion': row['suggestion'], 'reason': row['reason'],
-                    'location': (anchors + source_anchors)[0]['location'] if anchors + source_anchors else None, 'anchors': anchors + source_anchors,
-                    'evidence': evidence})
-        if errors:
-            result['execution_status'] = 'error'
-        if incomplete is None:
-            result['outcome'] = ('issues_found' if result['findings'] else
-                                 'passed' if results and not errors and all(r['status'] == 'consistent' for r in results)
-                                 else 'inconclusive')
-        result['message'] = ('部分声明未完成有效核验，已保留有效结果。' if errors or incomplete
-                             else '数值声明逐项核验完成。')
+        _finish_numeric(result, results, errors, incomplete, ir, model)
     except Exception as exc:
         result['execution_status'] = 'error'
         params['failure'] = {'stage': params['stage'], 'error_type': type(exc).__name__, 'message': str(exc)}
@@ -10503,3 +10564,35 @@ def run_numeric(ir, facts, request, trace=None, verification_mode=None):
             params['coverage'] = {'expected': len(params.get('declarations', [])), 'returned_valid': 0, 'complete': False}
         result['message'] = '语义检测执行失败：' + str(exc)[:300]
     return result
+
+
+def _finish_numeric(result, results, errors, incomplete, ir, model):
+    params = result["params"]
+    params['numeric_results'], params['validation_errors'] = results, errors
+    params['coverage'] = {'expected': len(params['declarations']), 'returned_valid': sum(not any(x.get('declaration_id') == r['declaration_id'] for x in errors) for r in results), 'complete': not errors and incomplete is None}
+    for row in results:
+        row['abstract_anchors'] = abstract_anchors(ir, row['declaration']['text'], 'abstract-' + row['declaration_id'])
+        row['evidence_anchors'] = [{'anchor_id': e['candidate_id'], 'role': 'source_span', 'label': '实验结果证据', 'location': location(e, model)} for e in row['evidence']]
+        if row['status'] in ('inconsistent', 'inconclusive'):
+            anchors = row['evidence_anchors']
+            source_anchors = row['abstract_anchors']
+            evidence = [{'id': e['candidate_id'], 'label': '实验结果证据', 'kind': 'source_span', 'provider': 'repo-paper-model', 'quote': e['quote'], 'page_number': e['page']} for e in row['evidence']]
+            evidence.append({'id': 'abstract-' + row['declaration_id'], 'label': '摘要数值声明', 'kind': 'source_span', 'provider': 'repo-paper-model', 'quote': row['declaration']['text']})
+            result['findings'].append({'finding_id': RULE + '_' + row['declaration_id'], 'rule_id': RULE,
+                'severity': 'warning' if row['status'] == 'inconsistent' else 'info',
+                'message': ('论点与论据不一致：' if row['status'] == 'inconsistent' else '论据不明确：') + row['reason'],
+                'suggestion': row['suggestion'], 'reason': row['reason'],
+                'location': (anchors + source_anchors)[0]['location'] if anchors + source_anchors else None, 'anchors': anchors + source_anchors,
+                'evidence': evidence})
+    if errors:
+        result['execution_status'] = 'error'
+    if incomplete is None:
+        result['outcome'] = ('issues_found' if result['findings'] else
+                             'passed' if results and not errors and all(r['status'] == 'consistent' for r in results)
+                             else 'inconclusive')
+    if incomplete and params.get('skipped_candidates') and 'incomplete_coverage' not in params and not errors:
+        result['outcome'] = 'issues_found' if result['findings'] else 'inconclusive'
+        result['message'] = '已跳过无法可靠对应的数值，保留其余核验结果。'
+    else:
+        result['message'] = ('部分声明未完成有效核验，已保留有效结果。' if errors or incomplete
+                             else '数值声明逐项核验完成。')
