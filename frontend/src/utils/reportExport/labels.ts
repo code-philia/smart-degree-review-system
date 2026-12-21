@@ -70,6 +70,8 @@ export const exportLabels: Record<string, string> = {
     'Paper Model compilation failed. No thesis checks ran. Review the critical finding for details.',
   '部分规则执行失败，请核对未完成的检测项。': 'Some checks failed. Review the unfinished checks.',
   '部分规则无法判定，请人工核对。': 'Some checks are inconclusive and require manual review.',
+  检测完成: 'Completed',
+  '检测完成，已核验的数值声明均与正文一致。': 'Review complete. All verified numeric claims matched the thesis text.',
   '规则检查通过，未发现问题。': 'The checks passed with no findings.',
   '检测结果仅供参考，请结合论文原文和学校要求人工复核。':
     'Review results are for reference only. Verify them against the original thesis and university requirements.',

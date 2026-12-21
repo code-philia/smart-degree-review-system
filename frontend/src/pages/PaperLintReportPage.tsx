@@ -16,7 +16,7 @@ import {
   type PaperLintRunResponse,
 } from '../api/paperLint';
 import { PaperLintWorkspace } from '../components/paperLint/Workspace';
-import { isDocumentBlocked, compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintFeedbackItems, paperLintPresentation, referenceResourcesUnavailable } from '../components/paperLint/model';
+import { isDocumentBlocked, compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintFeedbackItems, paperLintPresentation, partialNumericCoverage, referenceResourcesUnavailable } from '../components/paperLint/model';
 import { usePaperLintRepairSuggestions } from '../hooks/usePaperLintRepairSuggestions';
 import {
   deleteFindingFeedback,
@@ -134,7 +134,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
   if (!report) return <LoadingState label="正在加载检测报告和原文定位…" />;
   const { summary } = report.result;
   const inconclusiveRuns = report.result.rule_runs.filter((run) =>
-    run.outcome === 'inconclusive' && !(run.rule_id === 'sjtu_rule_32' && run.execution_status === 'completed' && !referenceResourcesUnavailable(run)) && compilerPublicationLabel(run) !== '未触发告警');
+    run.outcome === 'inconclusive' && !partialNumericCoverage(run) && !(run.rule_id === 'sjtu_rule_32' && run.execution_status === 'completed' && !referenceResourcesUnavailable(run)) && compilerPublicationLabel(run) !== '未触发告警');
   const hasInconclusiveRules = summary.unsupported_rule_count > 0 || inconclusiveRuns.length > 0;
   const metricsPlaceholder = metricsLoading ? '统计中…' : '未统计';
   const pdfUrl = `/api/normative/paper-lint/reports/${encodeURIComponent(reportId!)}/pdf`;
@@ -171,6 +171,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
                 ? '部分规则执行失败'
                 : hasInconclusiveRules
                   ? '部分规则无法判定'
+                  : report.result.rule_runs.some(partialNumericCoverage) ? '检测完成'
                   : compilerPublicationSummary(report.result) || (isThirty
                     ? '规则检查通过'
                     : '基础检查通过')}

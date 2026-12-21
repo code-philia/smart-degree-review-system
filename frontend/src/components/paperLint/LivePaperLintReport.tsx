@@ -4,7 +4,7 @@ import { isRetiredPaperLintRule } from '../../../../shared/paper-lint-rule-polic
 import { visiblePaperLintResult } from '../../../../shared/paper-lint-presentation.mjs';
 import type { PaperLintRule, PaperLintRuleRun } from '../../api/paperLint';
 import { StatusBadge } from '../ui';
-import { documentCheckId, isDocumentBlocked, flattenPaperLintFindings, numericExecutionWarnings, genericExecutionWarnings, referenceResourcesUnavailable, referencePresentationRun } from './model';
+import { documentCheckId, isDocumentBlocked, flattenPaperLintFindings, numericExecutionWarnings, partialNumericCoverage, genericExecutionWarnings, referenceResourcesUnavailable, referencePresentationRun } from './model';
 import { PaperLintWorkspace } from './Workspace';
 import { REPORT_DOCUMENT_TEXT } from './documentTypography';
 
@@ -23,7 +23,7 @@ export function LivePaperLintReport({ file, rules, runs, selectedRuleIds }: Prop
   const executionWarningCount = numericExecutionWarnings(numericRun).length + genericExecutionWarnings(reportRuns).length;
   const issueTotal = findings.length + executionWarningCount;
   const failed = reportRuns.filter(run => run.execution_status === 'error');
-  const undecided = reportRuns.filter(run => run.execution_status !== 'error'
+  const undecided = reportRuns.filter(run => run.execution_status !== 'error' && !partialNumericCoverage(run)
     && !(run.rule_id === 'sjtu_rule_32' && run.execution_status === 'completed' && !referenceResourcesUnavailable(run))
     && (run.execution_status === 'unsupported' || run.outcome === 'inconclusive'));
   return (

@@ -26,7 +26,7 @@ import {
 import { PaperLintWorkspace } from '../components/paperLint/Workspace';
 import { ThesisUploadPanel } from '../components/paperLint/ThesisUploadPanel';
 import { LivePaperLintReport } from '../components/paperLint/LivePaperLintReport';
-import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintFeedbackItems, paperLintPresentation, reportMessage } from '../components/paperLint/model';
+import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintFeedbackItems, paperLintPresentation, partialNumericCoverage, reportMessage } from '../components/paperLint/model';
 import { usePaperLintCredit } from '../hooks/usePaperLintCredit';
 import { usePaperLintActivity } from '../hooks/usePaperLintActivity';
 import { REFERENCE_RULE_ID, useReferenceKeyAccess } from '../hooks/useReferenceKeyAccess';
@@ -990,7 +990,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
                       : 'success'
                 }
               >
-                {!response.result.rule_runs.length ? '暂无可展示的检测结果。' : compilerPublicationSummary(response.result) || (response.result.rule_runs.some(run => run.rule_id === 'abstract_numeric_consistency_check' && run.outcome === 'inconclusive') ? '数值型论点尚无法全部确定' : response.result.summary.finding_count
+                {!response.result.rule_runs.length ? '暂无可展示的检测结果。' : compilerPublicationSummary(response.result) || (response.result.rule_runs.some(run => run.rule_id === 'abstract_numeric_consistency_check' && run.outcome === 'inconclusive' && !partialNumericCoverage(run)) ? '数值型论点尚无法全部确定' : response.result.summary.finding_count
                   ? `发现 ${response.result.summary.finding_count} 项问题`
                   : response.result.summary.unsupported_rule_count + response.result.summary.error_rule_count
                     ? '部分规则无法判定'
@@ -1031,7 +1031,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
                       </span>
                       {reportMessage(run.rule_id, run.message) ? <p className="mt-1 text-xs text-slate-500"><ReportProse text={run.message} /></p> : null}
                     </div>
-                    <StatusBadge tone={outcomeTones[run.outcome]}>{compilerPublicationLabel(run) || outcomeLabels[run.outcome]}</StatusBadge>
+                    <StatusBadge tone={outcomeTones[run.outcome]}>{partialNumericCoverage(run) ? '检测完成' : compilerPublicationLabel(run) || outcomeLabels[run.outcome]}</StatusBadge>
                   </div>
                 ))}
               </div>

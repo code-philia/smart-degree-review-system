@@ -15,7 +15,7 @@ import { useFindingRepairSuggestions } from '../hooks/useFindingRepairSuggestion
 import { ARCHIVE_REPAIR_RULE_IDS } from '../api/repairSuggestions';
 import { useAuthSession } from '../auth/AuthSessionProvider';
 import { PaperLintWorkspace } from '../components/paperLint/Workspace';
-import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintPresentation } from '../components/paperLint/model';
+import { compilerPublicationLabel, compilerPublicationSummary, flattenPaperLintFindings, paperLintPresentation, partialNumericCoverage } from '../components/paperLint/model';
 import { ErrorState, LoadingState, PageHeader } from '../components/ui';
 import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 
@@ -54,7 +54,7 @@ function ArchiveScanResultDocument() {
       cancelled = true;
     };
   }, [allowed, jobId, documentId]);
-  const inconclusive = document?.result?.rule_runs.some((run) => run.outcome === 'inconclusive'
+  const inconclusive = document?.result?.rule_runs.some((run) => run.outcome === 'inconclusive' && !partialNumericCoverage(run)
     && !(run.rule_id === 'sjtu_rule_32' && run.execution_status === 'completed')) || false;
   const findings = useMemo(() => (document?.result ? flattenPaperLintFindings(document.result) : []), [document]);
   const reference = useCallback((item: (typeof findings)[number]) => ({job_id: document?.repair_sources?.[item.ruleRun.rule_id]?.job_id || jobId!, document_id: document?.repair_sources?.[item.ruleRun.rule_id]?.document_id || documentId!, rule_id: item.ruleRun.rule_id, finding_id: item.finding.finding_id}), [jobId, documentId, document?.repair_sources]);
@@ -127,7 +127,7 @@ function ArchiveScanResultDocument() {
                   <p
                     className={`mt-2 text-sm font-semibold ${run.outcome === 'issues_found' ? 'text-amber-700' : run.outcome === 'passed' ? 'text-emerald-700' : 'text-slate-600'}`}
                   >
-                    {compilerPublicationLabel(run) || outcomeLabel[run.outcome] || '无法判定'} · {run.findings.length} 处
+                    {partialNumericCoverage(run) ? '检测完成' : compilerPublicationLabel(run) || outcomeLabel[run.outcome] || '无法判定'} · {run.findings.length} 处
                   </p>
                   {run.message && <p className="mt-1 text-xs text-slate-500">{run.message}</p>}
                 </div>

@@ -10,7 +10,7 @@ import type { PaperLintRule, PaperLintRuleRun, ReferenceVerificationEntry } from
 import type { RepairSuggestion } from '../../api/repairSuggestions';
 import type { FindingFeedback } from '../../api/feedback';
 import { Button, StatusBadge } from '../ui';
-import { documentCheckId, documentCheckTitle, isDocumentBlocked, comparePaperLintRuleIds, findingPageLabel, findingTitle, referenceReviewMessage, reportMessage, type PaperLintFindingItem } from './model';
+import { documentCheckId, documentCheckTitle, isDocumentBlocked, comparePaperLintRuleIds, findingPageLabel, findingTitle, partialNumericCoverage, referenceReviewMessage, reportMessage, type PaperLintFindingItem } from './model';
 import { FeedbackControls } from './FeedbackControls';
 import { NumericFindingContent } from './NumericFindingContent';
 import { ReferenceVerificationDetails, ReferenceVerificationOverview, referenceVerificationSummary } from './ReferenceVerificationDetails';
@@ -136,6 +136,7 @@ export function FindingsPane({
     const status = !run ? (running ? 'running' : ruleRuns ? 'needs_review' : 'completed')
       : run.execution_status === 'error' ? 'error'
       : prerequisiteWarning ? 'execution_warning'
+      : partialNumericCoverage(run) ? 'completed'
       : id === 'sjtu_rule_32' && run.execution_status === 'completed' && !executionWarnings.some(warning => warning.ruleId === id) ? 'completed'
       : run.execution_status === 'unsupported' || run.outcome === 'inconclusive' || run.params?.validation_incomplete === true ? 'needs_review'
       : run.outcome === 'not_applicable' ? 'not_applicable' : 'completed';
@@ -154,6 +155,7 @@ export function FindingsPane({
   };
   const selectedOption = ruleOptions.find(option => option.id === effectiveRuleFilter);
   const selectedRun = runById.get(effectiveRuleFilter);
+  const numericCoverage = selectedRun && partialNumericCoverage(selectedRun);
   const referenceOverview = selectedRun?.rule_id === 'reference_verification_check'
     ? referenceVerificationSummary(selectedRun.params?.reference_verification) : null;
   const selectedTotal = selectedOption?.count ?? issueTotal;
@@ -168,11 +170,15 @@ export function FindingsPane({
     : selectedOption?.status === 'error' ? '本规则检测失败'
     : selectedOption?.status === 'execution_warning' ? '检测异常提醒'
     : selectedOption?.status === 'not_applicable' ? '本规则不适用'
+    : numericCoverage ? '检测完成'
     : selectedRun?.rule_id === 'sjtu_rule_32' ? '未发现疑似不存在的引用'
     : selectedOption ? '本规则未检测出问题' : '未检测出问题';
   const emptyDescription = pending ? <RichMessage name="pending-description">检测完成后自动更新，您可以先查看其他已完成规则的结果。</RichMessage>
     : severityEmpty ? selectedTotal > 0 ? `${selectedOption ? '该规则' : '当前报告'}共发现 ${selectedTotal} ${!selectedOption && executionWarnings.length ? '项问题，分布在其他级别或检测异常提醒' : '处问题，分布在其他级别'}。` : '当前筛选下暂无该级别的问题。'
     : incomplete ? referenceReviewMessage(selectedRun) || reportMessage(selectedRun?.rule_id, selectedRun?.message) || '请在规则下拉框查看检测状态；证据不足或检测失败不代表没有问题。'
+    : numericCoverage ? (getLocale() === 'en'
+      ? `Of ${numericCoverage.total} numeric claims, ${numericCoverage.verified} matched the evidence and ${numericCoverage.skipped} remained unverified.`
+      : `共识别 ${numericCoverage.total} 条数值声明，已核验的 ${numericCoverage.verified} 条均与正文一致，另有 ${numericCoverage.skipped} 条未核实。`)
     : selectedRun?.rule_id === 'sjtu_rule_32' ? '检测结果仅供参考。'
     : <><span className="block">基于当前规范性检测规则，证据不足的内容仍可能无法判定。</span><span className="block">检测结果仅供参考。</span></>;
   const EmptyIcon = pending ? LoaderCircle : severityEmpty ? ListFilter : selectedOption?.status === 'error' ? CircleAlert : incomplete || noResults ? CircleHelp : CheckCircle2;

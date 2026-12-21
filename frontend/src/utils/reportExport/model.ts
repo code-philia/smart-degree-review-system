@@ -17,6 +17,7 @@ import {
   paperLintPresentation,
   numericExecutionWarnings,
   genericExecutionWarnings,
+  partialNumericCoverage,
   referenceResourcesUnavailable,
   comparePaperLintRuleIds,
   type PaperLintFindingItem,
@@ -125,7 +126,7 @@ export function buildExportReport(
     summary.unsupported_rule_count > 0 ||
     result.rule_runs.some(
       (r) =>
-        r.outcome === 'inconclusive' &&
+        r.outcome === 'inconclusive' && !partialNumericCoverage(r) &&
         !(r.rule_id === 'sjtu_rule_32' && r.execution_status === 'completed' && !referenceResourcesUnavailable(r)) &&
         compilerPublicationLabel(r) !== '未触发告警',
     );
@@ -137,7 +138,9 @@ export function buildExportReport(
         ? '部分规则执行失败，请核对未完成的检测项。'
         : inconclusive
           ? '部分规则无法判定，请人工核对。'
-          : compilerPublicationSummary(result) || '规则检查通过，未发现问题。';
+          : result.rule_runs.some(partialNumericCoverage)
+            ? '检测完成，已核验的数值声明均与正文一致。'
+            : compilerPublicationSummary(result) || '规则检查通过，未发现问题。';
   const severity = { error: '严重', warning: '警告', info: '提示' };
   const warningItems: (PaperLintFindingItem & { executionWarning: boolean })[] = result.rule_runs.flatMap((run) =>
     (run.rule_id === 'abstract_numeric_consistency_check'
@@ -202,7 +205,7 @@ export function buildExportReport(
         execution_status: run.execution_status,
         outcome: run.outcome,
         status:
-          compilerPublicationLabel(run) ||
+          partialNumericCoverage(run) ? '检测完成' : compilerPublicationLabel(run) ||
           (run.execution_status === 'error'
             ? '执行失败'
             : run.execution_status === 'unsupported'

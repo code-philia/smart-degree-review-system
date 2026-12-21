@@ -37,6 +37,21 @@ export type RuleExecutionWarning = {
   note?: string;
 };
 const numericRule = 'abstract_numeric_consistency_check';
+// A deliberate skip affects coverage, not execution. Keep the raw outcome for reruns and audits.
+export function partialNumericCoverage(run: PaperLintRuleRun) {
+  if (run.rule_id !== numericRule || run.execution_status !== 'completed' || run.outcome !== 'inconclusive') return null;
+  const params = run.params;
+  if (!Array.isArray(params?.skipped_candidates) || !params.skipped_candidates.length ||
+      params.validation_incomplete || numericExecutionWarnings(run).length) return null;
+  const coverage = params.coverage as { expected?: number; returned_valid?: number; complete?: boolean } | undefined;
+  const results = params.numeric_results;
+  if (coverage?.complete !== false || !Array.isArray(results) || !results.length ||
+      coverage.returned_valid !== results.length || !results.every(row => row?.status === 'consistent') ||
+      typeof coverage.expected !== 'number' || !Number.isSafeInteger(coverage.expected) ||
+      coverage.expected <= results.length) return null;
+  return { total: coverage.expected, verified: results.length, skipped: coverage.expected - results.length };
+}
+
 export const documentCheckId = 'document_type_check';
 export function isDocumentBlocked(runs: PaperLintRuleRun[]): boolean {
   return runs.some(run => run.rule_id === documentCheckId);
