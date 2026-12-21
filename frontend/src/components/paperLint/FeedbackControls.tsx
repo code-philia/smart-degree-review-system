@@ -1,5 +1,5 @@
 import { CheckCircle2, ThumbsDown, ThumbsUp } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { FindingFeedback, SuggestionFeedback } from '../../api/feedback';
 import { Button } from '../ui';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../shadcn/dialog';
@@ -22,7 +22,8 @@ export function FeedbackControls({ label, feedback, reasons, onValue, onReason, 
   const pendingRef = useRef(false);
   const submitButtonRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
+  // Keep the restored reason in sync with the selected rating before the next paint.
+  useLayoutEffect(() => {
     setReasonCode(feedback?.reason_code || '');
     setReasonText(feedback?.reason_text || '');
   }, [feedback?.id, feedback?.reason_code, feedback?.reason_text]);

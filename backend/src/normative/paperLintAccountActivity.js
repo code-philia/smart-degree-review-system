@@ -48,6 +48,7 @@ async function acquireUpload(userId, requestId, sourceFilename) {
       const existing = await tx.get('SELECT id FROM paper_lint_jobs WHERE user_id=? AND request_id=?', [userId, requestId]);
       if (existing) return { existingJobId: existing.id };
     }
+    await require('./findingDispositions').requireAnswered(userId, tx);
     if (!activity.limited) {
       const token = randomUUID();
       await tx.run('INSERT INTO paper_lint_observed_uploads (user_id,token,source_filename,expires_at) VALUES (?,?,?,?)',

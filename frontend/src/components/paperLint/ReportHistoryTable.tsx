@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom';
 import { Select as SelectPrimitive } from 'radix-ui';
 import { ArrowUpRight, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, RotateCw, Check, ListChecks, Search, Trash2, X } from 'lucide-react';
 import type { PaperLintReportListItem } from '../../api/paperLint';
+import { getLocale } from '../../i18n/locale';
 import { formatChinaDateTime } from '../../utils/dateTime';
 import { Button } from '../ui';
 import {BatchReportExportDialog} from './BatchReportExportDialog';
@@ -204,6 +205,10 @@ export function ReportHistoryTable({
                 </td> : null}
                 <td className="px-6 py-4">
                   <Link data-i18n-original-attributes="title" to={detailPath} title={record.source_filename} className="block truncate rounded-sm text-sm font-normal leading-6 text-slate-900 transition-colors hover:text-brand-700 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand-500 motion-reduce:transition-none">{preserveText(record.source_filename)}</Link>
+                  {record.disposition_progress && <p className="mt-1 text-xs text-slate-500">
+                    {getLocale() === 'en' ? 'Answered' : '已反馈'} {record.disposition_progress.answered}/{record.disposition_progress.total}
+                    {record.disposition_progress.undecided > 0 && <> · {getLocale() === 'en' ? 'Undecided' : '待确认'} {record.disposition_progress.undecided}</>}
+                  </p>}
                 </td>
                 <td className="px-3 py-4"><span className="whitespace-nowrap text-sm font-normal leading-6 text-slate-600">规范性检测</span></td>
                 <td className="px-3 py-4">

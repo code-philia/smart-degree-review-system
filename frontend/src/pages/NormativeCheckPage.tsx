@@ -1,3 +1,4 @@
+import { DispositionGate } from '../components/paperLint/DispositionFeedback';
 import { ReportProse } from '../i18n/ReportProse';
 import { isRetiredPaperLintRule } from '../../../shared/paper-lint-rule-policy.mjs';
 import { translate } from '../i18n/locale';
@@ -144,6 +145,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
   const [catalog, setCatalog] = useState<PaperLintCatalogResponse | null>(null);
   const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
   const referenceAccess = useReferenceKeyAccess(user?.id, selectedRuleIds.includes(REFERENCE_RULE_ID));
+  const [requiredFeedback, setRequiredFeedback] = useState<{owner:string; id:string}|null>(null);
   const preflightRef = useRef(false);
   const currentOwner = useRef(user?.id);
   currentOwner.current = user?.id;
@@ -554,6 +556,10 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
       if (currentOwner.current !== owner) return;
       if (!activity) { setRunError('连接异常，正在确认任务状态'); return; }
       if (activity.busy) return;
+      if (activity.pending_report_id && owner) {
+        setRequiredFeedback({ owner, id: activity.pending_report_id });
+        return;
+      }
       if (selectedRuleIds.includes(REFERENCE_RULE_ID) && (!await referenceAccess.refresh() || currentOwner.current !== owner)) return;
       if (currentInputs.current.file !== file || currentInputs.current.selectedRuleIds !== selectedRuleIds || currentInputs.current.externalConsent !== externalConsent) return;
     } finally { preflightRef.current = false; }
@@ -597,7 +603,11 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
       if (isThirty) navigate(reportDetailPath(nextResponse.id), { replace: true });
     } catch (error) {
       if (generation === runGenerationRef.current) {
-        setRunError(errorMessage(error, '规则审查运行失败'));
+        const pendingId = axios.isAxiosError(error) && error.response?.data?.pending_report_id;
+        if (owner && typeof pendingId === 'string') {
+          setRequiredFeedback({owner,id:pendingId});
+          setRunError(null);
+        } else setRunError(errorMessage(error, '规则审查运行失败'));
         const uncertain = axios.isAxiosError(error) && error.response?.data?.error_code !== 'MODEL_PROVIDER_UNAVAILABLE'
           && (!error.response || error.response.status >= 500);
         setRecoverableRequestId(uncertain ? requestId : null);
@@ -662,7 +672,11 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
     );
   }
 
-  if (isThirty) return <div className="space-y-6">{completedStopNotice}<ThesisUploadPanel
+  const feedbackGate = requiredFeedback?.owner === user.id && <DispositionGate key={requiredFeedback.id}
+    reportId={requiredFeedback.id} rules={catalog?.rules || []}
+    onCancel={() => setRequiredFeedback(null)}
+    onContinue={() => { setRequiredFeedback(null); void runReview(); }} />;
+  if (isThirty) return <div className="space-y-6">{feedbackGate}{completedStopNotice}<ThesisUploadPanel
     accountBlocked={accountBlocked}
     quotaRetryAllowed={Boolean(recoverableRequestId && recoverableRequestId === requestIdRef.current)}
     credit={accountCredit.credit} creditUnavailable={accountCredit.error} onRefreshCredit={() => void accountCredit.refresh()}
@@ -703,6 +717,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
   return (
     <div className={isSemantic ? 'mx-auto w-full max-w-5xl space-y-5' : 'space-y-6'}>
       {completedStopNotice}
+      {feedbackGate}
       {isSemantic ? <DetectionPageHeader
         title="摘要数值语义检测"
         description="核对摘要数值型论点与正文实验结果的一致性。"
@@ -1045,6 +1060,7 @@ function NormativeCheckPage({ mode = 'basic' }: { mode?: CheckMode }) {
           </div>
           <TranslationStatus {...translations} />
           <PaperLintWorkspace
+            dispositionReportId={response?.collect_dispositions ? feedbackReportId || undefined : undefined}
             file={resultFile}
             layout={isSemantic ? 'semantic' : 'default'}
             selectedRuleIds={response.selected_rule_ids}

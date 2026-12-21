@@ -190,6 +190,7 @@ export type PaperLintResult = {
 };
 
 export type PaperLintRunResponse = {
+  collect_dispositions?: boolean;
   id: string;
   source_filename: string;
   selected_rule_ids: string[];
@@ -239,6 +240,7 @@ function readPaperLintJobResponse({ data, status }: AxiosResponse<unknown>): Pap
 }
 
 export type PaperLintActivity = {
+  pending_report_id?: string;
   user_id: string; limited: boolean; busy: boolean; uploading: boolean; source_filename?: string | null;
   active_job: (PaperLintJobResponse & { request_id?: string | null }) | null;
 };
@@ -258,6 +260,7 @@ export type PaperLintReportSummary = {
 };
 
 export type PaperLintReportListItem = {
+  disposition_progress?: { total: number; answered: number; undecided: number };
   id: string;
   source_filename: string;
   selected_rule_ids: string[];

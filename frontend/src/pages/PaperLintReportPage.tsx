@@ -204,6 +204,7 @@ function PaperLintReportPage({ mode = 'basic' }: { mode?: 'basic' | 'thirty' }) 
       </div> : null}
       <div className="mx-auto w-full max-w-7xl">
         <PaperLintWorkspace
+          dispositionReportId={report.collect_dispositions ? feedbackReportId || undefined : undefined}
         layout={isSemanticReport ? 'semantic' : 'default'}
         selectedRuleIds={report.selected_rule_ids}
         ruleRuns={report.result.rule_runs}

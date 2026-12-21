@@ -1,3 +1,4 @@
+import { DispositionOverview } from './DispositionOverview';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Files, MessageSquareText, Search, ShieldCheck, X } from 'lucide-react';
 import { Link, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
@@ -117,7 +118,7 @@ export function SupervisionFeedbackPage() {
       .catch(() => { if (!controller.signal.aborted) setError(true); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [page, query, type, value, field, date, refreshKey]);
-  return <><section className="sup-panel"><div className="sup-panel-heading"><div><h1>全部反馈</h1><p>使用反馈、检测评价与修复建议评价，统一查看</p></div><span className="sup-total-badge">{data?.total ?? '—'} 条反馈</span></div>
+  return <><DispositionOverview refreshKey={refreshKey} /><section className="sup-panel"><div className="sup-panel-heading"><div><h1>全部反馈</h1><p>使用反馈、检测评价与修复建议评价，统一查看</p></div><span className="sup-total-badge">{data?.total ?? '—'} 条反馈</span></div>
     <div className="sup-toolbar sup-feedback-toolbar"><div className="sup-search"><select aria-label="反馈搜索类别" value={field} onChange={event => changeFilter({ field: event.target.value })}><option value="content">反馈内容</option><option value="filename">论文名称</option><option value="display_name">用户姓名</option><option value="username">用户账号</option><option value="rule_id">规则编号</option></select><Search size={17} /><input type="search" aria-label="搜索反馈" placeholder="输入搜索内容" value={draft} maxLength={200} onChange={event => {
       const draft = event.target.value;
       setFeedbackList(current => ({ ...current, draft }));

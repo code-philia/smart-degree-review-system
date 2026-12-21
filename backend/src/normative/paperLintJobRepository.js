@@ -62,11 +62,15 @@ async function createJob({ userId, sourceFilename, pdfBuffer, selectedRuleIds, e
     const now = new Date().toISOString();
     const guard = quotaAdmission(userId, now, selectedRuleIds.filter(ruleId=>!envelope.result?.rule_runs?.some(run=>run.rule_id===ruleId)));
     const accountGuard = accountAdmission(userId, uploadToken);
-    const inserted = await withTransaction(tx => tx.run(`INSERT INTO paper_lint_jobs (id,user_id,source_filename,source_pdf_path,selected_rule_ids_json,external_consent,request_id,status,attempts,created_at,updated_at,reuse_json,notification_locale,notify_completion,model_selection_json)
+    const inserted = await withTransaction(async tx => {
+      // Recheck after transfer in case another job completed during the upload.
+      if (uploadToken && !reuse) await require('./findingDispositions').requireAnswered(userId, tx);
+      return tx.run(`INSERT INTO paper_lint_jobs (id,user_id,source_filename,source_pdf_path,selected_rule_ids_json,external_consent,request_id,status,attempts,created_at,updated_at,reuse_json,notification_locale,notify_completion,model_selection_json)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (${guard.sql}) AND (${accountGuard.sql})`,
       [id, userId, sourceFilename, pdfPath, JSON.stringify(selectedRuleIds),
         externalProcessingConsent ? 1 : 0, requestId, 'pending', 0, now, now, Object.keys(envelope).length ? JSON.stringify(envelope) : null,
-        notificationLocale === 'en' ? 'en' : 'zh', notifyCompletion === false ? 0 : 1, JSON.stringify(model), ...guard.params, ...accountGuard.params]));
+        notificationLocale === 'en' ? 'en' : 'zh', notifyCompletion === false ? 0 : 1, JSON.stringify(model), ...guard.params, ...accountGuard.params]);
+    });
     if (!inserted.changes) {
       await fs.promises.rm(pdfPath, { force: true });
       if (requestId) {

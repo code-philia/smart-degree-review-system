@@ -227,6 +227,28 @@ async function initializeDatabase(options = {}) {
     await runStatement(database, `CREATE INDEX IF NOT EXISTS idx_paper_lint_reports_numeric_repeat
       ON paper_lint_reports (user_id, numeric_repeat_key, created_at) WHERE numeric_repeat_key IS NOT NULL;`);
 
+    // Reports predating the rollout must never block a new upload.
+    if (!paperReportColumns.some(column => column.name === 'collect_dispositions')) {
+      await runStatement(database, 'ALTER TABLE paper_lint_reports ADD COLUMN collect_dispositions INTEGER NOT NULL DEFAULT 0;');
+    }
+    await runStatement(database, `CREATE TABLE IF NOT EXISTS paper_lint_dispositions (
+      report_id TEXT NOT NULL REFERENCES paper_lint_reports(id) ON DELETE CASCADE,
+      rule_id TEXT NOT NULL, finding_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+      severity TEXT NOT NULL, page_number INTEGER,
+      choice TEXT CHECK(choice IN ('modified','planned','retained','disputed','undecided')),
+      reason TEXT, revision INTEGER NOT NULL DEFAULT 0, updated_at TEXT,
+      origin_id TEXT NOT NULL,
+      PRIMARY KEY(report_id,rule_id,finding_id)
+    )`);
+    await runStatement(database, `CREATE INDEX IF NOT EXISTS idx_disposition_origin
+      ON paper_lint_dispositions (origin_id,rule_id,finding_id)`);
+    await runStatement(database, `CREATE TABLE IF NOT EXISTS paper_lint_disposition_events (
+      report_id TEXT NOT NULL, rule_id TEXT NOT NULL, finding_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, choice TEXT NOT NULL, reason TEXT, created_at TEXT NOT NULL,
+      PRIMARY KEY(report_id,rule_id,finding_id,revision),
+      FOREIGN KEY(report_id,rule_id,finding_id) REFERENCES paper_lint_dispositions(report_id,rule_id,finding_id) ON DELETE CASCADE
+    )`);
+
     await runStatement(database, `CREATE TABLE IF NOT EXISTS supervision_report_resolutions (
       report_type TEXT NOT NULL CHECK (report_type IN ('paper_lint', 'normative', 'duplication', 'example')),
       report_id TEXT NOT NULL,

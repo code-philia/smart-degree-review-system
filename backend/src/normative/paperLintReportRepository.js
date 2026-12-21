@@ -1,3 +1,4 @@
+const dispositions = require('./findingDispositions');
 const { randomUUID } = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -54,6 +55,7 @@ async function toReport(row, { includeResult = true } = {}) {
   parsedResult.summary = summary;
   return {
     id: row.id,
+    ...(row.collect_dispositions && dispositions.enabled() ? { collect_dispositions: true } : {}),
     source_filename: row.source_filename,
     // History classification uses original selections; detail/rerun scope excludes retired checks.
     selected_rule_ids: JSON.parse(row.selected_rule_ids_json || '[]').filter(id => !includeResult || !isRetiredPaperLintRule(id)),
@@ -84,12 +86,17 @@ async function createPaperLintReport({ userId, sourceFilename, pdfBuffer, select
   await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
   await fs.promises.writeFile(pdfPath, pdfBuffer, { flag: reportId ? 'w' : 'wx', mode: 0o600 });
   try {
-    await withTransaction(tx => tx.run(
-      `INSERT OR IGNORE INTO paper_lint_reports (
-        id, user_id, source_filename, source_pdf_path, selected_rule_ids_json, result_json, created_at, numeric_repeat_key
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-      [id, userId, sourceFilename, pdfPath, JSON.stringify(selectedRuleIds), JSON.stringify(result), new Date().toISOString(), numericRepeatKey],
-    ));
+    const collect = dispositions.enabled() && (!result.document_validation || result.document_validation.status === 'accepted')
+      && result.rule_runs?.some(r => r.execution_status === 'completed' && r.rule_id !== 'document_type_check');
+    await withTransaction(async tx => {
+      const inserted = await tx.run(
+        `INSERT OR IGNORE INTO paper_lint_reports (
+          id, user_id, source_filename, source_pdf_path, selected_rule_ids_json, result_json, created_at, numeric_repeat_key, collect_dispositions
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+        [id, userId, sourceFilename, pdfPath, JSON.stringify(selectedRuleIds), JSON.stringify(result), new Date().toISOString(), numericRepeatKey, collect ? 1 : 0],
+      );
+      if (inserted.changes && collect) await dispositions.register(tx, id, userId, result);
+    });
   } catch (error) {
     await fs.promises.rm(pdfPath, { force: true });
     throw error;
@@ -110,7 +117,15 @@ async function listPaperLintReportsByUser(userId) {
     `SELECT * FROM paper_lint_reports WHERE user_id = ? ORDER BY created_at DESC;`,
     [userId],
   );
-  return Promise.all(rows.map((row) => toReport(row, { includeResult: false })));
+  const progress = dispositions.enabled() ? await all(`SELECT d.report_id, COUNT(*) AS total, COUNT(choice) AS answered,
+      SUM(CASE WHEN choice='undecided' THEN 1 ELSE 0 END) AS undecided
+      FROM paper_lint_dispositions d JOIN paper_lint_reports r ON r.id=d.report_id
+      WHERE r.user_id=? GROUP BY d.report_id`, [userId]) : [];
+  const counts = new Map(progress.map(item => [item.report_id,item]));
+  return Promise.all(rows.map(async row => ({
+    ...await toReport(row, { includeResult: false }),
+    ...(counts.has(row.id) ? { disposition_progress: counts.get(row.id) } : {}),
+  })));
 }
 
 async function findPaperLintReportByIdForUser(id, userId) {

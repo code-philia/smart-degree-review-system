@@ -56,6 +56,7 @@ function numericPdfFindings(run: PaperLintRuleRun | undefined): PaperLintFinding
 }
 
 type Props = {
+  dispositionReportId?: string;
   file: File | { name: string; url: string };
   layout?: 'default' | 'semantic';
   findings: PaperLintFindingItem[];
@@ -85,6 +86,7 @@ type Props = {
 };
 
 export function PaperLintWorkspace({
+  dispositionReportId,
   file,
   layout = 'default',
   findings,
@@ -153,6 +155,7 @@ export function PaperLintWorkspace({
       />
       <div className="flex min-h-0 max-h-[var(--report-height)] flex-col gap-3 [&>section]:flex-1">
       <FindingsPane
+        dispositionReportId={dispositionReportId}
         readOnly={readOnly}
         executionWarnings={[
           ...numericExecutionWarnings(numericReviewRun),

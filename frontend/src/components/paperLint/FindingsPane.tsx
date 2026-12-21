@@ -19,7 +19,10 @@ import type { RuleExecutionWarning } from './model';
 import { isRuleVisible, RuleFilter, type RuleFilterLevel, type RuleFilterOption, type RuleSeverityCounts } from './RuleFilter';
 import { documentCheckText } from '../../../../shared/paper-lint-presentation.mjs';
 
+import { DispositionInput, useDispositions } from './DispositionFeedback';
+
 type Props = {
+  dispositionReportId?: string;
   executionWarnings?: RuleExecutionWarning[];
   findings: PaperLintFindingItem[];
   running?: boolean;
@@ -82,6 +85,7 @@ export function RepairAction({ instruction }: { instruction: string }) {
 }
 
 export function FindingsPane({
+  dispositionReportId,
   executionWarnings = [],
   findings,
   running = false,
@@ -113,6 +117,9 @@ export function FindingsPane({
 }: Props) {
   const [filter, setFilter] = useState<RuleFilterLevel>('all');
   const [ruleFilter, setRuleFilter] = useState('all');
+  const dispositions = useDispositions(!readOnly && !running ? dispositionReportId : undefined);
+  const [pendingReport, setPendingReport] = useState<string>();
+  const pendingOnly = Boolean(dispositions.review && pendingReport === dispositions.review.report_id);
   const [handledKeys, setHandledKeys] = useState<string[]>([]);
   const issueTotal = findings.length + executionWarnings.length;
   const ruleNames = useMemo(() => new Map([...rules.map((rule) => [rule.rule_id, rule.title] as const), [documentCheckId, documentCheckTitle], ['required_section_completeness_check', '核心章节完整性']]), [rules]);
@@ -150,6 +157,7 @@ export function FindingsPane({
   const effectiveRuleFilter = ruleFilter !== 'all' && (!chosenOption || !isRuleVisible(chosenOption, filter)) ? 'all' : ruleFilter;
   const visibleRuleOptions = ruleOptions.filter(option => isRuleVisible(option, filter));
   const changeFilter = (next: RuleFilterLevel) => {
+    setPendingReport(undefined);
     setFilter(next);
     if (chosenOption && !isRuleVisible(chosenOption, next)) setRuleFilter('all');
   };
@@ -184,10 +192,11 @@ export function FindingsPane({
   const EmptyIcon = pending ? LoaderCircle : severityEmpty ? ListFilter : selectedOption?.status === 'error' ? CircleAlert : incomplete || noResults ? CircleHelp : CheckCircle2;
   const filtered = findings.filter(
     (item) =>
+      (!pendingOnly || dispositions.lookup(item.ruleRun.rule_id, item.finding.finding_id)?.choice === null) &&
       (filter === 'all' || item.ruleRun.severity === filter) &&
       (effectiveRuleFilter === 'all' || item.ruleRun.rule_id === effectiveRuleFilter),
   );
-  const visibleWarnings = filter === 'all' || filter === 'execution'
+  const visibleWarnings = !pendingOnly && (filter === 'all' || filter === 'execution')
     ? executionWarnings.filter(warning => effectiveRuleFilter === 'all'
       || (warning.ruleId || 'abstract_numeric_consistency_check') === effectiveRuleFilter)
     : [];
@@ -213,6 +222,15 @@ export function FindingsPane({
           <h2 className="text-sm font-bold text-slate-900">检测结果</h2>
           <span className="text-sm font-medium text-slate-700 tabular-nums">{issueTotal} 项问题</span>
         </div>
+        {dispositions.review?.items.length ? <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          <span>{getLocale() === 'en' ? 'Answered' : '已反馈'} {dispositions.review.items.length - dispositions.pending}/{dispositions.review.items.length}</span>
+          {dispositions.pending > 0 && <span>{getLocale() === 'en' ? 'Complete before your next submission.' : '下次提交检测前请完成反馈'}</span>}
+          <button type="button" className="font-semibold text-blue-700" aria-pressed={pendingOnly}
+            onClick={() => { setFilter('all'); setRuleFilter('all'); setPendingReport(pendingOnly ? undefined : dispositionReportId); }}>
+            {pendingOnly ? (getLocale() === 'en' ? 'Show all' : '查看全部') : (getLocale() === 'en' ? 'Unanswered only' : '只看未填写')}
+          </button>
+        </div> : null}
+        {dispositions.error && <button type="button" onClick={dispositions.reload} className="text-sm text-red-700">{getLocale() === 'en' ? 'Could not load feedback. Retry' : '反馈加载失败，点击重试'}</button>}
         <div className="mt-2 flex flex-wrap gap-1">
           {(['all', 'error', 'warning', 'info'] as const).map((value) => (
             <button
@@ -236,7 +254,8 @@ export function FindingsPane({
           onSelectEntry={selectedRun && onReferenceEntryClick ? (check, index) => onReferenceEntryClick(selectedRun, check, index) : undefined}/> : null}
         {filter !== 'execution' && filtered.length > 0 && incomplete && selectedRun?.rule_id === 'sjtu_rule_32' ? <p role="status" className="rounded-xl bg-amber-50 p-3 text-xs leading-6 text-amber-800"><ReportProse text={referenceReviewMessage(selectedRun)} /></p> : null}
         {filter === 'execution' && visibleWarnings.length > 0 ? <p className="rounded-lg bg-slate-50 p-3 text-sm leading-6 text-slate-600">如需使用以下规则，请按建议内容调整；如无需使用，请忽略以下内容</p> : null}
-        {cards.length > 0 || hideIncompleteEmptyState || (filter === 'all' && referenceOverview) ? null : (
+        {pendingOnly && !cards.length && <p role="status" className="p-4 text-center text-sm text-slate-600">{getLocale() === 'en' ? 'No unanswered findings in this view.' : '当前范围内没有未填写的问题。'}</p>}
+        {pendingOnly || cards.length > 0 || hideIncompleteEmptyState || (filter === 'all' && referenceOverview) ? null : (
           <div data-i18n-report-empty="" className="flex h-full min-h-60 flex-col items-center justify-center text-center">
             <EmptyIcon data-testid={!pending && !incomplete && !severityEmpty ? 'rule-empty-icon' : undefined} className={`size-8 ${pending ? 'animate-spin text-brand-600 motion-reduce:animate-none' : severityEmpty ? 'text-slate-400' : incomplete ? 'text-amber-600' : 'text-success-600'}`} />
             <p className="mt-3 text-sm font-bold text-slate-900">{emptyTitle}</p>
@@ -312,6 +331,7 @@ export function FindingsPane({
             const suggestionText = sourceCorrection ? preserveText(displayedSuggestion) : <ReportProse text={displayedSuggestion} sourceLiterals={sourceLiterals} />;
             const referenceExcerpt = reference ? item.finding.evidence?.filter(e => e.kind === 'source_span' && e.quote).at(-1)?.quote || item.finding.location?.text_excerpt : null;
             const repairEnabled = !documentBlocked && !numeric && !reference && !referenceVerification && supportsRepairSuggestion(item);
+            const disposition = dispositions.lookup(item.ruleRun.rule_id,item.finding.finding_id);
             const findingFeedback = findingFeedbackByKey[item.key];
             const suggestionFeedback = suggestionFeedbackByFindingKey[item.key];
             const showRepairSuggestion = Boolean(onGenerateRepairSuggestion || repair || generating || repairError);
@@ -353,7 +373,7 @@ export function FindingsPane({
                     ) : (
                       <span className="text-xs text-slate-400">暂无精确定位</span>
                     )}
-                    {!readOnly && <Button
+                    {!readOnly && !disposition && (!dispositionReportId || dispositions.review) && <Button
                       size="sm"
                       variant={handledKeys.includes(item.key) ? 'secondary' : 'ghost'}
                       className="px-2"
@@ -377,7 +397,7 @@ export function FindingsPane({
                   : <p className="mt-2 break-words text-sm leading-6 text-slate-700"><ReportProse text={displayedMessage} sourceLiterals={sourceLiterals} /></p>}
                 {referenceExcerpt ? <blockquote className="mt-3 rounded-lg bg-slate-50 p-3 text-xs leading-6 text-slate-700"><p className="font-semibold">参考文献原文</p><p className="mt-1 whitespace-pre-wrap break-words">{preserveText(referenceExcerpt)}</p></blockquote> : null}
                 {reference ? <p className="mt-2 text-xs leading-6 text-blue-700"><ReportProse text={item.finding.suggestion || '请人工复核该条引用及其原始来源。'} sourceLiterals={sourceLiterals} /></p> : null}
-                {onFindingFeedback ? <FeedbackControls
+                {disposition ? <DispositionInput item={disposition} state={dispositions}/> : onFindingFeedback && (!dispositionReportId || dispositions.review) ? <FeedbackControls
                   label="这个问题的判断是否准确？"
                   feedback={findingFeedback}
                   reasons={[['false_positive', '误报'], ['location_inaccurate', '定位不准'], ['description_unclear', '说明不清'], ['other', '其他']]}
@@ -477,7 +497,7 @@ export function FindingsPane({
                     ) : null}
                   </div>
                 ) : null}
-                {handledKeys.includes(item.key) ? (
+                {!disposition && handledKeys.includes(item.key) ? (
                   <p className="mt-2 text-xs font-semibold text-success-600">已标记为本次已处理</p>
                 ) : null}
                 {active && !numeric && item.finding.anchors?.length ? (

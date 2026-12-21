@@ -11,6 +11,7 @@ const { getDailyQuota } = require('./paperLintQuota');
 const { getAccountCredit } = require('./paperLintCredit');
 const { getEnabledMvpRuleIds } = require('../../rules/registry');
 const { requireReferenceRuleAccess } = require('../auth/referencePersonalAccess');
+const dispositions = require('./findingDispositions');
 const accountActivity = require('./paperLintAccountActivity');
 const { resolveUploadModelSelection, listModelOptions, listReportModelOptions } = require('./paperLintModelProfiles');
 
@@ -33,6 +34,7 @@ function sendError(error, res, next) {
     res.status(error.status).json({ code: error.status, message: error.message,
       ...(error.code === 'reference_key_required' ? { error_code: 'reference_key_required' } : {}),
       ...(error.code === 'MODEL_PROVIDER_UNAVAILABLE' ? { error_code: error.code } : {}),
+      ...(error.pendingReportId ? { error_code: error.code, pending_report_id: error.pendingReportId } : {}),
       ...(error.activity ? { error_code: error.code, activity: error.activity } : {}),
       ...(error.quota ? { error_code: error.code, quota: error.quota } : {}), ...(error.credit ? {error_code:error.code,credit:error.credit}: {}) });
   } else {
@@ -48,7 +50,9 @@ function createReviewPilotPaperLintRouter(service = defaultService, exampleServi
   });
 
   router.get('/activity', requireAuth({ allowedRoles }), async (req, res, next) => {
-    try { res.set('Cache-Control', 'private, no-store'); res.json(await accountActivity.getAccountActivity(req.user.id)); }
+    try { res.set('Cache-Control', 'private, no-store'); const activity = await accountActivity.getAccountActivity(req.user.id);
+      const pending = !activity.busy && await dispositions.pending(req.user.id);
+      res.json(pending ? { ...activity, pending_report_id: pending } : activity); }
     catch (error) { sendError(error, res, next); }
   });
 
@@ -145,6 +149,18 @@ function createReviewPilotPaperLintRouter(service = defaultService, exampleServi
     } catch (error) {
       sendError(error, res, next);
     }
+  });
+
+  router.get('/reports/:reportId/dispositions', requireAuth({ allowedRoles }), async (req, res, next) => {
+    try {
+      res.set('Cache-Control','private, no-store');
+      res.json(await dispositions.read(req.user.id, req.params.reportId));
+    } catch (error) { sendError(error, res, next); }
+  });
+  router.put('/reports/:reportId/dispositions', requireAuth({ allowedRoles }), express.json({ limit:'8kb' }), async (req, res, next) => {
+    try {
+      res.json(await dispositions.save(req.user.id, req.params.reportId, req.body));
+    } catch (error) { sendError(error, res, next); }
   });
 
   router.get('/reports', requireAuth({ allowedRoles }), async (req, res, next) => {

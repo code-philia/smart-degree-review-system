@@ -21,6 +21,13 @@ function handler(work) {
     catch (error) { if (error.status) res.status(error.status).json({ code: error.status, message: error.message }); else next(error); }
   };
 }
+router.get('/dispositions/:reportId/history', handler(async (req, res) => {
+  res.json(await require('../normative/findingDispositions').history(
+    req.params.reportId, String(req.query.rule || ''), String(req.query.finding || '')));
+}));
+router.get('/dispositions', handler(async (req, res) => {
+  res.json(await require('../normative/findingDispositions').overview(req.query));
+}));
 router.get('/summary', handler(async (_req, res) => res.json(await repository.summary())));
 router.get('/reports', handler(async (req, res) => res.json(await repository.listReports(req.query))));
 router.put('/reports/:reportId/resolution', (req, res, next) => {
